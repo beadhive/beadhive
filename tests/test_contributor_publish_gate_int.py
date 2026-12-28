@@ -35,16 +35,20 @@ class Hive:
         out = bd(*args, "--json", cwd=self.path, capture=True).stdout
         return json.loads(out)["id"]
 
-    def bead(self) -> str:
-        return self._new("create", "upstream crash", "--labels", OUTBOUND_PENDING)
+    def bead(self, title: str = "upstream crash", body: str = "It crashes.") -> str:
+        return self._new("create", title, "-d", body, "--labels", OUTBOUND_PENDING)
+
+    def edit(self, bead: str, *args: str) -> None:
+        bd("update", bead, *args, cwd=self.path, capture=True)
 
     def gate(self, bead: str, reason: str) -> str:
         return self._new("gate", "create", "--blocks", bead, "--type", "human", "--reason", reason)
 
     def bh_gate(self, bead: str) -> str:
-        """The gate as ``open_publish_gate`` writes it."""
+        """The gate ``contrib publish`` opens for the bead as it is now."""
         before = {g["id"] for g in self.gates()}
-        assert contributor.open_publish_gate(self.path, bead, SEAT) == (0, "")
+        code, error = self.publish(bead)
+        assert code == 1 and "Opened publication gate" in error, error
         (opened,) = [g["id"] for g in self.gates() if g["id"] not in before]
         return opened
 
@@ -55,6 +59,13 @@ class Hive:
     def resolve(self, gate: str, reason: str | None = None) -> None:
         flag = [] if reason is None else ["--reason", reason]
         bd("gate", "resolve", gate, *flag, cwd=self.path, capture=True)
+
+    def comments(self, gate: str) -> list[str]:
+        out = bd("comments", gate, "--json", cwd=self.path, capture=True)
+        return [row["text"] for row in json.loads(out.stdout or "null") or []]
+
+    def show(self, issue: str) -> str:
+        return bd("show", issue, cwd=self.path, capture=True).stdout
 
     def publish(self, bead: str) -> tuple[int, str]:
         code, error, _message = contributor.publish(self.path, bead, SEAT)
@@ -78,6 +89,8 @@ def hive(tmp_path, tmp_path_factory, monkeypatch):
     with stores(tmp_path) as held:
         store = held.copy(store_template(tmp_path_factory, "pg"))
         store.pin_ambient_port(monkeypatch)
+        for key, value in (("github.owner", "up"), ("github.repo", "widget")):
+            bd("config", "set", key, value, cwd=store.path, capture=True)
         yield Hive(store.path, pushed)
 
 
@@ -120,12 +133,14 @@ def test_the_approval_wordings_count(hive, reason):
         "approved by",
     ],
 )
-def test_a_gate_closed_without_approval_refuses_and_names_the_way_on(hive, reason):
+def test_a_gate_closed_without_approval_refuses_and_is_not_asked_again(hive, reason):
     bead = hive.bead()
-    hive.resolve(hive.bh_gate(bead), reason)
+    gate = hive.bh_gate(bead)
+    hive.resolve(gate, reason)
     error = _refused(hive, bead)
-    assert f"bd gate create --blocks {bead} --type human --reason" in error
-    assert "bd gate resolve <new-gate-id> --reason approved" in error
+    assert "does not ask again" in error and f"reopen {gate}" in error
+    assert "gate create" not in error
+    assert [g["id"] for g in hive.gates()] == [gate]
 
 
 def test_a_gate_closed_by_bd_close_refuses(hive):
@@ -134,12 +149,93 @@ def test_a_gate_closed_by_bd_close_refuses(hive):
     _refused(hive, bead)
 
 
-def test_the_command_a_refusal_names_opens_a_gate_that_approves(hive):
-    bead = hive.bead()
+def test_publish_opens_the_approval_shows_the_content_and_stops(hive):
+    body = "Steps:\n\n    run it\n\n<!-- hidden? --> **bold** [a](http://x.example) \nends here"
+    bead = hive.bead("crash on `x` <y>", body)
     error = _refused(hive, bead)
-    reason = error.split('--reason "')[1].split('"')[0]
-    hive.resolve(hive.gate(bead, reason), "approved")
+    (gate,) = [g["id"] for g in hive.gates()]
+    assert f"Opened publication gate {gate}" in error
+    (content,) = hive.comments(gate)
+    assert "Repository: https://github.com/up/widget" in content
+    assert "Labels: type::task, priority::medium" in content
+    assert OUTBOUND_PENDING not in content
+    # what the human reads is the content as it is, not a rendering that could hide part of it
+    # (bd wraps long lines, so the comparison ignores white space)
+    shown = "".join(hive.show(gate).split())
+    for line in content.split("\n")[3:-1]:
+        assert "".join(line.split()) in shown, line
+    assert "| Steps:" in error and "|     run it" in error  # publish prints it too
+    again = _refused(hive, bead)  # idempotent: the same open gate, no second comment
+    assert f"gate {gate} is open" in again
+    assert ([g["id"] for g in hive.gates()], hive.comments(gate)) == ([gate], [content])
+
+
+@pytest.mark.parametrize(
+    ("edit", "named"),
+    [
+        (("--title", "another"), "title"),
+        (("-d", "other text"), "body"),
+        (("-p", "0"), "labels"),
+    ],
+)
+def test_an_edit_after_the_approval_needs_a_new_one_and_says_what_changed(hive, edit, named):
+    bead = hive.bead()
+    old = hive.bh_gate(bead)
+    hive.resolve(old, "approved")
+    hive.edit(bead, *edit)
+    error = _refused(hive, bead)
+    assert f"{named} changed since gate {old}" in error
+    (new,) = [g["id"] for g in hive.gates() if g["id"] != old]
+    hive.resolve(new, "approved")
     assert hive.publish(bead) == (0, "")
+
+
+def test_an_edit_that_is_not_sent_keeps_the_approval(hive):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    hive.edit(bead, "--add-label", "org:acme", "--notes", "private", "--design", "d")
+    assert hive.publish(bead) == (0, "")
+
+
+def test_an_edit_while_the_gate_is_open_names_how_to_close_it(hive):
+    bead = hive.bead()
+    old = hive.bh_gate(bead)
+    hive.edit(bead, "--title", "another")
+    error = _refused(hive, bead)
+    assert f"title changed since gate {old}" in error
+    assert f"gate resolve {old} --reason superseded" in error
+    hive.resolve(old, "superseded")
+    assert hive.bh_gate(bead) != old
+
+
+def test_a_gate_from_before_content_binding_approves_nothing(hive):
+    bead = hive.bead()
+    reason = f"bh:publish {bead} — human publication gate (external upstream)"
+    old = hive.gate(bead, reason)
+    assert f"gate {old} predates content binding" in _refused(hive, bead)
+    hive.resolve(old, "approved")
+    error = _refused(hive, bead)
+    assert f"gate {old} predates content binding" in error and "Opened publication gate" in error
+
+
+def test_a_token_opens_no_approval(hive):
+    planted = "ghp_" + "B" * 36
+    bead = hive.bead(body=f"see {planted}")
+    error = _refused(hive, bead)
+    assert "body" in error and planted not in error
+    assert hive.gates() == []
+
+
+def test_warnings_reach_the_approver(hive):
+    bead = hive.bead(body="see /home/someone/x")
+    _title, warnings = hive.comments(hive.bh_gate(bead))
+    assert "body: host path (1)" in warnings
+
+
+def test_a_bead_already_linked_upstream_is_not_updated(hive):
+    bead = hive.bead()
+    hive.edit(bead, "--external-ref", "https://github.com/up/widget/issues/3")
+    assert "does not update one" in _refused(hive, bead)
 
 
 def test_an_approval_is_withdrawn_by_reopening_not_by_closing_again(hive):
@@ -188,14 +284,15 @@ def test_no_gate_refuses(hive):
 def test_an_open_gate_refuses_and_names_the_approving_command(hive):
     bead = hive.bead()
     gate = hive.bh_gate(bead)
-    assert f"`bd gate resolve {gate} --reason approved`" in _refused(hive, bead)
+    assert f"gate resolve {gate} --reason approved`" in _refused(hive, bead)
 
 
 def test_a_new_gate_after_a_decline_holds_until_it_is_approved(hive):
     bead = hive.bead()
     hive.resolve(hive.bh_gate(bead), "declined, do not publish")
-    again = hive.bh_gate(bead)  # a new one: the declined gate is not reused
-    assert f"bd gate resolve {again} " in _refused(hive, bead)
+    hive.edit(bead, "--title", "reworded")
+    again = hive.bh_gate(bead)
+    assert f"gate {again} is open" in _refused(hive, bead)
 
 
 @pytest.mark.parametrize(
@@ -211,8 +308,10 @@ def test_a_foreign_gate_never_approves_and_is_not_reused(hive, text):
     bead = hive.bead()
     foreign = hive.gate(bead, text.format(bead=bead, other=hive.bead()))
     hive.resolve(foreign, "approved")
-    _refused(hive, bead)
-    assert hive.bh_gate(bead) != foreign
+    error = _refused(hive, bead)
+    assert "Opened publication gate" in error
+    assert foreign not in [g["id"] for g in hive.gates() if g["status"] != "closed"]
+    assert len([g for g in hive.gates() if g["status"] != "closed"]) == 1
 
 
 def test_a_publication_gate_of_another_type_does_not_count(hive):
@@ -262,6 +361,7 @@ def test_the_newest_publication_gate_decides(hive, monkeypatch, older, newer, pu
     bead = hive.bead()
     first = hive.bh_gate(bead)
     hive.resolve(first, older)
+    hive.edit(bead, "--title", "reworded")
     second = hive.bh_gate(bead)
     hive.resolve(second, newer)
     _at(monkeypatch, {first: "2026-01-01T00:00:00Z", second: "2026-01-02T00:00:00Z"})
@@ -274,6 +374,7 @@ def test_two_publication_gates_with_no_newest_refuse(hive, monkeypatch, stamp):
     bead = hive.bead()
     first = hive.bh_gate(bead)
     hive.resolve(first, "approved")
+    hive.edit(bead, "--title", "reworded")
     second = hive.bh_gate(bead)
     hive.resolve(second, "approved")
     _at(monkeypatch, {first: "2026-01-01T00:00:00Z", second: stamp})
@@ -300,11 +401,9 @@ def test_an_unreadable_gate_list_refuses(hive, monkeypatch, answer):
 
     monkeypatch.setattr(contributor.bd, "run", unreadable)
     assert "could not be read" in _refused(hive, bead)
-    code, error = contributor.open_publish_gate(hive.path, bead, SEAT)
-    assert code == 1 and "could not be read" in error
 
 
-def test_the_gates_are_read_last_before_the_push(hive, monkeypatch):
+def test_after_the_gates_only_the_content_is_read_again_before_the_push(hive, monkeypatch):
     bead = hive.bead()
     hive.resolve(hive.bh_gate(bead), "approved")
     calls: list[list[str]] = []
@@ -317,7 +416,23 @@ def test_the_gates_are_read_last_before_the_push(hive, monkeypatch):
     monkeypatch.setattr(contributor.bd, "run", recorded)
     assert hive.publish(bead) == (0, "")
     push = calls.index(["github", "push", "--issues", bead])
-    assert calls[push - 1][:2] == ["gate", "list"]
+    last_gates = max(i for i, call in enumerate(calls[:push]) if call[:2] == ["gate", "list"])
+    # what the gate showed, the bead again, the target again: nothing else
+    assert [call[0] for call in calls[last_gates + 1 : push]] == ["comments", "show", "config"]
+
+
+def test_an_edit_between_the_approval_check_and_the_push_sends_nothing(hive, monkeypatch):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    real = contributor.publication_refusal
+
+    def edited_meanwhile(*args):
+        refusal = real(*args)
+        hive.edit(bead, "--title", "another")
+        return refusal
+
+    monkeypatch.setattr(contributor, "publication_refusal", edited_meanwhile)
+    assert "changed while it was being published" in _refused(hive, bead)
 
 
 def test_a_partial_id_is_checked_and_pushed_as_the_bead_it_names(hive):
