@@ -198,6 +198,8 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-plugins": (
         "tests/test_build_verify_surfaces.py",
         "tests/test_check_declared_dependencies.py",
+        "tests/test_contributor.py",
+        "tests/test_contributor_publish_gate_int.py",
         "tests/test_github_projection.py",
         "tests/test_plugin_conformance.py",
         "tests/test_plugin_process_host.py",
