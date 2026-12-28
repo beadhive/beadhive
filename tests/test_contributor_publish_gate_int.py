@@ -898,14 +898,13 @@ def test_without_automatic_push_the_state_is_only_pulled(hive, monkeypatch):
     assert remote.log == ["pull:0"]
 
 
-def test_a_push_that_fails_after_the_send_names_the_hive(hive, monkeypatch):
+def test_a_push_that_fails_after_the_send_suggests_no_command_that_pushes_code(hive, monkeypatch):
     bead = _approved(hive)
     Remote(hive, monkeypatch).fail["push"] = 2
     code, _error, message = contributor.publish(hive.path, bead, SEAT)
     assert code == 0
-    name = contributor._hive_name(hive.path)
-    assert f"`bh hive sync remotes --push {name}`" in message
-    assert "all bead state of this hive" in message and "--all`" not in message
+    assert "other hosts do not see it yet" in message and "bh doctor" in message
+    assert "sync remotes" not in message
 
 
 def test_an_unreadable_approver_says_to_approve_on_this_host(hive, monkeypatch):
@@ -936,9 +935,9 @@ def _on_remote(hive: Hive) -> set[str]:
     return {str(row["id"]) for row in rows}
 
 
-def _automatic_push_on(hive: Hive, monkeypatch, tmp_path) -> None:
+def _automatic_push_on(hive: Hive, monkeypatch, tmp_path, **more) -> None:
     """Plant ``hive.sync.auto_push`` for this store, as for a hive the daemon serves."""
-    entry = {"provider": "github", "org": "up", "repo": "widget", "prefix": "planted"}
+    entry = {"provider": "github", "org": "up", "repo": "widget", "prefix": "planted", **more}
     planted = tmp_path / "planted-config.yaml"
     document = {"hive": {"sync": {"auto_push": {"enabled": True}}}, "managed_repos": [entry]}
     planted.write_text(json.dumps(document))  # JSON is YAML
@@ -947,27 +946,37 @@ def _automatic_push_on(hive: Hive, monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(registry, "hive_dir", lambda _entry: hive.path)
 
 
-@pytest.mark.parametrize("automatic", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize(
+    ("planted", "pushed", "said"),
+    [
+        (None, False, "another host can't see this send until"),
+        ({}, True, ""),
+        ({"kind": "external"}, False, "pull-only"),
+    ],
+    ids=["off", "on", "pull-only"],
+)
 def test_publish_pushes_other_beads_only_where_the_hive_pushes_by_itself(
-    hive, monkeypatch, tmp_path, automatic
+    hive, monkeypatch, tmp_path, planted, pushed, said
 ):
-    if automatic:
-        _automatic_push_on(hive, monkeypatch, tmp_path)
+    if planted is not None:
+        _automatic_push_on(hive, monkeypatch, tmp_path, **planted)
     _add_remote(hive, tmp_path)
     bead = hive.bead()
     gate = hive.bh_gate(bead)
-    shown = "\n".join(hive.comments(gate))
-    assert ("another host can't see this send" in shown) is not automatic
-    assert ("another host can't see this send" in _refused(hive, bead)) is not automatic
+    for shown in ("\n".join(hive.comments(gate)), _refused(hive, bead)):
+        assert (said in shown) if said else ("another host" not in shown)
+        assert "sync remotes" not in shown
     hive.resolve(gate, "approved")
     unrelated = hive.bead(title="unrelated", body="private")
     assert hive.publish(bead) == (0, "")
-    assert (unrelated in _on_remote(hive)) is automatic
+    assert (unrelated in _on_remote(hive)) is pushed
 
 
-def test_a_remote_never_pushed_is_said_plainly(hive, tmp_path):
+@pytest.mark.parametrize("automatic", [False, True], ids=["off", "on"])
+def test_a_remote_never_pushed_holds_no_state_to_wait_for(hive, monkeypatch, tmp_path, automatic):
+    if automatic:
+        _automatic_push_on(hive, monkeypatch, tmp_path)
     bead = _approved(hive)
     _add_remote(hive, tmp_path, push=False)
-    error = _refused(hive, bead)
-    assert "has never been pushed" in error and "no branches found" not in error
-    assert "all bead state of this hive" in error
+    assert hive.publish(bead) == (0, "")
+    assert len(hive.github.requests) == 1

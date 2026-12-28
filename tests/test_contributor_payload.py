@@ -146,3 +146,39 @@ def test_one_emoji_presentation_selector_passes():
     assert contributor.scan_payload(payload, POLICY, ScrubSanitizer()) == ([], [])
     twice = _payload(description="\u2602\ufe0f\ufe0f")
     assert "\u2602\ufe0f<U+FE0F>" in twice.text()
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "\u1781\u17d2\u1798\u17c2\u179a",  # Khmer: Khmer
+        "\u179f\u17bd\u179f\u17d2\u178f\u17b8",  # Khmer: hello
+        "\u1019\u1014\u1039\u1010\u101c\u1031\u1038",  # Burmese: Mandalay
+        "\u1021\u1004\u103a\u1039\u1002\u101c\u102d\u1015\u103a",  # Burmese: English (kinzi)
+    ],
+    ids=["khmer", "khmer-hello", "mandalay", "kinzi"],
+)
+def test_a_joiner_inside_a_word_of_its_script_is_ordinary_text(word):
+    payload = _payload(description=f"see {word} here")
+    assert word in payload.text()
+    assert contributor.scan_payload(payload, POLICY, ScrubSanitizer()) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "a\u17d2b",
+        "a\u1039b",
+        "a\u1a60b",
+        "a\U00011133b",
+        "a\u2d7fb",
+        "\u1781\u17d2 b",
+        "\u1781\u17d2\u17d2\u1798",
+        "\u1019\u17d2\u1010",
+    ],
+)
+def test_a_joiner_anywhere_else_is_shown(stray):
+    payload = _payload(description=stray)
+    _secrets, warnings = contributor.scan_payload(payload, POLICY, ScrubSanitizer())
+    assert any("invisible character" in warning for warning in warnings), warnings
+    assert "<U+" in payload.text()

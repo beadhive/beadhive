@@ -200,12 +200,15 @@ needs a new approval. A gate you opened by hand (`bd gate create`) no longer cou
 which do not travel between hosts. An approval made elsewhere is refused; reopen the gate and
 approve it on the publishing host.
 
-**What is pushed, and when.** With a state remote, publish always pulls first. It pushes only if
-the hive already pushes by itself (`hive.sync.auto_push` or `hive.sync.single_pusher`): then once
-before the call and once after the result, and a push sends **all bead state of the hive**, not
-only this bead. Otherwise publish pushes nothing, says so on the screen and the gate, and another
-host cannot see the send until bead state is synced: publish from one host only. A remote that
-was never pushed has to be pushed once by hand.
+**What is pushed, and when.** With a state remote, publish always pulls first (a remote that was
+never pushed holds nothing, so that is not a failure). It pushes only if the hive already pushes
+by itself (`hive.sync.auto_push` or `hive.sync.single_pusher`): then once before the call and once
+after the result, and a push sends **all bead state of the hive**, not only this bead. Otherwise
+publish pushes nothing, says so on the screen and the gate, and another host cannot see the send
+until bead state is synced: publish from one host only. bh has no command there that sends bead
+state alone, and a normal hive sync also pushes the repository's unpushed code commits. A
+**pull-only** hive (`kind: external`, `contribution: pull` or `no-push`) is never pushed, whatever
+`auto_push` says, so no other host ever sees its sends: publish it from one host only.
 
 One store on one host creates an issue once. Across hosts that holds only as far as the state
 remote does: where the hive pushes by itself, bh pushes its "sending" record before the call and

@@ -470,8 +470,13 @@ _UNSEEN_MARKS = frozenset(
     | {0x11A47, 0x11A99, 0x11D97, 0x11F42}
 )
 _UNSEEN_ELSEWHERE = (
-    "another host can't see this send until bead state is synced (a sync sends all bead state "
-    "of this hive), so publish from one host only"
+    "another host can't see this send until bead state is synced, so publish from one host only. "
+    "bh has no command here that sends bead state alone: a normal hive sync also pushes this "
+    "repository's unpushed code commits"
+)
+_UNSEEN_PULL_ONLY = (
+    "this hive is pull-only, so bh never pushes its bead state and another host never sees this "
+    "send: publish from this host only"
 )
 
 
@@ -529,6 +534,33 @@ def _sha(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
 
 
+def _same_script(mark: str, other: str) -> bool:
+    """Whether ``other`` is of ``mark``'s script, by the first word of their Unicode names."""
+    name = unicodedata.name(other, "")
+    return name.split(" ", 1)[0] == unicodedata.name(mark, "?").split(" ", 1)[0]
+
+
+def _joins(text: str, at: int) -> bool:
+    """Whether the invisible joiner at ``at`` stands between two letters of its own script, which
+    is how Khmer, Burmese and the like are written. Vowel and other marks of that script may
+    stand between the letter before and the joiner (the Burmese kinzi)."""
+    mark = text[at]
+    before = at - 1
+    while (
+        before >= 0
+        and ord(text[before]) not in _UNSEEN_MARKS
+        and unicodedata.category(text[before]).startswith("M")
+        and _same_script(mark, text[before])
+    ):
+        before -= 1
+    return all(
+        0 <= i < len(text)
+        and unicodedata.category(text[i]).startswith("L")
+        and _same_script(mark, text[i])
+        for i in (before, at + 1)
+    )
+
+
 def _hidden(text: str, at: int) -> bool:
     """Whether the character at ``at`` would reach the approver's eyes as nothing or a blank:
     default-ignorable, format, a space or line break other than the plain ones, private-use or
@@ -540,7 +572,9 @@ def _hidden(text: str, at: int) -> bool:
     if ch == "\ufe0f" and at and unicodedata.category(text[at - 1]) == "So":
         return _hidden(text, at - 1)
     code = ord(ch)
-    if code in _UNSEEN_MARKS or any(low <= code <= high for low, high in _DEFAULT_IGNORABLE):
+    if code in _UNSEEN_MARKS:
+        return code == 0xFFFC or not _joins(text, at)
+    if any(low <= code <= high for low, high in _DEFAULT_IGNORABLE):
         return True
     if unicodedata.category(ch) in ("Cf", "Co", "Cn", "Zs", "Zl", "Zp"):
         return True
@@ -808,7 +842,7 @@ def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
     secrets, warnings = scan_payload(payload, leak_policy(config.load()), ScrubSanitizer())
     warnings += _ignored_variables(repo)
     if not _pushes_by_itself(cwd):
-        warnings.append(_UNSEEN_ELSEWHERE)
+        warnings.append(_UNSEEN_PULL_ONLY if _pull_only(cwd) else _UNSEEN_ELSEWHERE)
     if secrets:
         return (
             None,
@@ -1056,27 +1090,24 @@ def _state_engine():
     return engine.get_engine(config.load())
 
 
-def _pushes_by_itself(cwd) -> bool:
-    """The hive's own setting. A push sends ALL its bead state, to a remote that may be public,
-    so publish pushes only where that already happens with nobody asking."""
-    from . import state_pusher
+def _pull_only(cwd) -> bool:
+    """The contribution policy `bh hive sync` obeys: a pull-only hive is never pushed."""
+    from . import sync_policy
 
-    return state_pusher.auto_pushes(config.load(), cwd)
-
-
-def _hive_name(cwd) -> str:
     try:
         entry = registry.entry_for_dir(config.load(), Path(cwd))
-    except Exception:  # noqa: BLE001 - only a name for a command we suggest
+    except Exception:  # noqa: BLE001 - an unresolvable directory has no registry policy
         entry = None
-    return str((entry or {}).get("prefix") or "<hive>")
+    return sync_policy.resolve(entry, Path(cwd)).pull_only
 
 
-def _push_command(cwd) -> str:
-    return (
-        f"`{config.BINARY_ALIAS} hive sync remotes --push {_hive_name(cwd)}` (it sends all bead "
-        "state of this hive)"
-    )
+def _pushes_by_itself(cwd) -> bool:
+    """The hive's own setting. A push sends ALL its bead state, to a remote that may be public,
+    so publish pushes only where that already happens with nobody asking, and never for a
+    pull-only hive."""
+    from . import state_pusher
+
+    return state_pusher.auto_pushes(config.load(), cwd) and not _pull_only(cwd)
 
 
 def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
@@ -1096,8 +1127,9 @@ def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
         res = engine.push_state(cwd, actor=actor, message=f"contrib publish {bead}")
     if res.returncode == 0:
         return ""
-    if "no branches found in remote" in f"{res.stdout or ''} {res.stderr or ''}":
-        return f"the state remote has never been pushed; push it once with {_push_command(cwd)}"
+    # Dolt's words for a remote it reached that holds nothing: there is no shared state yet.
+    if verb == "pull" and "no branches found in remote" in f"{res.stdout or ''} {res.stderr or ''}":
+        return ""
     return f"the state {verb} failed: {bd.err_line(res) or f'exit {res.returncode}'}"
 
 
@@ -1265,7 +1297,10 @@ def _send(cwd, bead: str, payload: Payload, actor: str) -> tuple[int, str, str]:
     data = bd.show(bead, cwd) or {"id": bead}
     code, error, message = _finish(cwd, data, url, actor)
     if unshared := _sync_state(cwd, "push", actor, bead):
-        note = f"other hosts do not see it yet: {unshared}; push with {_push_command(cwd)}"
+        note = (
+            f"other hosts do not see it yet: {unshared}; the hive's automatic push (the host "
+            f"daemon) sends it, and `{config.BINARY_ALIAS} doctor` shows while it is unpublished"
+        )
         error, message = (error and f"{error}\n{note}"), (message and f"{message}\n⚠ {note}")
     return code, error, message
 
