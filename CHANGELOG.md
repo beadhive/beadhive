@@ -13,6 +13,17 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.19 (2026-12-28)
+
+### Fix
+
+- **hq**: count an HQ that is or was on this machine as configured
+- **doctor**: keep the trust profile section once a profile was learned from an HQ
+- **hq**: say "none is needed" only when nothing configures an HQ
+- **setup**: take the HQ off the setup guide's main path
+- **hive**: treat a missing HQ as information, not a warning or failure
+- **hq**: keep `bh hq init` local unless a remote is asked for
+
 ## v0.54.18 (2026-12-27)
 
 ### Fix
