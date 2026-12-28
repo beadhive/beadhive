@@ -170,7 +170,18 @@ def hq_recovery(cfg=None) -> tuple[str, str]:
     if hq_folder_present() and not _config.fleet_sql_selected():
         # `hq clone` refuses a folder with content; `hq init` re-registers it, keeping its remote
         return "an HQ folder is here but not registered", f"`{bh} hq init`"
-    return "an HQ is configured but not on this machine", f"`{bh} hq clone` (see docs/JOIN-HQ.md)"
+    run = f"`{bh} hq clone` (see docs/JOIN-HQ.md)"
+    if not (hq_cfg(cfg).get("remote") or _config.fleet_sql_selected()):
+        # clone never guesses an address (bh-m9qdh8), so say how to set it first
+        run = f"`{bh} config set hq.remote <owner>/<repo>` (its operator has it), then {run}"
+    hq_dir = _config.hq_dir()
+    try:
+        stray = hq_dir.is_dir() and any(hq_dir.iterdir())
+    except OSError:
+        stray = False  # unreadable: nothing is known about what is in it
+    if stray and not hq_folder_present():
+        run = f"move {hq_dir} aside, then {run}"
+    return "an HQ is configured but not on this machine", run
 
 
 def gh_login(cwd=None) -> str:
@@ -195,9 +206,10 @@ def gh_login(cwd=None) -> str:
 
 
 def hq_remote(cfg=None, cwd=None) -> str:
-    """`<owner>/beadhive-hq` remote for the Factory HQ store (`bh hq init`/`clone`'s target).
+    """The remote `bh hq init` wires: explicit `hq.remote`, else `<owner>/beadhive-hq`.
 
-    Explicit `hq.remote` wins; else derives `<owner>` from the logged-in `gh` identity.
+    `<owner>` is the logged-in `gh` identity. That derived name is only a suggestion for
+    creating an HQ; `bh hq clone` and `bh host provision` never use it (bh-m9qdh8).
 
     Deliberately NOT derived from the workspace/cwd identity (bh-mw97). HQ is a fleet
     SINGLETON, so reading its owner out of whichever hive the operator happens to be standing

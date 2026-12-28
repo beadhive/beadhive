@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import typer
 
@@ -59,6 +60,7 @@ from . import (
 from .bd import err_line
 from .bd import run as run_bd
 from .beadyard_identity_file import create_identity
+from .dolt_remote import redact_url
 from .hq_manifest_publication import HostPublicationError as HostPublicationError
 from .hq_manifest_publication import _publish_host_manifest_git as _publish_host_manifest_git
 from .run import run
@@ -1130,6 +1132,89 @@ def prune_aggregate(*, dry_run: bool = False, confirm: bool = False) -> None:
     )
 
 
+# ---- the HQ address: stated, or asked for, never derived (bh-m9qdh8) ---------
+
+
+def no_address_message() -> str:
+    """Why `hq clone` and `host provision` stopped, and how to give them an address."""
+    bh = config.BINARY_ALIAS
+    return (
+        f"no HQ address is set — {bh} never guesses one, and nothing was changed or contacted.\n"
+        f"  Ask the HQ's operator for it, then: {bh} config set hq.remote <owner>/<repo>\n"
+        "  For an unattended install, put `hq.remote: <owner>/<repo>` in the answers file "
+        f"({bh} host provision --answers <file>)."
+    )
+
+
+def ask_remote(*, default: str = "") -> str:
+    """Ask a terminal for the HQ's address. Only an address the user already set is offered."""
+    return _confirm_remote({}, auto=False, offer=default)
+
+
+def shown_address(address: str) -> str:
+    """An HQ address or origin as it may be printed: credentials removed."""
+    if "://" in address:
+        return redact_url(address)
+    userinfo, at, rest = address.rpartition("@")
+    if at and userinfo != "git":  # the scp form: `git@host:path` is the only harmless user
+        return f"***@{rest}"
+    return address
+
+
+def _repository(address: str) -> str:
+    """What an address or origin points at, so two spellings of one repository compare equal."""
+    text = address.strip().rstrip("/").removesuffix(".git")
+    if text.startswith("file://"):  # an origin is percent-encoded; a saved path is not
+        text = unquote(urlsplit(text).path)
+    github = re.fullmatch(
+        r"(?:(?:git\+)?(?:ssh|https?)://(?:[^/]*@)?github\.com/|[^/:]*@github\.com:)?"
+        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+        text,
+    )
+    if github:
+        return f"github:{github.group(1).lower()}"
+    if text.startswith("/"):
+        return str(Path(text).resolve()).removesuffix(".git")
+    return re.sub(r"//[^/]*@", "//", text)
+
+
+def same_repository(address: str, origin: str) -> bool:
+    return _repository(address) == _repository(origin)
+
+
+class HqOriginUnreadable(Exception):
+    """An HQ checkout is here but git cannot say what its origin is."""
+
+
+def hq_origin() -> str:
+    """The origin of an HQ checkout already here, as stored (not as ``url.*.insteadOf``
+    rewrites it); "" without one. Print it only through :func:`shown_address`."""
+    hq_dir = config.hq_dir()
+    try:
+        if not (hq_dir / ".git").exists():  # never let git answer for a parent repository
+            return ""
+        found = _git(["remote", "get-url", "origin"], hq_dir)
+    except OSError as exc:
+        raise HqOriginUnreadable(str(exc)) from None
+    if found.returncode == 0:
+        # `get-url` proved the repository readable; it answers with the rewritten address
+        stored = _git(["config", "--get", "remote.origin.url"], hq_dir)
+        return ((stored.stdout if stored.returncode == 0 else found.stdout) or "").strip()
+    if found.returncode == 2:  # git's "no such remote"
+        return ""
+    raise HqOriginUnreadable(err_line(found))
+
+
+def hq_dir_free(hq_dir: Path) -> bool:
+    """Whether `hq clone` may write there: nothing, or an empty folder."""
+    try:
+        if not hq_dir.exists():
+            return True
+        return hq_dir.is_dir() and not any(hq_dir.iterdir())
+    except OSError:
+        return False
+
+
 # ---- bh hq clone: bootstrap a host with no local HQ (bh-e0y8.4) -------------
 
 
@@ -1137,9 +1222,10 @@ def clone(*, auto: bool = False) -> None:
     """Bootstrap a fresh host that has no local HQ: clone ``main`` (fleet.yaml/workspace.toml/
     hosts/) from the configured ``hq.remote`` and hydrate bead state from ``refs/dolt/data`` via
     ``bd bootstrap`` — the mirror image of ``init``'s remote-wiring path. Refuses (never
-    clobbers) when ``config.hq_dir()`` already exists.
+    clobbers) when ``config.hq_dir()`` holds anything, and (bh-m9qdh8) when no address is set:
+    a terminal is asked for one, and none is ever derived.
 
-    Reuses ``_remote_urls``/``config.hq_remote`` for the URL and the SAME ``bd bootstrap`` seam
+    Reuses ``_remote_urls`` for the URL and the SAME ``bd bootstrap`` seam
     ``hub._fetch_cache`` already relies on to hydrate an uncloned hive's beads from a fresh git
     clone (``engine.Engine.bootstrap``) — no hand-rolled ``refs/dolt/data`` fetch. Registers the
     reserved synthetic HQ identity on success (mirroring ``init_store``'s create-then-register
@@ -1156,25 +1242,33 @@ def clone(*, auto: bool = False) -> None:
         typer.echo(f"✓ central HQ config attached at revision {snapshot.commit_revision}")
         return
     hq_dir = config.hq_dir()
-    if hq_dir.exists():
+    if not hq_dir_free(hq_dir):
+        try:
+            origin = hq_origin()
+            here = f" with origin {shown_address(origin)}" if origin else ""
+        except HqOriginUnreadable as exc:
+            here = f" (its origin cannot be read: {exc})"
         typer.echo(
-            f"✗ {hq_dir} already exists — refusing to clobber it; `{config.BINARY_ALIAS} hq "
-            "clone` is only for a host with no local HQ",
+            f"✗ {hq_dir} already exists{here} — refusing to clobber it; "
+            f"`{config.BINARY_ALIAS} hq clone` is only for a host with no local HQ",
             err=True,
         )
         raise typer.Exit(1)
 
     cfg = config.load()
-    remote = _confirm_remote(cfg, auto=auto)
+    remote = _set_remote(cfg)
+    if sys.stdin.isatty() and not auto:
+        # an address that carries credentials is not offered back
+        remote = ask_remote(default=remote if shown_address(remote) == remote else "")
     if not remote:
-        typer.echo(
-            "✗ hq.remote is unset and unresolvable — nothing to clone from; set one with "
-            f"`{config.BINARY_ALIAS} config set hq.remote <owner>/beadhive-hq`",
-            err=True,
-        )
+        typer.echo(f"✗ {no_address_message()}", err=True)
         raise typer.Exit(1)
 
-    git_url, _dolt_url = _remote_urls(remote)
+    try:
+        git_url, _dolt_url = _remote_urls(remote)
+    except ValueError as exc:
+        typer.echo(f"✗ {exc} (got {shown_address(remote)!r}); nothing was contacted.", err=True)
+        raise typer.Exit(1) from None
     typer.echo(f"hq clone: cloning {git_url} → {hq_dir}")
     cloned = run(
         ["git", "clone", git_url, str(hq_dir)], check=False, capture=True, timeout=GIT_TIMEOUT
@@ -1248,8 +1342,6 @@ def _remote_urls(remote: str) -> tuple[str, str]:
     ``config.hq_remote`` can derive today (mirrors ``hub._hive_url``'s github fallback). bd's
     Dolt-on-git-ref transport needs its own ``git+ssh://`` scheme (verified against a real bd
     binary), distinct from git's scp-like clone form."""
-    from urllib.parse import unquote, urlsplit
-
     if remote.startswith("/") or remote.startswith("file://"):
         parsed = urlsplit(remote) if remote.startswith("file://") else None
         if parsed and (parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment):
@@ -1268,22 +1360,32 @@ def _remote_urls(remote: str) -> tuple[str, str]:
     return f"git@github.com:{remote}.git", f"git+ssh://git@github.com/{remote}.git"
 
 
-def _confirm_remote(cfg: dict, *, auto: bool) -> str:
+def _confirm_remote(cfg: dict, *, auto: bool, offer: str | None = None) -> str:
     """Resolve HQ's remote, CONFIRMING it with the operator rather than acting on a guess.
 
     Wiring HQ's remote is a one-way fleet decision — it pushes ``main`` + ``refs/dolt/data``
     and fixes which HQ this fleet answers to — so the derived owner is a SUGGESTION offered as
     the prompt default, never a value taken silently (bh-mw97). ``--auto`` (and any non-TTY,
     where there is nobody to ask) takes the derived value as-is, which is the CI/headless
-    path. Returns "" only when derivation missed AND we could not ask."""
-    derived = config.hq_remote(cfg)
-    if auto or not sys.stdin.isatty():
-        return derived
-    typer.echo(
-        "HQ remote — the fleet-wide Factory HQ repo this host pushes to. It must already "
-        "exist and be EMPTY."
-    )
-    answer = typer.prompt("  <owner>/<repo>", default=derived or None)
+    path. Returns "" only when derivation missed AND we could not ask.
+
+    With *offer* (:func:`ask_remote`, for joining an HQ) the caller has already established
+    there is a terminal: nothing is derived and only *offer* is suggested."""
+    if offer is None:
+        derived = config.hq_remote(cfg)
+        if auto or not sys.stdin.isatty():
+            return derived
+        typer.echo(
+            "HQ remote — the fleet-wide Factory HQ repo this host pushes to. It must already "
+            "exist and be EMPTY."
+        )
+        default = derived or None
+    else:
+        typer.echo("HQ address — the <owner>/<repo> the HQ's operator gave you.")
+        default = offer
+    # an empty offer must not print as `[]`; `hq init`'s prompt is unchanged
+    shown = {} if offer is None else {"show_default": bool(offer)}
+    answer = typer.prompt("  <owner>/<repo>", default=default, **shown)
     return str(answer or "").strip()
 
 

@@ -182,12 +182,15 @@ section to actually do it.
 On the VM, with `bh` installed:
 
 ```sh
-bh host provision --role executor    # provisions against the selected HQ config mode
+bh config init
+bh config set hq.remote <owner>/<repo>   # the HQ's address; see JOIN-HQ.md. Never guessed
+bh host provision --role executor        # provisions against the selected HQ config mode
 ```
 
 From a checkout, `just local-install posture=host` runs the same path unattended with the
 shipped [`docs/examples/host-provision.yaml`](examples/host-provision.yaml) plan. It defaults to
-the `executor` role, clones all registered hives, and adopts no primary leases. Copy and edit the
+the `executor` role, clones all registered hives, and adopts no primary leases. The plan needs
+the HQ's address: set `hq.remote` in the plan or in your config, or it refuses. Copy and edit the
 example, then pass `answers=/path/to/plan.yaml`, when this host needs a different role, a narrower
 set of hives, or explicit lease adoption. The answers plan is distinct from
 `~/.beadhive/host.yaml`, which is machine identity created by `bh config init` and is not a

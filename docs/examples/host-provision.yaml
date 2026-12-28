@@ -2,6 +2,10 @@
 # `just local-install`. `~/.beadhive/host.yaml` is machine identity, not this answers format.
 role: executor
 
+# The HQ to join, as its operator gave it to you. It is never guessed: set it here, or with
+# `bh config set hq.remote <owner>/<repo>`, or provision refuses.
+# hq.remote: <owner>/<repo>
+
 # Optional: omit `hives` to clone every hive registered by HQ, or list a subset.
 # hives:
 #   - beadhive

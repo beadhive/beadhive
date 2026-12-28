@@ -235,7 +235,9 @@ bh hq clone
 ```
 
 For a host with **no local HQ at all**: refuses (never clobbers) if `~/.beadhive/hq` already
-exists. Requires `hq.remote` to resolve to something (explicit config or a derivable identity).
+exists. It takes the address from `hq.remote` only. Unset, a terminal is asked for it; without one the
+command refuses before contacting anything. No address is ever derived from your `gh` login or
+your workspace. An empty `~/.beadhive/hq` folder is used.
 Clones `main` (`fleet.yaml`/`workspace.toml`/`hosts/`), hydrates bead state from
 `refs/dolt/data` via `bd bootstrap` — the same seam the hub uses to hydrate an uncloned hive —
 then registers the `local/factory/hq` synthetic identity so `bh hq bd ready` resolves to it

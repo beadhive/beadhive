@@ -582,6 +582,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("validate_probe.py", "_find_justfile", ".justfile")
     # User/workspace config paths, never repository-private state.
     | _owned("config.py", "env_file", ".env")
+    # Read-only: an HQ checkout already here is named by its origin, never a parent repo's
+    # (bh-m9qdh8).
+    | _owned("hq.py", "hq_origin", ".git")
     | _owned("config_services.py", "archive_dir", ".archived")
     # Read-only presence check of the HQ folder (bh-73dtoo): an HQ that lost its registration
     # is told from a host that never had one by the Git and bd stores in it.

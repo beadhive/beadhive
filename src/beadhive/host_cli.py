@@ -1602,7 +1602,7 @@ def provision_cmd(
     auto: bool = typer.Option(
         False,
         "--auto",
-        help="never prompt (CI/headless) — take the derived hq.remote as-is",
+        help="never prompt (CI/headless); hq.remote must be set in config or the answers file",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="print the ordered plan; make no changes"
@@ -1660,16 +1660,21 @@ def provision_cmd(
 
     tag = "DRY-RUN " if dry_run else ""
     typer.echo(f"{tag}{config.BINARY_ALIAS} host provision — ordered plan:")
-    results = host_provision.provision(
-        role=role,
-        auto=auto or plan is not None,  # an answers file IS the answer — never prompt with one
-        dry_run=dry_run,
-        force_manifest=force,
-        push=push or (plan.hq_push if plan else False),
-        adopt=plan.adopt if plan else None,
-        hives=plan.hives if plan else None,
-        allow_archive=allow_archive,
-    )
+    try:
+        results = host_provision.provision(
+            role=role,
+            auto=auto or plan is not None,  # an answers file IS the answer — never prompt with one
+            dry_run=dry_run,
+            force_manifest=force,
+            push=push or (plan.hq_push if plan else False),
+            adopt=plan.adopt if plan else None,
+            hives=plan.hives if plan else None,
+            allow_archive=allow_archive,
+            hq_remote=plan.hq_remote if plan else "",
+        )
+    except host_provision.HqAddressRefused as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(exc.code) from None
     for i, r in enumerate(results, start=1):
         tail = f" — {r.detail}" if r.detail else ""
         typer.echo(f"  {i}. {host_provision.GLYPH[r.status]} {r.name}{tail}")

@@ -248,7 +248,7 @@ See [HQ](HQ.md). Run this from a host, not the container, until `bh-pc2a.30` lan
 
 **Stage 2 — a factory host.** A second machine bakes its own image, clones HQ, and adopts hives
 from the laptop. `bh host provision` runs the whole adoption path idempotently, probing before
-each step.
+each step. Set that machine's `hq.remote` to the HQ's address first; it is never guessed.
 
 ### Handing a hive between hosts
 

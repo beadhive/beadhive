@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -234,6 +235,8 @@ def test_a_lost_local_hq_still_fails(world, tmp_path, monkeypatch, left, fix, no
 
     assert (check.required, check.state) == (True, "missing")
     assert fix in check.detail and not_fix not in check.detail
+    if not left:  # nothing saved an address, so the advice has to give the way to set one
+        assert "config set hq.remote" in check.detail
 
 
 def test_an_empty_hq_folder_is_no_hq(world, tmp_path, monkeypatch):
@@ -257,6 +260,20 @@ def test_an_hq_that_cannot_be_read_is_not_no_hq(world, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "stat", _stat)
 
     assert config.hq_configured({"managed_repos": []})
+
+
+def test_the_advice_for_an_unreadable_hq_folder_does_not_raise(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "locked-hq"))
+    (tmp_path / "locked-hq").mkdir()
+
+    def _refuse(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "iterdir", _refuse)
+
+    what, run = config.hq_recovery({"hq": {"remote": "acme/our-hq"}})
+
+    assert what and "hq clone" in run
 
 
 def test_hq_escalation_parent_check_line_ok(world, capsys):
@@ -346,7 +363,6 @@ def test_cli_exit_codes(world):
 # ok/missing (live list_repos probe) when enabled.
 # ---------------------------------------------------------------------------
 
-from pathlib import Path  # noqa: E402
 
 from beadhive import hive_ready as _rr  # noqa: E402
 from beadhive import orca  # noqa: E402

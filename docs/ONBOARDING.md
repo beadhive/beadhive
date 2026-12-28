@@ -872,7 +872,9 @@ lease or it does not, and any non-`viewer` host may take it when it is free.
 Install `bh` ([INSTALL.md](../INSTALL.md), managed path), then:
 
 ```sh
-bh host provision --role executor    # provisions against the selected HQ config mode
+bh config init
+bh config set hq.remote <owner>/<repo>   # the HQ's address; see JOIN-HQ.md. Never guessed
+bh host provision --role executor        # provisions against the selected HQ config mode
 ```
 
 For an `executor`/`transient` role this also installs the `bh@beadhive` Claude Code plugin

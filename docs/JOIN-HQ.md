@@ -18,8 +18,9 @@ Ask whoever runs that HQ for these. If you do not have them, stop here.
 
 ## Join
 
-With `bh` [installed](../INSTALL.md) on this machine, set the address you were given **first**, so
-nothing is guessed, then provision:
+With `bh` [installed](../INSTALL.md) on this machine, set the address you were given **first**,
+then provision. `bh` never guesses it: without one, a terminal is asked and an unattended run
+refuses. An unattended install may state it as `hq.remote:` in the `--answers` file instead.
 
 ```sh
 bh config init

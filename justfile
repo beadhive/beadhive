@@ -1694,8 +1694,9 @@ _mode_guard := if mode == "native" { "" } else { error("local-install: mode=" + 
 # POSTURE picks what step 5 means (bh-vmdq.3). Steps 1-4 are identical either way — a laptop
 # needs the same toolchain, the same bh and the same gates a fleet host does.
 #
-#   host    (default)  an inherited fleet: `host provision --answers <file>` resolves hq.remote
-#                      and runs `hq clone`. Declarative and headless BY DESIGN (bh-q160.2).
+#   host    (default)  an inherited fleet: `host provision --answers <file>` takes hq.remote from
+#                      that file or your config (never guessed) and runs `hq clone`. Declarative
+#                      and headless BY DESIGN (bh-q160.2).
 #   laptop             THIS machine IS the HQ. There is no remote to clone from and no answers
 #                      file to write, so provision's two central actions are both meaningless.
 #                      Runs the narrower verbs directly instead.
@@ -1736,7 +1737,7 @@ _bh := "$(uv tool dir --bin)/bh"
 # still expand an answers path it never uses.
 #
 # The laptop pair is deliberately the NARROW verbs rather than an interactive `host provision`.
-# provision is declarative and headless by design (bh-q160.2) — it resolves hq.remote and runs
+# provision is declarative and headless by design (bh-q160.2) — it takes the stated hq.remote and runs
 # `hq clone`, and BOTH are meaningless when this machine IS the HQ and no remote exists.
 # `hq init` already handles that case correctly: it wires a remote only if one is configured,
 # so local-only falls out of the existing code path rather than needing a new one.
