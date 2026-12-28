@@ -13,6 +13,42 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.20 (2026-12-28)
+
+### Feat
+
+- **contrib**: send the approved issue to GitHub, at most once (bh-09jscw)
+- **contrib**: publish opens the approval for the exact content and stops (bh-09jscw)
+- **contrib**: compute what a publication sends and its digest (bh-09jscw)
+- **config**: publish fleet config on a route=api host
+- **hq**: publish and recover fleet config over /config/{plan,apply}
+
+### Fix
+
+- **contrib**: correct two sentences about sharing a send (bh-09jscw)
+- **contrib**: never suggest a code push, honour pull-only, allow joiners (bh-09jscw)
+- **contrib**: use intake's public leak check and classify the push (bh-09jscw)
+- **contrib**: publish pushes bead state only where the hive already does (bh-09jscw)
+- **contrib**: close the review's gaps in publish (bh-09jscw)
+- **guard**: refuse a GitHub push behind unknown flags and in `bh hq bd` (bh-iumi37)
+- **guard**: gate only GitHub in the passthrough tracker refusal (bh-iumi37)
+- **guard**: send nothing to an upstream tracker through the bd passthrough (bh-iumi37)
+- **test**: pin the top-level help with the new escalate summary
+- **escalate**: keep exit 1 without an HQ and make the report command safe to paste
+- **escalate**: without an HQ, don't ask anyone to create one
+- **hq**: a rerun on a provisioned host is not an address conflict
+- **hq**: redact HQ addresses and refuse ones that cannot be the HQ here
+- **hq**: refuse hq clone and host provision without a stated HQ address
+- **test**: serve the stale gate through the gate read submit decides on
+- **work**: accept only the review reasons submit writes
+- **work**: name the configured command in the lookalike refusal
+- **work**: explain a gate that only reads like a review gate
+- **work**: only a real review gate counts as a review
+- **hq**: say only what was read, and learn nothing looser on the api route
+- **hq**: refuse a fleet publication that loosens trust on the api route
+- **hq**: report api publication refusals and unchanged snapshots truthfully
+- **hq**: keep fleet.yaml layout when the mode or profile verbs rewrite it
+
 ## v0.54.19 (2026-12-28)
 
 ### Fix
