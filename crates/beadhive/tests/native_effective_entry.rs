@@ -1987,7 +1987,7 @@ fn work_ready_on_a_hit_delegates_what_python_orders_or_writes() {
     let Some(root) = checkout_root() else {
         return skipped();
     };
-    let unset: [(Case, Verdict); 6] = [
+    let unset: [(Case, Verdict); 10] = [
         (case(&["work", "ready", "--hive", "wd"]), Verdict::Answers),
         (
             case(&["work", "ready", "--hive", "wd", "--claim"]),
@@ -1995,6 +1995,23 @@ fn work_ready_on_a_hit_delegates_what_python_orders_or_writes() {
         ),
         (
             case(&["work", "ready", "--hive", "wd", "--strategy", "ours"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        // The `=` form and a flag taken as another flag's value are judged too.
+        (
+            case(&["work", "ready", "--hive", "wd", "--claim=true"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--claim=false"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--strategy=ours"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "-t", "--claim"]),
             Verdict::Delegates(CLAIM),
         ),
         (

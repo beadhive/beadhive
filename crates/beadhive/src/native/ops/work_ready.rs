@@ -217,9 +217,11 @@ fn api_route(args: &[String]) -> Route {
 /// A truncation notice: its whole text, X and Y.
 type Notice<'a> = (&'a str, &'a str, &'a str);
 
-/// The length of the number that starts `text`. `Err` when it holds a digit outside ASCII
-/// (Python's `\d` matches those too). Only the notice's two numbers are judged: a bead
-/// title with `²` or `½` elsewhere in the output never sends `bd` through a second run.
+/// The length of the number that starts `text`. `Err` when it holds a numeric character
+/// outside ASCII (Python's `\d` matches the decimal ones). Only what stands where the
+/// notice's two numbers are read is judged, which is directly after any `Showing ` or
+/// `Showing N of `: a bead title with `²` or `½` elsewhere never sends `bd` through a
+/// second run, one that reads `Showing ½ of the plan` still does.
 fn digits(text: &str) -> Result<usize, &'static str> {
     let end = text.find(|c: char| !c.is_numeric()).unwrap_or(text.len());
     if !text.get(..end).unwrap_or_default().is_ascii() {

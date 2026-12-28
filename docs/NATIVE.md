@@ -281,7 +281,8 @@ Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such b
 
 The operator accepted all eighteen on 2026-12-26, before `work ready` answered on a hit. The
 rows about the banner, signals, streams and git apply to it as to `work list`. `ready` adds one
-case where `bd` runs twice: a non-ASCII digit in one of the two numbers of the truncation notice
+case where `bd` runs twice: a non-ASCII numeric character where the numbers of the truncation
+notice are read
 ([residuals](#residuals)).
 
 | Case | Python | Native |
@@ -485,7 +486,7 @@ What is not closed, and why:
 |---|---|---|
 | `bd` output that is not UTF-8 | Native delegates after `bd` ran; the payload runs `bd` again, then its decode raises (a traceback). | The traceback names the payload's files and lines; it cannot be reproduced. bd writes Go strings from a utf8mb4 store, so this needs a corrupt store. |
 | A brief field that is a list or a mapping | Native delegates after `bd show --json` ran. | Python prints `repr()`. `--json` prints no tip, so the second run costs time only. |
-| A non-ASCII digit in one of the two numbers of `work ready`'s truncation notice (elsewhere in bd's output, as in a title with `²`, it changes nothing) | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
+| A non-ASCII numeric character where `work ready` reads the truncation notice's numbers: directly after `Showing ` or `Showing N of ` anywhere in bd's output, so also in a title such as `Showing ½ of the plan` (elsewhere, as in a title with `²`, it changes nothing) | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
 | Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice. | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
 | Accepted by the operator (2026-12-26) for the work lookups. `config get` behaves the same; its acceptance is still open. A write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
@@ -592,10 +593,9 @@ the delegation reason or `-`).
 
    The entry's own misses are the reader's refusals (the native column of
    [Section 6](#section-6): `outside the entry's validity window`, `no entry in the entry
-   directory`, `HOST file bytes that are not the entry's`, ...); `a bd read on a verified entry
-   hit ...`, `a BH_* variable the native ports do not implement` and the setup gate are
-   delegations of the op, not misses of the entry. The hit rate of an op is its `native` count
-   over `native` plus its entry misses.
+   directory`, `HOST file bytes that are not the entry's`, ...); `a BH_* variable the native ports
+   do not implement` and the setup gate are delegations of the op, not misses of the entry. The
+   hit rate of an op is its `native` count over `native` plus its entry misses.
 4. **Per-call cost of a hit.** In a hive checkout on the factory, with a fresh entry (the window
    is 30 s, so refresh it with one payload run first), time a batch of native calls, check the
    log says they were all `native`, and compare a batch the payload answers:
