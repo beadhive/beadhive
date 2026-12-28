@@ -1,0 +1,18 @@
+{
+  "bead": "bh-iumi37",
+  "commit": "45f969673ac810f16c179f403e230a177a6bc59a",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "3748a1d4b575c9c8d4016bb89f5f293a64b449d4"
+}
