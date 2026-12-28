@@ -203,7 +203,9 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
     invocation_env = {"COLUMNS": "120", "BH_SKIP_SETUP_CHECK": "1", "NO_COLOR": "1"}
     expected_help = {
         # The `backfill` group (bh-xxmb1) joins the Hive panel beside `backfill-complexity`.
-        (): "a521a356f2e7e6b93c80510a15dfb553b882d80081c339d361d0a4a822c17048",
+        # The `escalate` summary no longer offers `hq init` (bh-2zogmu; previous digest
+        # a521a356f2e7e6b93c80510a15dfb553b882d80081c339d361d0a4a822c17048).
+        (): "af879295099167ecfa2556a9096d078f6499b89166a71747fdc1249c95ca50fb",
         # `work backup` (state/work pairing, bh-cqvj6) joins the command list; the intake verbs
         # and the `delivery` / `outbox` groups (bh-73td2) join after it, then `thread` (bh-o9rep),
         # then `needs-info` and `wake` (bh-61xkc), then `investigate` (bh-u3a53), then the
