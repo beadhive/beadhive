@@ -1423,8 +1423,10 @@ Under `work.review_gate: human`, `bh work merge <bead>` lands the commit that th
 approved review gate names, or nothing. A batch merge asks the same of its shared branch.
 
 A review gate is one whose type is `human`, `timer`, `gh:run` or `gh:pr` and whose whole reason is
-what `bh work submit` writes: `bh:review <sha>` (or the older `review <sha>`), alone or followed by
-the batch's group and members or by the pull request. A gate with any other wording, or one that
+what `bh work submit` writes: `bh:review <sha>` (or the older `review <sha>`) alone,
+`bh:review <sha> batch <group>: <members>` on a gate that blocks one of those members, or
+`bh:review <sha> PR #<n> <url>` on a `gh:pr` gate. `submit` refuses a `work.review_gate` outside
+those four types. A gate with any other wording, or one that
 carries a `security:`, `release-hold:` or `intake-hold:` marker, is never a review gate: it blocks
 the merge as any open gate does, and the refusal names who closes it.
 

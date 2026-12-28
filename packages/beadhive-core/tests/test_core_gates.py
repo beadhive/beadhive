@@ -61,3 +61,31 @@ def test_pr_merge_and_publish_are_known_by_their_whole_reason():
     published = f"{HEAD}bh:publish bh-1 — human publication gate (external upstream)"
     assert classify_gate(published, await_type="human") == "publish"
     assert classify_gate(f"{published} now", await_type="human") == "other"
+
+
+@pytest.mark.parametrize(
+    "reason, await_type",
+    [
+        (f"review {SHA} batch rollout", "human"),
+        (f"bh:review {SHA} batch the rollout with ops: alice", "human"),
+        (f"review {SHA} batch wave: bh-1", "human"),
+        (f"bh:review {SHA} batch wave: bh-2, bh-3", "human"),
+        (f"review {SHA} PR", "human"),
+        (f"review {SHA} PR #5", "gh:pr"),
+        (f"bh:review {SHA} PR #5", "human"),
+        (f"bh:review {SHA} PR", "gh:pr"),
+    ],
+)
+def test_near_forms_bh_never_wrote_are_not_review_gates(reason, await_type):
+    assert classify_gate(HEAD + reason, await_type=await_type) == "other"
+
+
+def test_a_batch_gate_names_the_bead_it_blocks():
+    reason = f"bh:review {SHA} batch wave: bh-2, bh-1"
+    assert classify_gate(HEAD + reason, await_type="human") == "review"
+    assert classify_gate(f"Reason: {reason}", await_type="human") == "other"
+
+
+def test_a_pr_review_gate_waits_on_its_pr():
+    reason = f"bh:review {SHA} PR #5 https://example.test/pull/5"
+    assert classify_gate(HEAD + reason, await_type="gh:pr") == "review"

@@ -800,7 +800,7 @@ def test_is_review_gate_desc_classifies_marker_forms():
     assert work_logic.is_review_gate_desc("blocks mr-1\n\nReason: bh:review 0ddba11")
     assert work_logic.is_review_gate_desc("blocks mr-1\n\nReason: review 0ddba11")
     assert work_logic.is_review_gate_desc(
-        "blocks mr-1\n\nReason: bh:review deadbeef batch mr-1: mr-1.1, mr-1.2"
+        "blocks mr-1.1\n\nReason: bh:review deadbeef batch mr-1: mr-1.1, mr-1.2"
     )
     # prose negatives: a human checkpoint gate is not a review gate
     assert not work_logic.is_review_gate_desc(

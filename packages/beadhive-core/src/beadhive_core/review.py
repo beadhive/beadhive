@@ -43,7 +43,7 @@ from beadhive_beads_client import (
 )
 from beadhive_beads_client.service import ServiceError
 
-from .gates import GateKind, classify_gate, reads_like_review
+from .gates import GateKind, classify_gate, reads_like_review, unmarked_security
 from .routing import default_table
 
 #: Operation-matrix rows the ports stand in for. Every one must stay a named CLI route; a test
@@ -542,19 +542,28 @@ class ReviewCommands:
     def _lookalikes(gates: Sequence[Gate], cli: str) -> str:
         """What a refusal for want of a review gate adds when an open gate only reads like one:
         which, why it is not one, and how it is closed (bh-ngsnbe)."""
-        ids = [
-            gate.id
+        found = [
+            gate
             for gate in gates
             if gate.is_open and gate.kind == "other" and reads_like_review(gate.description)
         ]
-        if not ids:
-            return ""
-        resolve = f"`BH_BD_PASS_ENABLED=1 {cli} bd gate resolve <id>`"
-        return (
-            f" (open gate(s) {', '.join(ids)} read like review gates but are not: the reason is "
-            f"not exactly what `{cli} work submit` writes, so no approve closes them; read each, "
-            f"then {resolve} once what it waits for is done)"
-        )
+        said = ""
+        marked = [g.id for g in found if unmarked_security(g.description, g.reason)]
+        for gate_id in marked:
+            said += (
+                f" (open gate {gate_id} looks like a security gate but lacks the `security:` "
+                "marker, so no approve closes it; a warden reads it and then closes it by hand "
+                "through `bd`'s gate commands)"
+            )
+        ids = [g.id for g in found if g.id not in marked]
+        if ids:
+            resolve = f"`BH_BD_PASS_ENABLED=1 {cli} bd gate resolve <id>`"
+            said += (
+                f" (open gate(s) {', '.join(ids)} read like review gates but are not: the "
+                f"reason is not exactly what `{cli} work submit` writes, so no approve closes "
+                f"them; read each, then {resolve} once what it waits for is done)"
+            )
+        return said
 
     @staticmethod
     def _changed(run: _Run, bead: str, why: str) -> ReviewFailed:

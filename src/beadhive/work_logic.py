@@ -64,17 +64,17 @@ def gate_class(gate) -> str:
     )
 
 
-def is_review_gate_desc(desc: str) -> bool:
-    """True iff the whole of `desc` is a review reason bh writes: `bh:review <sha>`, the legacy
-    `review <sha>`, or either followed by a batch or a PR. A gate reasoned "review the plan", or
-    one with more text after the sha, is not a review gate. A row in hand goes to `gate_class`,
-    which also reads its type."""
-    return gate_class({"description": desc}) == "review"
+def is_review_gate_desc(desc: str, await_type: str = "") -> bool:
+    """True iff the whole of `desc` is a review reason bh writes (:mod:`beadhive_core.gates`) on
+    a gate of a review type. A gate reasoned "review the plan", or one with more text after the
+    sha, is not one. A row in hand goes to `gate_class`."""
+    return gate_class({"description": desc, "await_type": await_type}) == "review"
 
 
 def review_gate_sha(desc: str) -> str:
-    """The exact submitted revision named by a review gate, or ``""``."""
-    return _gates().review_gate_sha(desc) if is_review_gate_desc(desc) else ""
+    """The exact submitted revision a review reason names, or ``""``. The text alone: callers
+    hand it gates `review_gates` already selected."""
+    return _gates().review_gate_sha(desc)
 
 
 def resolved_review_gate_sha(desc: str, cwd) -> str:
@@ -1346,20 +1346,30 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         typer.echo(f"• resolved stale review gate {old_id} (superseded by resubmit {sha})")
 
 
-def refuse_unsubmittable(bead, sha, cwd) -> None:
-    """Refuse a submit that could not open an honest review gate: one naming no commit, or one
-    that cannot see the gates it may have to supersede. Asked before submit changes anything."""
+def refuse_unsubmittable(
+    bead, sha, cwd, gate_type, *, left: str = "nothing was submitted or changed"
+) -> list[dict]:
+    """Refuse a submit that could not open an honest review gate: one naming no commit, one of a
+    type that never counts, or one that cannot see the gates it may have to supersede. Returns
+    the gates it read, so the decision is taken on those. `left` says what the refusal leaves."""
+    types = _gates().REVIEW_GATE_TYPES
     if not sha:
-        typer.echo(
-            f"✗ {bead}: the commit to submit could not be read — nothing was submitted or changed",
-            err=True,
+        why = f"the commit to submit could not be read — {left}"
+    elif gate_type not in types:
+        why = (
+            f"work.review_gate is {gate_type!r}, which would open a gate that never counts as a "
+            f"review; set one of {', '.join(types)} — {left}"
         )
-        raise typer.Exit(1)
-    if read_bead_gates(bead, cwd, include_resolved=True) is None:
-        refuse_unread_gates(bead, "nothing was submitted or changed")
+    else:
+        rows = read_bead_gates(bead, cwd, include_resolved=True)
+        if rows is None:
+            refuse_unread_gates(bead, left)
+        return rows
+    typer.echo(f"✗ {bead}: {why}", err=True)
+    raise typer.Exit(1)
 
 
-def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bool:
+def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="", done="") -> bool:
     """Open — or reuse / supersede — the review gate for `bead` at `sha`. Returns True iff an
     existing open gate for this EXACT sha was reused (no new gate created). Idempotent (bh-c3il):
     an open review gate of `gate_type` naming `sha` is reused; every other open review gate (a
@@ -1373,10 +1383,14 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
     merges, and a same-sha gate is only reused when it already waits on that same id (a gate left
     without one by an older submit is superseded instead, so it can never strand the bead).
     Holds are never touched: `gate_class` tests them before review. Raises `typer.Exit(1)` on a
-    bd failure, an empty `sha` or gates that cannot be read, echoing the submit-context error."""
-    refuse_unsubmittable(bead, sha, main)
+    bd failure or a `refuse_unsubmittable` refusal, echoing the submit-context error; `done` says
+    what the submit had already done by then."""
+    left = "no review gate was opened or closed and the bead was not marked submitted"
+    rows = refuse_unsubmittable(
+        bead, sha, main, gate_type, left=f"{left}; {done}" if done else left
+    )
     reason = reason or f"bh:review {sha}"
-    open_review, _resolved = review_gates(bead, main)
+    open_review, _resolved = review_gates(bead, main, rows=rows)
 
     def _current(g) -> bool:
         if not _names_revision(g, sha) or str(g.get("await_type") or "human") != gate_type:
@@ -1524,17 +1538,13 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
         lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)} — {_by_hand(g, gid)}")
 
 
-_URL = re.compile(r"\b\w+://\S+")
-
-
 def _by_hand(g: dict, gid: str) -> str:
     """How a gate no verb closes is cleared, and why one that reads like a gate of bh's is not
     one."""
     read = f"read it ({_bd_line(f'show {gid}')})"
     resolve = _bd_line(f"gate resolve {gid}")
-    reason = str(g.get("description") or "").partition("Reason: ")[2]
-    words = _URL.sub("", reason or str(g.get("reason") or "")).lower()
-    if "security" in words:
+    described = str(g.get("description") or "")
+    if _gates().unmarked_security(described, str(g.get("reason") or "")):
         # Meant as a security gate but not marked as one, so no seat's approve finds it.
         # No ready-to-paste command: whoever meets this line is rarely the warden.
         return (
@@ -1542,7 +1552,7 @@ def _by_hand(g: dict, gid: str) -> str:
             f"closes it — a warden {read} and then closes it by hand through `bd`'s gate commands"
         )
     way = f"{read}; once what it waits for is done, {resolve}"
-    if _gates().reads_like_review(str(g.get("description") or "")):
+    if _gates().reads_like_review(described):
         way = (
             "not a review gate (its reason is not exactly what `work submit` writes), so no "
             f"`work approve` closes it — {way}"

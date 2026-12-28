@@ -541,13 +541,17 @@ def _flag_values(args: list[str], flag: str) -> list[str]:
     return out
 
 
-def _is_review_reason(reason: str | None) -> bool:
-    """The submit's review-gate reason (``bh:review <sha>``): the one selector the lifecycle
-    verbs share (:func:`beadhive.work_logic.is_review_gate_desc`)."""
+def _is_review_gate(args: list[str]) -> bool:
+    """The submit's review gate: the one selector the lifecycle verbs share
+    (:func:`beadhive.work_logic.is_review_gate_desc`), asked of the gate ``args`` would create."""
+    reason = _flag_value(args, "--reason")
     if not reason:
         return False
     work_logic = importlib.import_module("beadhive.work_logic")
-    return work_logic.is_review_gate_desc(f"Reason: {reason}")
+    return work_logic.is_review_gate_desc(
+        f"blocking {_flag_value(args, '--blocks')}\n\nReason: {reason}",
+        await_type=_flag_value(args, "--type") or "human",
+    )
 
 
 def _classify_gate(args: list[str], sub: str) -> Operation:
@@ -555,7 +559,7 @@ def _classify_gate(args: list[str], sub: str) -> Operation:
     if sub == "resolve":
         return Operation("gate-resolve", "bd gate resolve")
     if sub == "create" and _flag_value(args, "--blocks"):
-        if _is_review_reason(_flag_value(args, "--reason")):
+        if _is_review_gate(args):
             return Operation("review-gate", "bd gate create")
     return Operation("other", f"bd gate {sub}".rstrip())
 

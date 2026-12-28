@@ -54,7 +54,7 @@ def _open_review(fakebd, bead) -> list[dict]:
         for g in fakebd.gates
         if g["status"] == "open"
         and bead in g["description"]
-        and work_logic.is_review_gate_desc(g["description"])
+        and work_logic.is_review_gate_desc(g["description"], g["await_type"])
     ]
 
 

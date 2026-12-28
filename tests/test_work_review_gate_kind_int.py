@@ -10,6 +10,7 @@ import json
 
 import pytest
 import typer
+import yaml
 
 from beadhive import work, worktree
 from harness.beads import bd, skip_if_no_bd, status
@@ -101,6 +102,12 @@ def _refused(call, capsys) -> str:
 LOOSE = [
     ("human", "review {sha} with ops before friday", "approved by ops"),
     ("gh:run", "review {sha} and run 5", "approved: run 5 green"),
+    # Forms bh never wrote, each close to one it did.
+    ("human", "review {sha} batch rollout", "approved by ops"),
+    ("human", "bh:review {sha} batch the rollout with ops: alice", "approved by ops"),
+    ("human", "review {sha} PR", "approved by ops"),
+    ("human", "review {sha} PR #5", "approved by ops"),
+    ("human", "bh:review {sha} PR #5", "approved by ops"),
 ]
 
 
@@ -189,6 +196,7 @@ def test_submit_resubmit_bounce_approve_and_merge(hive):
     [
         ("timer", "review {short}"),  # bh's words, not the configured type
         ("human", "review {short} with ops before friday"),
+        ("human", "review {short} batch rollout"),
     ],
 )
 def test_submit_opens_a_real_review_gate_beside_one_it_cannot_reuse(hive, kind, reason):
@@ -247,17 +255,17 @@ def test_a_hold_that_quotes_a_review_reason_is_only_the_hold(hive, capsys, marke
     [
         ("human", "review 0ddba11"),
         ("human", "bh:review 0ddba11"),
-        ("human", "bh:review 0ddba11 batch mr-1: mr-1.1, mr-1.2"),
-        ("human", "bh:review " + "a" * 40 + " batch a1,b2: a1, b2"),
+        ("human", "bh:review 0ddba11 batch mr-1: {bead}, mr-1.2"),
+        ("human", "bh:review " + "a" * 40 + " batch a1,b2: a1, {bead}"),
         ("timer", "bh:review 0ddba11"),
         ("gh:run", "bh:review 0ddba11"),
         ("gh:pr", "bh:review 0ddba11 PR #12 https://example.test/pull/12"),
-        ("gh:pr", "bh:review 0ddba11 PR"),
+        ("gh:pr", "bh:review 0ddba11 PR #12"),
     ],
 )
 def test_every_form_bh_has_written_is_a_review_gate(hive, kind, reason):
     bead = _new(hive)
-    made = _gate(hive, bead, reason, kind)
+    made = _gate(hive, bead, reason.format(bead=bead), kind)
 
     assert work.work_logic.gate_class(_row(hive, made)) == "review", _row(hive, made)
     opened, _resolved = work.work_logic.review_gates(bead, hive.main)
@@ -327,3 +335,74 @@ def test_a_molecule_review_gate_is_opened_once(hive):
 
     (gate,) = _open(hive, epic)
     assert work.work_logic.gate_class(gate) == "review", gate
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_submit_refuses_a_gate_type_that_never_counts(hive, capsys, batch):
+    beads = _batch(hive) if batch else [_new(hive)]
+    group = ",".join(beads) if batch else ""
+    work.claim(bead="" if batch else beads[0], group=group, as_=AUTHOR, hive=hive.repo)
+    tree = (
+        _batch_tree(hive)
+        if batch
+        else worktree.locate(worktree.config.load(), hive.repo, beads[0])[2]
+    )
+    _commit(tree, "work.txt")
+    cfg = yaml.safe_load(hive.world.cfg_path.read_text())
+    cfg["managed_repos"][-1].setdefault("work", {})["review_gate"] = "mail"
+    hive.world.cfg_path.write_text(yaml.safe_dump(cfg))
+
+    err = _refused(
+        lambda: work.submit(
+            bead="" if batch else beads[0], group=group, as_=AUTHOR, hive=hive.repo
+        ),
+        capsys,
+    )
+
+    assert "human, timer, gh:run, gh:pr" in err and "nothing was submitted" in err, err
+    assert _rows(hive) == []
+
+
+def test_the_gates_are_decided_on_the_read_that_was_checked(hive, monkeypatch):
+    bead, _tree, sha = _claimed(hive)
+    short = sha[:9]
+    work.work_logic.ensure_review_gate(hive.main, bead, short, "human")
+    real = work.work_logic._bead_gates
+
+    def only_the_checked_read(*args, rows=None, **kwargs):
+        return real(*args, rows=rows, **kwargs) if rows is not None else []
+
+    monkeypatch.setattr(work.work_logic, "_bead_gates", only_the_checked_read)
+
+    assert work.work_logic.ensure_review_gate(hive.main, bead, short, "human") is True
+    assert len(_open(hive, bead)) == 1
+
+
+def test_a_late_unread_refusal_says_what_already_happened(hive, capsys, monkeypatch):
+    bead, _tree, _sha = _claimed(hive)
+    real = work.work_logic.read_bead_gates
+    reads = []
+
+    def once(*args, **kwargs):
+        reads.append(args)
+        return real(*args, **kwargs) if len(reads) == 1 else None
+
+    monkeypatch.setattr(work.work_logic, "read_bead_gates", once)
+
+    err = _refused(lambda: work.submit(bead=bead, as_=AUTHOR, hive=hive.repo), capsys)
+
+    assert "nothing was submitted or changed" not in err, err
+    assert "no review gate was opened or closed" in err and "validation ran" in err, err
+    assert _rows(hive) == []
+
+
+def test_merge_and_approve_give_one_advice_on_a_security_lookalike(hive, capsys):
+    bead, _tree, sha = _claimed(hive)
+    made = _gate(hive, bead, f"review {sha} for security sign-off")
+
+    refused = _refused(lambda: work.approve(bead=bead, as_=REVIEWER, hive=hive.repo), capsys)
+    (line,) = work.work_logic.open_gate_lines(bead, hive.main)
+
+    for said in (refused, line):
+        assert made in said and "lacks the `security:` marker" in said, said
+        assert "warden" in said and "gate resolve" not in said, said
