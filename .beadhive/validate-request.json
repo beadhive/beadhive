@@ -1,0 +1,14 @@
+{
+  "bead": "bh-nimaua",
+  "commit": "8412811b51f29079da3c3b643305db2a6beb639d",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "d6bc562176fa40144a96ffb3225071ee26500c53"
+}
