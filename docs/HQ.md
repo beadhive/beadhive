@@ -241,6 +241,34 @@ half directly. It needs no special allowance any more — `bh hq bd …` goes to
 which is authoritative and takes ordinary writes. (The *hub* refuses `bd dolt push` outright:
 it has no remote and is never published. See [HUB — the contract](HUB.md#contract).)
 
+### What `bh hq bd` accepts {#hq-bd}
+
+`bh hq bd` runs on the HQ store and no other. It refuses, naming the command to use instead:
+
+- a flag that selects a store, anywhere before `--`: `-C` in every spelling (also inside bundled
+  short flags), `--directory`, `--db`, `--database`, `--global`, `--repo`, the `--server-*`
+  flags, and any other long flag whose name says it selects a store. The one exception is
+  `gate create --type gh:pr|gh:run --repo owner/repo`. Text that starts with a dash is written
+  as `--description=…`;
+- `bd connect`, `init`, `dolt set`, `repo add`, `doctor` with a path, and `config set` or
+  `set-many` of `dolt.*`, `routing.*` or `repos.*` (`dolt.auto-*` is allowed);
+- `create` while HQ's own `routing.*` settings would file the bead in another store;
+- a `bd sql` statement that could write elsewhere. Every statement is one statement with no
+  backticks, comments or backslashes. A read may name any database. A write is `INSERT`,
+  `UPDATE`, `DELETE` or `REPLACE` (or `CALL DOLT_ADD` / `DOLT_COMMIT`) with no dot outside a
+  number or a string, so write columns without a table alias;
+- `--hive` and `--all` after the command, as `bh bd` does.
+
+The variables that pick a database, its files or where a bead is filed (`BEADS_DB`, `BD_DB`,
+`BD_DATABASE`, `BD_GLOBAL`, `BEADS_DIR`, `BEADS_DOLT_SERVER_DATABASE`, `BEADS_DOLT_DATA_DIR`,
+`BD_ROUTING_MODE`, `_DEFAULT`, `_CONTRIBUTOR`, `_MAINTAINER`) are not passed to bd, and the
+command says so when one was set. The server address and mode variables
+(`BEADS_DOLT_SERVER_HOST`, `_PORT`, `_SOCKET`, `_USER`, `_TLS`, `_MODE`, `BEADS_DOLT_PORT`,
+`BD_DOLT_HOST`, `BEADS_DOLT_SHARED_SERVER`, `BEADS_SHARED_SERVER_DIR`) are passed on: a host may
+reach its own HQ server through them.
+
+For a hive, use `bh --hive <hive> bd …`. `bh hq intake` is not affected.
+
 ## `bh hq clone` — bootstrap a second host {#hq-clone}
 
 ```sh

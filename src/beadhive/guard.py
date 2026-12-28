@@ -1910,6 +1910,15 @@ def strip_bd_global_flags(args) -> list[str]:
     return out
 
 
+def bd_command_words(args) -> list[str] | None:
+    """bd's command and positionals in `args`, global flags removed, or ``None`` when the
+    command cannot be parsed (an unknown leading flag, an empty token or a lone dash)."""
+    tokens = [str(token) for token in args or []]
+    if bd_verb(tokens) == UNPARSED_VERB or any(t.strip() in ("", "-") for t in tokens):
+        return None
+    return [t for t in strip_bd_global_flags(tokens) if not t.startswith("-")]
+
+
 # ---- the intake tier (bh-lkbas) --------------------------------------------------------
 # FILING is not EXECUTING, and only one of the two can collide.
 #

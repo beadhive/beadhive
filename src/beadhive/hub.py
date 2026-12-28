@@ -1155,7 +1155,7 @@ def _aggregate_slot(slots: int = -1, wait: float = -1.0, slot_dir: Path | None =
         time.sleep(0.25)
 
 
-def bounded_bd(store, args, *, label: str, missing_hint: str):
+def bounded_bd(store, args, *, label: str, missing_hint: str, drop_env=()):
     """Run ``bd -C <store> <args>`` under BOTH of bh-toitp's bounds — a per-child timeout and
     the host-wide read ceiling. The shared body of :func:`query` (the hub) and ``hq.query``
     (the HQ store); the bounds belong to the SPAWN, not to which store it happens to read, so
@@ -1167,7 +1167,8 @@ def bounded_bd(store, args, *, label: str, missing_hint: str):
     regress cancellation of Dolt descendants.
 
     ``missing_hint`` is the whole message printed when the store isn't initialized, since
-    "run `bh sync`" is right for the derived hub and wrong for HQ."""
+    "run `bh sync`" is right for the derived hub and wrong for HQ. ``drop_env`` names
+    variables the child must not inherit."""
     store = Path(store)
     if not (store / ".beads").is_dir():
         typer.echo(missing_hint, err=True)
@@ -1181,7 +1182,11 @@ def bounded_bd(store, args, *, label: str, missing_hint: str):
                 label=f"{label} bd {verb} against {store}",
                 # `bh hq bd` writes through here too: bd's own auto-push would be an unfenced
                 # pusher, so it is forced off as on every bd process bh spawns (bh-s2vdum).
-                env=engine.no_auto_push_env(),
+                env={
+                    name: value
+                    for name, value in engine.no_auto_push_env().items()
+                    if name not in drop_env
+                },
             ).returncode
     except (ChildTimeout, AggregateBusy) as exc:
         # Names the store AND the verb, and is a FAILURE. What this replaced was a call that

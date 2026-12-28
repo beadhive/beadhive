@@ -44,6 +44,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import typer
+from ruamel.yaml import YAML
 
 from . import (
     config,
@@ -55,9 +56,11 @@ from . import (
     hub,
     jsonout,
     registry,
+    route,
     safety,
     store_locator,
 )
+from .adapters import bd_store_selectors
 from .bd import err_line
 from .bd import run as run_bd
 from .beadyard_identity_file import create_identity
@@ -1031,7 +1034,62 @@ def push(*, dry_run: bool = False) -> None:
 # to which store it reads (`hub.bounded_bd`).
 
 
-def query(args):
+def passthrough(args):
+    """``bh hq bd``: :func:`query` for arguments a person or agent typed (bh-mmmplz).
+
+    It stays on the HQ store (:mod:`beadhive.adapters.bd_store_selectors`), refuses routing flags
+    as ``bh bd`` does. :func:`query`'s own callers keep its behaviour."""
+    route.reject_inline_flags(args)
+    words = guard.bd_command_words(args)
+    selector = bd_store_selectors.store_selection(args, words)
+    if selector:
+        typer.echo(
+            f"✗ `{config.BINARY_ALIAS} hq bd` runs on the HQ store only; `{selector}` can reach "
+            f"another one.\n  Drop it. For a hive, use "
+            f"`{config.BINARY_ALIAS} --hive <hive> bd …`.{_selector_hint(selector)}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    dropped = sorted(bd_store_selectors.STORE_ENV & set(os.environ))
+    if dropped:
+        typer.echo(f"  ignoring {', '.join(dropped)}: this command runs on HQ.", err=True)
+    # An HQ that is not initialized gets query()'s hint, not a verdict about it.
+    if (config.hq_dir() / ".beads").is_dir():
+        refusal = _routing_refusal(args, words)
+        if refusal:
+            typer.echo(refusal, err=True)
+            raise typer.Exit(1)
+    query(args, drop_env=bd_store_selectors.STORE_ENV)
+
+
+def _selector_hint(selector: str) -> str:
+    if selector == "sql":
+        return "\n  An HQ write is one statement with no backticks, comments or dotted names."
+    if selector.startswith("-") and not selector.startswith("--"):
+        return "\n  For text that starts with a dash, write `--description=…`."
+    return ""
+
+
+def _routing_refusal(args, words) -> str:
+    """The refusal for a ``create`` that HQ's own ``routing.*`` would file in another store."""
+    named = words[:1] if words is not None else [str(a) for a in args]
+    if not {"create", "new", "create-form"} & set(named):
+        return ""
+    path = config.hq_dir() / ".beads" / "config.yaml"
+    try:
+        settings = YAML(typ="safe").load(path.read_text()) if path.exists() else None
+        key = bd_store_selectors.routed_elsewhere(settings or {})
+    except Exception as exc:  # noqa: BLE001 - unreadable settings refuse the create
+        return f"✗ cannot read HQ's routing settings ({path}): {exc}"
+    if not key:
+        return ""
+    return (
+        f"✗ HQ's `{key}` would file this bead in another store.\n"
+        f"  Remove it: `{config.BINARY_ALIAS} hq bd config unset {key}`."
+    )
+
+
+def query(args, *, drop_env=()):
     """Run a bd command against HQ's OWN store — the authoritative hq-prefixed beads, not the
     cross-hive aggregate. `bh hub bd …` is the cross-hive read."""
     # No GitHub push from HQ's store either (bh-iumi37). The actor only words the refusal, so
@@ -1042,6 +1100,7 @@ def query(args):
         config.hq_dir(),
         args,
         label="hq",
+        drop_env=drop_env,
         missing_hint=(
             f"✗ Factory HQ not initialized — run `{config.BINARY_ALIAS} hq init` "
             f"(or `{config.BINARY_ALIAS} hq clone` on a second host) first"

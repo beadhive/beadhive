@@ -469,6 +469,8 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hq.py", "_hq_dir_or_exit", ".beads")
     | _owned("hq.py", "status_payload", ".beads")
     | _owned("hq.py", "_wire_remote", ".beads")
+    | _owned("hq.py", "passthrough", ".beads")
+    | _owned("hq.py", "_routing_refusal", ".beads")
     | _owned("hq_restore.py", "_plan_jsonl", ".beads")
     | _owned("hub.py", "ensure_store", ".beads")
     | _owned("hub.py", "_retire_legacy_hub", ".beads")
