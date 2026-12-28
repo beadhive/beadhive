@@ -4,7 +4,8 @@ Acceptance criteria covered:
   * Writes an hq-native bead with ``origin:escalation`` + ``intake:untriaged`` — EXACTLY ONE.
   * Captures ``--tool`` + free-text title as metadata.
   * Tags the raiser's role derived from ``--as`` / seat prefix (dev/ → developer, etc.).
-  * No HQ initialised → fails gracefully with a pointer at ``ws hq init``.
+  * A host that has or had an HQ and finds none → exits 1 with the recovery command.
+  * A host that never had one → nothing filed, no offer, exit 1, no error to repair (bh-2zogmu).
   * ``origin:escalation`` is a valid value in STATE_DIMENSIONS (validated clean; bogus origin
     values are still rejected).
   * The ``role_from_seat`` prefix map covers all declared seat types.
@@ -16,6 +17,9 @@ seams so no real bd binary is needed.  HQ is simulated by a tmp .beads dir.
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
+import unicodedata
 from collections import namedtuple
 
 import pytest
@@ -167,14 +171,90 @@ def _wire_no_hq(monkeypatch, *, interactive, consent=None):
         monkeypatch.setattr(escalate.typer, "confirm", lambda *a, **kw: consent)
 
 
-def test_no_hq_fails_gracefully_with_init_pointer(monkeypatch):
-    """When no kind=hq entry exists (non-interactive), escalation must fail with a clear
-    ``bh hq init`` hint."""
+def _hive_here(monkeypatch, entry):
+    """What `registry.current_hive` finds for the cwd."""
+    monkeypatch.setattr(registry, "current_hive", lambda cfg: entry)
+
+
+_WIDGET = {"provider": "github", "org": "acme", "repo": "widget", "prefix": "widget"}
+
+
+def _printed_command(output: str) -> str:
+    return output[output.index("bh report ") : output.index("\n  Carry on")]
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("""it's "quoted" $(touch made) `touch made` ; touch made #""", None),
+        ("-rf is read as a flag\n$HOME !! \\", None),
+        # control characters are shown, never sent: a pasted ESC can end a bracketed paste
+        ("a\x1b[201~\rtouch made\x07\tb\u202ec", "a\\x1b[201~\\rtouch made\\x07\\tb\\u202ec"),
+    ],
+)
+def test_the_printed_command_is_safe_to_paste(monkeypatch, capsys, tmp_path, message, expected):
     _wire_no_hq(monkeypatch, interactive=False)
-    code, error, new_id = escalate.file_escalation("test problem", cfg=_cfg_without_hq())
-    assert code == 1
-    assert "bh hq init" in error
-    assert new_id == ""
+    cfg = {"managed_repos": [dict(_WIDGET)]}
+    _hive_here(monkeypatch, cfg["managed_repos"][0])
+    expected = message if expected is None else expected
+
+    escalate.file_escalation(message, tool="t\x1b", seat="dev/d1", cfg=cfg)
+
+    err = capsys.readouterr().err
+    assert not [c for c in err if c != "\n" and unicodedata.category(c) in ("Cc", "Cf")], repr(err)
+    ran = subprocess.run(
+        ["bash", "-c", "bh() { printf '%s\\0' \"$@\"; }\n" + _printed_command(err)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    argv = ran.stdout.split("\0")[:-1]
+    assert argv[argv.index("-m") + 1] == f"{expected}\n\ntool: t\\x1b"
+    assert argv[-2:] == ["widget", escalate.derive_title(expected)]
+    assert list(tmp_path.iterdir()) == []  # nothing in the message ran
+
+
+def _an_hq_folder(tmp_path, monkeypatch):
+    """An HQ this host has on disk and has not registered."""
+    (tmp_path / "hq").mkdir()
+    (tmp_path / "hq" / "fleet.yaml").write_text("{}\n")
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "hq"))
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_without_an_hq_nothing_offers_or_suggests_one(monkeypatch, capsys, interactive):
+    """One machine, never an HQ: nothing is filed, nothing asks, nothing fails (bh-2zogmu)."""
+    _wire_no_hq(monkeypatch, interactive=interactive)  # no consent: a prompt fails the test
+    cfg = {"managed_repos": [dict(_WIDGET)]}
+    _hive_here(monkeypatch, cfg["managed_repos"][0])
+    message = "bd gate is broken: it says 'no'\nsecond line"
+
+    result = escalate.file_escalation(message, tool="bd gate", seat="dev/d1", cfg=cfg)
+
+    assert result == (1, "", "")  # not filed, and no error line telling anyone to repair it
+    err = capsys.readouterr().err
+    assert "NOT filed" in err and "none is needed on one machine" in err
+    assert "hq init" not in err and "hq clone" not in err
+    assert message in err and "bd gate" in err and "developer" in err
+    assert "the person or agent who gave you the work" in err
+    assert err.rstrip().endswith("tell the person or agent who gave you the work.")
+    command = shlex.split(_printed_command(err))
+    assert command == [
+        "bh", "report", "--type", "chore", "--as", "dev/d1",
+        "-m", f"{message}\n\ntool: bd gate", "widget", "bd gate is broken: it says 'no'",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("entry", [None, dict(_WIDGET)])
+def test_without_a_registered_hive_no_report_command_is_named(monkeypatch, capsys, entry):
+    _wire_no_hq(monkeypatch, interactive=False)
+    _hive_here(monkeypatch, entry)  # an unregistered repo cannot take a report
+
+    assert escalate.file_escalation("x", cfg=_cfg_without_hq()) == (1, "", "")
+
+    err = capsys.readouterr().err
+    assert "bh report" not in err and "the person or agent who gave you the work" in err
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -196,6 +276,7 @@ def test_no_hq_consent_inits_hq_and_files_there(tmp_path, monkeypatch):
     from beadhive import hq as hq_mod
 
     rec = _Recorder(new_id="hq-esc-9")
+    _an_hq_folder(tmp_path, monkeypatch)
     _wire(monkeypatch, rec, tmp_path, hq_present=True)
     _wire_no_hq(monkeypatch, interactive=True, consent=True)
     inited: list[bool] = []
@@ -212,11 +293,12 @@ def test_no_hq_consent_inits_hq_and_files_there(tmp_path, monkeypatch):
     assert "intake=untriaged" in rec.set_state_values()
 
 
-def test_no_hq_decline_prints_content_with_warning_and_fails(monkeypatch, capsys):
+def test_no_hq_decline_prints_content_with_warning_and_fails(tmp_path, monkeypatch, capsys):
     """Decline path: the FULL escalation content (title, tool, actor/role) is printed with a
     WARNING that it was NOT filed anywhere, and the call exits nonzero."""
     from beadhive import hq as hq_mod
 
+    _an_hq_folder(tmp_path, monkeypatch)
     _wire_no_hq(monkeypatch, interactive=True, consent=False)
     monkeypatch.setattr(
         hq_mod, "init_store", lambda: pytest.fail("declined — init_store must not run")
@@ -238,8 +320,9 @@ def test_no_hq_decline_prints_content_with_warning_and_fails(monkeypatch, capsys
     assert "hq init" in err  # recovery pointer
 
 
-def test_no_hq_non_interactive_behaves_like_decline(monkeypatch, capsys):
+def test_no_hq_non_interactive_behaves_like_decline(tmp_path, monkeypatch, capsys):
     """Non-interactive context: no prompt is ever raised; content + WARNING + nonzero exit."""
+    _an_hq_folder(tmp_path, monkeypatch)
     _wire_no_hq(monkeypatch, interactive=False)
 
     code, error, new_id = escalate.file_escalation("silent loss test", cfg=_cfg_without_hq())

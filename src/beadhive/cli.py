@@ -1414,7 +1414,7 @@ def report_target_cmd(
     rich_help_panel=FLEET_PANEL,
     help=(
         "fire-and-forget escalation to HQ: name a tool problem, hand it up, and never block."
-        f" Offers to run '{config.BINARY_ALIAS} hq init' when no HQ exists yet."
+        " Without an HQ it files nothing, says so and names what to do instead."
     ),
 )
 def escalate_cmd(
@@ -1436,7 +1436,8 @@ def escalate_cmd(
     code, error, new_id = escalate_mod.file_escalation(title, tool=tool, seat=seat)
     if error:
         typer.echo(f"✗ {error}", err=True)
-        raise typer.Exit(code)
+    if code:
+        raise typer.Exit(code)  # without an HQ there is no error line: the warning says it all
     tool_note = f" [tool: {tool}]" if tool else ""
     typer.echo(f"✓ escalated {new_id} to HQ as intake:untriaged{tool_note} — raised by {seat}")
 

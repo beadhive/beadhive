@@ -5,8 +5,8 @@ Distinct from `ws report` (which needs a known hive): escalation is target-less 
 lands in the Factory HQ store (kind=hq singleton), and routing is deliberately flat for now.
 
 Write path (reuses `report.file_report` — one write path, no parallel bead-creation logic):
-  1. Resolve the kind=hq hive via `registry.hive_of_kind` (the .3 resolver). Fail gracefully
-     when no HQ is registered, pointing the user at `ws hq init`.
+  1. Resolve the kind=hq hive via `registry.hive_of_kind` (the .3 resolver). With none, see
+     below.
   2. Call `report.file_report` with the HQ prefix as the target and ``origin=ORIGIN_ESCALATION``
      (the new closed STATE_DIMENSIONS value,).
   3. `file_report` stamps `intake=untriaged` → the bead surfaces in `ws hub intake` /
@@ -26,21 +26,23 @@ pass through unchanged.
 The derived role is stamped as ``role:<value>`` via ``bd set-state`` (open dimension — no
 validation gate, intentional).
 
-No-HQ path (bh-ufne): consent-prompted auto-init, never lose the signal
------------------------------------------------------------------------
-An HQ is optional (one machine needs none), but escalating is a feature that needs one, so when no
-kind=hq hive is registered the command OFFERS to stand up a local one: on an interactive TTY it
-confirms "no HQ store is registered — initialize one now?" (default yes) and, on consent, runs the
-``hq init`` core (``hq.init_store`` — a direct call, never a subprocess) then files the escalation
-there normally. On decline — or in a non-interactive context where prompting is impossible — the
-full escalation content (title, tool, actor/role) is printed with a clear WARNING that it was NOT
-filed anywhere, and the command exits nonzero. The signal is never silently lost, and it is never
-silently filed somewhere unexpected: filing into the local rig's own intake is explicitly REJECTED
-as a default.
+No HQ (bh-ufne, bh-73dtoo, bh-2zogmu): never lose the signal, never suggest an HQ
+----------------------------------------------------------------------------------
+An HQ is optional and nobody gets one without asking for it. When no kind=hq hive is registered
+the full escalation (title, tool, actor/role) is printed with a WARNING that it was NOT filed
+anywhere, and what follows depends on `config.hq_configured`:
+
+* **Never had an HQ** (one machine, the normal setup). Nothing is wrong, so nothing asks, nothing
+  offers or suggests `hq init`. In a registered hive the output gives the `bh report` command
+  that files it there, and it ends by saying to carry on and who to tell; there is no error
+  line to repair. It is never filed there on its own. The exit code is 1: nothing was filed.
+* **Has or had one** (a fault). The output names `config.hq_recovery`; also exit 1.
+  On a TTY with the HQ folder still on disk, `hq init` (``hq.init_store``, a direct call) is
+  offered first, which registers it again.
 
 Direction (future): escalation routing chains may become configurable (different escalation
 parents per hive). Having no parent stays valid (bh-73dtoo): ``hive onboard`` / ``hive ready``
-report it as information, and only this verb says that nothing was filed.
+report it as information.
 
 Routing is FLAT → HQ only.  The up-chain auto-routing upgrade is deferred and is a
 smart-target change to this verb, not a rewrite of the write path.
@@ -49,7 +51,9 @@ smart-target change to this verb, not a rewrite of the write path.
 from __future__ import annotations
 
 import re
+import shlex
 import sys
+import unicodedata
 
 import typer
 
@@ -103,14 +107,13 @@ def _is_interactive() -> bool:
 
 
 def _offer_hq_init(cfg) -> bool:
-    """Consent-prompted HQ auto-init (bh-ufne). True iff the HQ was stood up.
+    """Offer to register the HQ whose folder is still on this host. True iff it was done.
 
-    Interactive TTY only; the prompt defaults to yes (the user just asked to file something that
-    needs an HQ, and the store is local). On consent, calls the ``hq init`` core
-    (``hq.init_store``) directly — never a subprocess. ``hub.sync`` failures inside ``init_store``
-    do not block filing: the durable store exists locally once it returns."""
-    if not _is_interactive() or (config.hq_configured(cfg) and not config.hq_folder_present()):
-        return False  # an HQ that is elsewhere or lost is joined, not replaced by a new one
+    Interactive TTY only. Calls the ``hq init`` core (``hq.init_store``) directly, never a
+    subprocess; ``hub.sync`` failures inside it do not block filing. A host with no HQ folder
+    is never asked: it has no HQ to make, or one that is elsewhere and is joined (bh-2zogmu)."""
+    if not _is_interactive() or not config.hq_folder_present():
+        return False
     if not typer.confirm("no HQ store is registered — initialize one now?", default=True):
         return False
     from . import hq as hq_mod  # lazy: hq imports hub (bd-touching); escalate stays light
@@ -119,24 +122,54 @@ def _offer_hq_init(cfg) -> bool:
     return True
 
 
+def _visible(text: str) -> str:
+    """`text` with control and format characters written out (``\\x1b``), newlines kept. Printed
+    raw they act on the terminal, and inside a pasted command they can end the paste."""
+    return "".join(
+        c.encode("unicode_escape").decode()
+        if c != "\n" and unicodedata.category(c) in ("Cc", "Cf", "Cs")
+        else c
+        for c in text
+    )
+
+
+def _report_command(cfg, title: str, body: str, actor: str) -> str:
+    """The `bh report` that files this into the hive the cwd is in, or "" outside a registered
+    one. `-m` is always given, so the command never waits on stdin."""
+    entry = registry.current_hive(cfg)
+    if entry is None or entry not in (cfg.get("managed_repos") or []):
+        return ""
+    argv = [config.BINARY_ALIAS, "report", "--type", ESCALATION_TYPE]
+    if "/" in actor:
+        argv += ["--as", actor]
+    argv += ["-m", body]
+    if title.startswith("-"):
+        argv.append("--")
+    return shlex.join([*argv, str(entry.get("prefix", "")), title])
+
+
 def _how_to_get_an_hq(cfg) -> str:
-    """The next step after nothing was filed: recover the HQ there is, else make a local one."""
-    if config.hq_configured(cfg):
-        return f"run {config.hq_recovery(cfg)[1]}"
-    return f"run '{config.BINARY_ALIAS} hq init'"
+    """The next step after nothing was filed on a host that has or had an HQ: recover it."""
+    return f"run {config.hq_recovery(cfg)[1]}"
 
 
 def _print_unfiled(cfg, title: str, *, tool: str, actor: str, role: str) -> None:
     """Render the unfiled escalation to stderr so the signal is never silently lost."""
-    typer.echo(
-        "⚠ WARNING: this escalation was NOT filed anywhere — no HQ store is registered.",
-        err=True,
-    )
+    title, tool, actor, role = (_visible(v) for v in (title, tool, actor, role))
+    had_one = config.hq_configured(cfg)
+    why = "no HQ store is registered" if had_one else "no HQ — none is needed on one machine"
+    typer.echo(f"⚠ WARNING: this escalation was NOT filed anywhere: {why}.", err=True)
     typer.echo(f"  title: {title}", err=True)
     if tool:
         typer.echo(f"  tool:  {tool}", err=True)
     typer.echo(f"  actor: {actor}" + (f" (role: {role})" if role else ""), err=True)
-    typer.echo(f"  {_how_to_get_an_hq(cfg)} and re-raise the escalation.", err=True)
+    if had_one:
+        typer.echo(f"  {_how_to_get_an_hq(cfg)} and re-raise the escalation.", err=True)
+        return
+    body = f"{title}\n\ntool: {tool}" if tool else title
+    if command := _report_command(cfg, derive_title(title) or title[:TITLE_MAX], body, actor):
+        typer.echo(f"  To file it in this hive: {command}", err=True)
+    typer.echo("  Carry on, and tell the person or agent who gave you the work.", err=True)
 
 
 def _stamp_extra(label_kv: str, new_id: str, hq_dir, actor: str) -> None:
@@ -189,9 +222,9 @@ def file_escalation(
     ``origin=escalation`` channel (``ORIGIN_ESCALATION``).  Extra metadata (tool, role)
     is stamped best-effort after the bead lands.
 
-    No HQ registered → offer a consent-prompted auto-init (interactive TTY only); on decline
-    or in a non-interactive context, print the unfiled content with a WARNING and exit 1 —
-    never silently lose the signal, never file into the local rig (see the module docstring).
+    No HQ registered → print the unfiled content with a WARNING and return exit 1: with no error
+    message on a host that never had an HQ, with the recovery command on one that has or had
+    one (see the module docstring).
     """
     from . import report as report_mod
 
@@ -205,14 +238,15 @@ def file_escalation(
     # The actor for the audit trail is the raiser's seat identity.
     actor = seat or _env_actor()
 
-    # No-HQ path (bh-ufne): consent-prompted auto-init, else print-and-refuse — before any
-    # bd call. Local-same-repo filing is explicitly rejected as a default.
+    # No-HQ path: before any bd call. Filing into the local hive is never done on its own.
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
     if hq_entry is None and _offer_hq_init(cfg):
         cfg = config.load()  # init_store just registered the HQ — reload to pick it up
         hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
     if hq_entry is None:
         _print_unfiled(cfg, message, tool=tool, actor=actor, role=role_from_seat(seat))
+        if not config.hq_configured(cfg):
+            return 1, "", ""
         return (
             1,
             "escalation NOT filed — no HQ store is registered; "

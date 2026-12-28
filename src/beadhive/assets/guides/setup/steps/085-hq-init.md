@@ -9,8 +9,9 @@ step:
     type: prompt
     prompt: |
       OPT-IN ONLY. The run reached its goal at 080, and one machine needs no
-      HQ. Do not enter this step unless the user asked for something that
-      needs one (for example `bh escalate`, or work tracked across repos).
+      HQ. Do not enter this step unless the user asked for an HQ, or for
+      something that needs one (work tracked across repos). A failed or
+      unfiled `bh escalate` is not such a request.
 
       PROBE FIRST. Read preflight's `config.hq`, or run:
         bh hq status
