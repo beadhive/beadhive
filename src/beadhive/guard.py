@@ -1705,7 +1705,8 @@ def guard_bd(args, actor: str) -> None:
     """Gate a raw bd invocation forwarded through `bh bd` or `bh hq bd`. Only the gated trackers'
     commands are guarded here (`create`/`import` are handled + allowed upstream; reads are
     harmless) — every other verb passes through untouched. Raises `typer.Exit(1)` on refusal
-    (the decision is :func:`publish_refusal`).
+    (the decision is :func:`publish_refusal`). It guards these two commands only: bd run
+    directly, ``bh toolchain exec`` and ``bh checkpoint run`` are not guarded.
 
     The OTHER passthrough gate — "may this host write this hive at all?" — is
     :func:`guard_bd_write`, applied per target rather than once, since `-a`/`-r` fan out across

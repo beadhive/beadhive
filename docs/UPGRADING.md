@@ -177,7 +177,8 @@ is still protected. Also new: `bd prune` keeps a closed bead that a live bead de
 
 `bh bd github push` and `bh bd github sync` (and the same through `bh hq bd`) are refused for every
 seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`, which **cannot
-send yet** because of a separate bug.
+send yet** because of a separate bug. Only those two commands are guarded: `bd` run directly,
+`bh toolchain exec` and `bh checkpoint run` are not.
 
 ## Removals that now refuse: `--discard`
 
