@@ -2559,3 +2559,68 @@ def test_an_hq_whose_origin_cannot_be_read_is_named_as_the_cause(monkeypatch):
 
     assert ran == [] and "origin cannot be read" in str(exc.value)
     assert "no HQ address is set" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "saved, stated, origin",
+    [
+        ("acme/our-hq", "Acme/Our-HQ", "git@github.com:acme/our-hq.git"),
+        ("acme/our-hq.git", "acme/our-hq", "git@github.com:acme/our-hq.git"),
+        ("", "acme/our-hq", "git@github.com:acme/our-hq.git"),
+        ("acme/our-hq", "acme/our-hq", "git@github.com:acme/moved-hq.git"),  # saved wins
+    ],
+    ids=["letter-case", "dot-git", "insteadof", "saved-over-origin"],
+)
+def test_a_rerun_of_a_finished_host_is_not_a_conflict(monkeypatch, tmp_path, saved, stated, origin):
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text('[url "git@github-work:"]\n\tinsteadOf = git@github.com:\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    if saved:
+        _save_address(saved)
+    _local_hq(origin)
+    ran = _record_steps(monkeypatch)
+
+    host_provision.provision(role="viewer", auto=True, hq_remote=stated)
+
+    assert len(ran) == len(host_provision.PLAN)
+
+
+@pytest.mark.parametrize("name", ["my hq", "h\u00fcb-hq"])
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_local_path_matches_its_own_file_origin(monkeypatch, tmp_path, name, saved):
+    remote = tmp_path / name
+    if saved:
+        _save_address(str(remote))
+    _local_hq(remote.resolve().as_uri())
+    ran = _record_steps(monkeypatch)
+
+    host_provision.provision(role="viewer", auto=True, hq_remote=str(remote))
+
+    assert len(ran) == len(host_provision.PLAN)
+
+
+@pytest.mark.parametrize("saved", ["", "acme/our-hq"])
+def test_another_repository_is_still_a_conflict(monkeypatch, saved):
+    if saved:
+        _save_address(saved)
+    _local_hq("git@github.com:acme/our-hq.git")
+    _record_steps(monkeypatch)
+
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer", auto=True, hq_remote="other/another")
+
+    assert exc.value.code == 2
+
+
+def test_the_origin_read_is_the_stored_one_and_still_redacted(monkeypatch, tmp_path):
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(
+        '[url "https://alias.example.invalid/"]\n\tinsteadOf = https://example.invalid/\n'
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    _local_hq("https://bot:PLANTED@example.invalid/acme/hq.git")
+
+    origin = host_provision.hq.hq_origin()
+
+    assert "alias.example" not in origin
+    assert "PLANTED" not in host_provision.hq.shown_address(origin)

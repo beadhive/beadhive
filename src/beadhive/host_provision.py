@@ -468,13 +468,13 @@ def _hq_address(*, stated: str, auto: bool, dry_run: bool) -> str:
             typer.echo("the answers file's hq.remote is not used: this host uses a central HQ")
         return ""
     saved = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
-    if saved and stated and saved != stated:
+    if saved and stated and not hq.same_repository(stated, saved):
         raise _conflict(f"config hq.remote is {hq.shown_address(saved)!r}", stated)
     address = saved or stated
+    if stated:
+        _require_valid(stated)
     origin = ""
-    if stated or not address:
-        if stated:
-            _require_valid(stated)
+    if not saved:  # the origin speaks only when hq.remote does not
         try:
             origin = hq.hq_origin()
         except hq.HqOriginUnreadable as exc:

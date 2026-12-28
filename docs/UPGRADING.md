@@ -116,7 +116,8 @@ anything, and never call `gh` to make up a name.
   `bh host provision`, or put `hq.remote: <owner>/<repo>` in the `--answers` file. The answers
   file's value is now used and saved; until now it was read and ignored. If it differs from the
   configured `hq.remote`, provision exits 2. It also exits 2 if the
-  value names another repository than the origin of an HQ already on the host, or is not an
+  value names another repository than the origin of an HQ already on the host (compared only when
+  no `hq.remote` is saved), or is not an
   address `bh` can use, which includes one carrying credentials.
 - **On a terminal** you are asked for the address. No name is suggested.
 - **No change** for a host with `hq.remote` set, with an HQ already cloned that has an origin, or

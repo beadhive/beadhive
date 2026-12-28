@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import typer
 
@@ -1163,6 +1164,8 @@ def shown_address(address: str) -> str:
 def _repository(address: str) -> str:
     """What an address or origin points at, so two spellings of one repository compare equal."""
     text = address.strip().rstrip("/").removesuffix(".git")
+    if text.startswith("file://"):  # an origin is percent-encoded; a saved path is not
+        text = unquote(urlsplit(text).path)
     github = re.fullmatch(
         r"(?:(?:git\+)?(?:ssh|https?)://(?:[^/]*@)?github\.com/|[^/:]*@github\.com:)?"
         r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
@@ -1170,8 +1173,8 @@ def _repository(address: str) -> str:
     )
     if github:
         return f"github:{github.group(1).lower()}"
-    if text.startswith(("/", "file://")):
-        return str(Path(text.removeprefix("file://")).resolve()).removesuffix(".git")
+    if text.startswith("/"):
+        return str(Path(text).resolve()).removesuffix(".git")
     return re.sub(r"//[^/]*@", "//", text)
 
 
@@ -1184,8 +1187,8 @@ class HqOriginUnreadable(Exception):
 
 
 def hq_origin() -> str:
-    """The origin of an HQ checkout already here; "" without one. Print it only through
-    :func:`shown_address`."""
+    """The origin of an HQ checkout already here, as stored (not as ``url.*.insteadOf``
+    rewrites it); "" without one. Print it only through :func:`shown_address`."""
     hq_dir = config.hq_dir()
     try:
         if not (hq_dir / ".git").exists():  # never let git answer for a parent repository
@@ -1194,7 +1197,9 @@ def hq_origin() -> str:
     except OSError as exc:
         raise HqOriginUnreadable(str(exc)) from None
     if found.returncode == 0:
-        return (found.stdout or "").strip()
+        # `get-url` proved the repository readable; it answers with the rewritten address
+        stored = _git(["config", "--get", "remote.origin.url"], hq_dir)
+        return ((stored.stdout if stored.returncode == 0 else found.stdout) or "").strip()
     if found.returncode == 2:  # git's "no such remote"
         return ""
     raise HqOriginUnreadable(err_line(found))
@@ -1337,8 +1342,6 @@ def _remote_urls(remote: str) -> tuple[str, str]:
     ``config.hq_remote`` can derive today (mirrors ``hub._hive_url``'s github fallback). bd's
     Dolt-on-git-ref transport needs its own ``git+ssh://`` scheme (verified against a real bd
     binary), distinct from git's scp-like clone form."""
-    from urllib.parse import unquote, urlsplit
-
     if remote.startswith("/") or remote.startswith("file://"):
         parsed = urlsplit(remote) if remote.startswith("file://") else None
         if parsed and (parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment):
@@ -1380,7 +1383,9 @@ def _confirm_remote(cfg: dict, *, auto: bool, offer: str | None = None) -> str:
     else:
         typer.echo("HQ address — the <owner>/<repo> the HQ's operator gave you.")
         default = offer
-    answer = typer.prompt("  <owner>/<repo>", default=default, show_default=bool(default))
+    # an empty offer must not print as `[]`; `hq init`'s prompt is unchanged
+    shown = {} if offer is None else {"show_default": bool(offer)}
+    answer = typer.prompt("  <owner>/<repo>", default=default, **shown)
     return str(answer or "").strip()
 
 
