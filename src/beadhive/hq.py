@@ -44,6 +44,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import typer
+from ruamel.yaml import YAML
 
 from . import (
     config,
@@ -55,9 +56,11 @@ from . import (
     hub,
     jsonout,
     registry,
+    route,
     safety,
     store_locator,
 )
+from .adapters import bd_store_selectors
 from .bd import err_line
 from .bd import run as run_bd
 from .beadyard_identity_file import create_identity
@@ -1031,7 +1034,45 @@ def push(*, dry_run: bool = False) -> None:
 # to which store it reads (`hub.bounded_bd`).
 
 
-def query(args):
+def passthrough(args):
+    """``bh hq bd``: :func:`query` for arguments a person or agent typed (bh-mmmplz).
+
+    It stays on the HQ store (:mod:`beadhive.adapters.bd_store_selectors`), refuses routing flags
+    as ``bh bd`` does and asks :func:`guard.hq_write_refusal` before a write. :func:`query`'s
+    own callers keep its behaviour."""
+    route.reject_inline_flags(args)
+    words = guard.bd_command_words(args)
+    selector = bd_store_selectors.store_selection(args, words)
+    if selector:
+        typer.echo(
+            f"✗ `{config.BINARY_ALIAS} hq bd` runs on the HQ store only; `{selector}` can reach "
+            f"another one.\n  Drop it. For a hive, use "
+            f"`{config.BINARY_ALIAS} --hive <hive> bd …`.{_selector_hint(selector)}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    overridden = bd_store_selectors.STORE_ENV | set(bd_store_selectors.ROUTING_ENV)
+    dropped = sorted(overridden & set(os.environ))
+    if dropped:
+        typer.echo(f"  ignoring {', '.join(dropped)}: this command runs on HQ.", err=True)
+    # An HQ that is not initialized gets query()'s hint, not a verdict about it.
+    if (config.hq_dir() / ".beads").is_dir():
+        refusal = guard.hq_write_refusal(args)
+        if refusal:
+            typer.echo(refusal, err=True)
+            raise typer.Exit(1)
+    query(args, drop_env=bd_store_selectors.STORE_ENV, set_env=bd_store_selectors.ROUTING_ENV)
+
+
+def _selector_hint(selector: str) -> str:
+    if selector == "sql":
+        return "\n  An HQ write is one statement with no dotted names, comments or `\\'`."
+    if selector.startswith("-") and not selector.startswith("--"):
+        return "\n  For text that starts with a dash, write `--description=…`."
+    return ""
+
+
+def query(args, *, drop_env=(), set_env=None):
     """Run a bd command against HQ's OWN store — the authoritative hq-prefixed beads, not the
     cross-hive aggregate. `bh hub bd …` is the cross-hive read."""
     # No GitHub push from HQ's store either (bh-iumi37). The actor only words the refusal, so
@@ -1042,6 +1083,8 @@ def query(args):
         config.hq_dir(),
         args,
         label="hq",
+        drop_env=drop_env,
+        set_env=set_env,
         missing_hint=(
             f"✗ Factory HQ not initialized — run `{config.BINARY_ALIAS} hq init` "
             f"(or `{config.BINARY_ALIAS} hq clone` on a second host) first"
@@ -1645,8 +1688,6 @@ def scaffold_layout(hq_dir: Path, cfg: dict) -> list[Path]:
 
 def _fleet_yaml(cfg: dict) -> str:
     import io
-
-    from ruamel.yaml import YAML
 
     subset = {k: cfg[k] for k in _FLEET_KEYS if k in cfg}
     yaml = YAML()

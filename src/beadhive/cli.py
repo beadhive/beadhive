@@ -1349,7 +1349,7 @@ def hq_intake_cmd(ctx: typer.Context):
 def hq_bd_cmd(ctx: typer.Context):
     from . import hq
 
-    hq.query(ctx.args)
+    hq.passthrough(ctx.args)
 
 
 @app.command(
