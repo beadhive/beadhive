@@ -9,11 +9,14 @@ import json
 import shutil
 import subprocess
 from collections import namedtuple
+from pathlib import Path
 
 import httpx
 import pytest
+from typer.testing import CliRunner
 
 from beadhive import contributor, registry
+from beadhive.cli import app
 from beadhive.state import OUTBOUND_PENDING
 from beadhive_plugins.credentials import ResolvedToken
 from harness.beads import bd
@@ -898,13 +901,56 @@ def test_without_automatic_push_the_state_is_only_pulled(hive, monkeypatch):
     assert remote.log == ["pull:0"]
 
 
-def test_a_push_that_fails_after_the_send_suggests_no_command_that_pushes_code(hive, monkeypatch):
+def test_a_push_that_fails_after_the_send_says_to_pull_first(hive, monkeypatch):
     bead = _approved(hive)
     Remote(hive, monkeypatch).fail["push"] = 2
     code, _error, message = contributor.publish(hive.path, bead, SEAT)
     assert code == 0
-    assert "other hosts do not see it yet" in message and "bh doctor" in message
-    assert "sync remotes" not in message
+    assert "the issue is published" in message and "bh doctor" in message
+    assert f"`bh hive sync remotes --pull {contributor._hive_name(hive.path)}`" in message
+    assert "if the host daemon is running" in message and "--push" not in message
+
+
+def test_the_suggested_pull_only_pulls(hive, monkeypatch, tmp_path):
+    """Another host pushed in between: the command merges it and pushes neither state nor code."""
+    _automatic_push_on(hive, monkeypatch, tmp_path)
+    monkeypatch.setattr(registry, "resolve_hive", lambda _cfg, _name: registry.entry_for_dir(0, 0))
+    origin = tmp_path / "origin.git"
+
+    def git(*args: str, cwd=hive.path) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        done = subprocess.run(["git", *identity, *args], cwd=cwd, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    git("init", "-q", "--bare", str(origin), cwd=tmp_path)
+    git("init", "-q")  # the store may be a repository already
+    git("checkout", "-q", "-B", "main")
+    (Path(hive.path) / ".git" / "info" / "exclude").write_text("*\n!code\n")
+    (Path(hive.path) / "code").write_text("one\n")
+    git("add", "code")
+    git("commit", "-qm", "one", "--no-verify")
+    git("remote", "add", "origin", str(origin))
+    git("push", "-q", "-u", "origin", "main")
+    (Path(hive.path) / "code").write_text("held back\n")
+    git("commit", "-qam", "unpushed", "--no-verify")
+    _add_remote(hive, tmp_path)
+    theirs = hive.bead(title="from another host")
+    assert _engine().push_state(hive.path, message="theirs").returncode == 0
+    bd("sql", "CALL DOLT_RESET('--hard', 'HEAD~1')", cwd=hive.path, capture=True)
+    ours = hive.bead(title="ours")
+    assert _engine().push_state(hive.path, message="ours").returncode != 0
+    git("commit", "-qam", "bd's own files", "--no-verify", "--allow-empty")  # a clean tree
+    before = (git("rev-parse", "main", cwd=origin), git("rev-parse", "HEAD"))
+
+    result = CliRunner().invoke(app, ["hive", "sync", "remotes", "--pull", "planted"])
+
+    assert result.exit_code == 0, result.output
+    assert (git("rev-parse", "main", cwd=origin), git("rev-parse", "HEAD")) == before
+    assert theirs in _on_remote(hive) and ours not in _on_remote(hive)
+    assert hive.data(theirs)["title"] == "from another host"
+    assert _engine().push_state(hive.path, message="automatic").returncode == 0
+    assert ours in _on_remote(hive)
 
 
 def test_an_unreadable_approver_says_to_approve_on_this_host(hive, monkeypatch):
@@ -965,7 +1011,8 @@ def test_publish_pushes_other_beads_only_where_the_hive_pushes_by_itself(
     gate = hive.bh_gate(bead)
     for shown in ("\n".join(hive.comments(gate)), _refused(hive, bead)):
         assert (said in shown) if said else ("another host" not in shown)
-        assert "sync remotes" not in shown
+        assert "sync remotes" not in shown and "no command" not in shown
+        assert "BH_BD_PASS" not in shown
     hive.resolve(gate, "approved")
     unrelated = hive.bead(title="unrelated", body="private")
     assert hive.publish(bead) == (0, "")

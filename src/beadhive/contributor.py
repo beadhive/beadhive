@@ -471,8 +471,7 @@ _UNSEEN_MARKS = frozenset(
 )
 _UNSEEN_ELSEWHERE = (
     "another host can't see this send until bead state is synced, so publish from one host only. "
-    "bh has no command here that sends bead state alone: a normal hive sync also pushes this "
-    "repository's unpushed code commits"
+    "A normal hive sync also pushes this repository's unpushed code commits"
 )
 _UNSEEN_PULL_ONLY = (
     "this hive is pull-only, so bh never pushes its bead state and another host never sees this "
@@ -1110,6 +1109,14 @@ def _pushes_by_itself(cwd) -> bool:
     return state_pusher.auto_pushes(config.load(), cwd) and not _pull_only(cwd)
 
 
+def _hive_name(cwd) -> str:
+    try:
+        entry = registry.entry_for_dir(config.load(), Path(cwd))
+    except Exception:  # noqa: BLE001 - only a name for a command we suggest
+        entry = None
+    return str((entry or {}).get("prefix") or "<hive>")
+
+
 def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
     """Pull the bead state when the store has a remote, and push it where the hive pushes by
     itself; why it failed, or ``""``."""
@@ -1298,8 +1305,10 @@ def _send(cwd, bead: str, payload: Payload, actor: str) -> tuple[int, str, str]:
     code, error, message = _finish(cwd, data, url, actor)
     if unshared := _sync_state(cwd, "push", actor, bead):
         note = (
-            f"other hosts do not see it yet: {unshared}; the hive's automatic push (the host "
-            f"daemon) sends it, and `{config.BINARY_ALIAS} doctor` shows while it is unpublished"
+            "the issue is published; only the record of it did not reach the shared bead state "
+            f"({unshared}). Pull first with `{config.BINARY_ALIAS} hive sync remotes --pull "
+            f"{_hive_name(cwd)}`, after which the hive's automatic push sends it if the host "
+            f"daemon is running; `{config.BINARY_ALIAS} doctor` shows while it is unpublished"
         )
         error, message = (error and f"{error}\n{note}"), (message and f"{message}\n⚠ {note}")
     return code, error, message

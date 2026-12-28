@@ -205,8 +205,9 @@ never pushed holds nothing, so that is not a failure). It pushes only if the hiv
 by itself (`hive.sync.auto_push` or `hive.sync.single_pusher`): then once before the call and once
 after the result, and a push sends **all bead state of the hive**, not only this bead. Otherwise
 publish pushes nothing, says so on the screen and the gate, and another host cannot see the send
-until bead state is synced: publish from one host only. bh has no command there that sends bead
-state alone, and a normal hive sync also pushes the repository's unpushed code commits. A
+until bead state is synced: publish from one host only. A normal hive sync also pushes the
+repository's unpushed code commits; pushing bead data by hand is described under
+[`work.state_push`](CONFIGURATION.md#work-state-push). A
 **pull-only** hive (`kind: external`, `contribution: pull` or `no-push`) is never pushed, whatever
 `auto_push` says, so no other host ever sees its sends: publish it from one host only.
 
