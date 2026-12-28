@@ -39,6 +39,7 @@ from pathlib import Path
 import typer
 
 from . import config
+from .adapters import bd_store_selectors
 
 # Read verbs safe to run against the hub cache (and any read-only aggregate).
 READ_VERBS = frozenset({"list", "ready", "show", "stats", "search"})
@@ -2285,6 +2286,99 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
         verb=f"bd {bd_verb(args)}",
         reason="bd write verb forwarded through the passthrough for a hive this host does not "
         "hold the host lease for",
+    )
+
+
+# Commands that only read but are not in BD_READ_VERBS: the HQ check lets them through, so a
+# refused or cut-off host can still look at its HQ store.
+_HQ_READS = (
+    ("where",),
+    ("info",),
+    ("ping",),
+    ("stats",),
+    ("versions",),
+    ("memories",),
+    ("doctor",),
+    ("dolt", "status"),
+    ("dolt", "show"),
+    ("dolt", "remote", "list"),
+    ("config", "get"),
+    ("config", "list"),
+    ("config", "show"),
+    ("config", "validate"),
+    ("label", "list"),
+    ("label", "list-all"),
+    ("epic", "status"),
+    ("mol", "show"),
+    ("human", "list"),
+    ("kv", "list"),
+)
+
+
+def _is_hq_read(args) -> bool:
+    words = bd_command_words(args) or []
+    if words[:1] == ["sql"]:
+        return len(words) > 1 and all(map(bd_store_selectors.sql_reads, words[1:]))
+    if words[:1] == ["doctor"] and {"--fix", "--clean"} & {str(a).split("=")[0] for a in args}:
+        return False
+    return any(tuple(words[: len(read)]) == read for read in _HQ_READS)
+
+
+def hq_write_refusal(args, *, cfg=None) -> str:
+    """The refusal for a ``bh hq bd`` write this frame may not make, or ``""`` to allow
+    (bh-mmmplz).
+
+    The HQ store has no primary: no host lease or writer row exists for it, so the hive gate
+    (:func:`bd_write_refusal`) would refuse every frame. What is asked is this frame's own
+    eligibility for the write's capability (:func:`bd_capability`). A refusal HQ gives holds
+    under every trust profile; a proven unreachable HQ follows the profile's lapse rule
+    (:func:`beadhive.frame_eligibility.outage_refusal`). A host that is no frame is allowed,
+    and so is what :func:`is_bd_write` does not count, such as filing a new top-level bead. Any
+    other failure of the check refuses."""
+    try:
+        if not is_bd_write(args) or _is_hq_read(args):
+            return ""
+        from . import frame_eligibility, host, registry
+
+        cfg = cfg if cfg is not None else config.load()
+        try:
+            identity = host.host_id()
+        except FileNotFoundError:
+            identity = ""
+        provider, org, repo = registry.HQ_TRIPLET
+        entry = next(
+            (
+                e
+                for e in cfg.get("managed_repos") or []
+                if str(e.get("kind", "")) == registry.HQ_KIND
+            ),
+            {"provider": provider, "org": org, "repo": repo, "kind": registry.HQ_KIND},
+        )
+        # Without its prefix, the entry makes the eligibility read ask HQ for no lease row.
+        entry = {key: value for key, value in entry.items() if key != "prefix"}
+        capability = bd_capability(args)
+        with frame_eligibility.read_failures() as failed:
+            try:
+                frame_eligibility.require_eligible(identity, entry, cfg=cfg, capability=capability)
+                return ""
+            except Exception as exc:
+                # Only an outage goes on: the decision refused because reads failed, or the
+                # read raised out of it, and every failure proves HQ was not reached.
+                answered = isinstance(exc, frame_eligibility.EligibilityError) and failed
+                if not (answered or frame_eligibility.hq_unreachable(exc)):
+                    raise
+                if not all(map(frame_eligibility.hq_unreachable, failed)):
+                    raise
+        reason, warning = frame_eligibility.outage_refusal(capability, identity)
+        if warning:
+            typer.echo(warning, err=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable check refuses, with its reason
+        reason = str(exc) or type(exc).__name__
+    if not reason:
+        return ""
+    return (
+        f"✗ `{config.BINARY_ALIAS} hq bd {bd_verb(args)}` refused: {reason}\n"
+        "  Reads and filing a new top-level bead still work."
     )
 
 

@@ -6,6 +6,7 @@ driver is deliberately barred from reconnecting a transaction after a lost respo
 
 from __future__ import annotations
 
+import errno
 import importlib.metadata
 import ipaddress
 import os
@@ -25,6 +26,30 @@ from typing import Protocol
 
 class SqlTransportError(ValueError):
     """A credential, transport, or SQL operation failed without revealing secret bytes."""
+
+
+#: TCP connect errors that prove nothing was reached: refused, timed out, no route.
+_NO_CONNECTION = frozenset(
+    {
+        errno.ECONNREFUSED,
+        errno.ETIMEDOUT,
+        errno.EHOSTUNREACH,
+        errno.ENETUNREACH,
+        errno.EHOSTDOWN,
+        errno.ENETDOWN,
+    }
+)
+#: The resolver subprocess's exit status for a name that does not resolve.
+_UNRESOLVED = 3
+
+
+def connection_failure(error: OSError) -> bool:
+    """Whether a socket `error` from connecting means the server was never reached: refused,
+    timed out, no route, or a name that does not resolve. A TLS error, including a handshake
+    that timed out, means it was."""
+    if isinstance(error, ssl.SSLError) or "handshake" in str(error):
+        return False
+    return isinstance(error, TimeoutError | socket.gaierror) or error.errno in _NO_CONNECTION
 
 
 class SecretBroker(Protocol):
@@ -51,8 +76,11 @@ def _resolve_ipv4(host: str, *, deadline: float) -> str:
                 "-I",
                 "-c",
                 "import socket,sys\n"
-                "addresses=socket.getaddrinfo(sys.argv[1],0,family=socket.AF_INET,"
+                "try:\n"
+                " addresses=socket.getaddrinfo(sys.argv[1],0,family=socket.AF_INET,"
                 "type=socket.SOCK_STREAM)\n"
+                "except socket.gaierror:\n"
+                f" sys.exit({_UNRESOLVED})\n"
                 "print(addresses[0][4][0])\n",
                 host,
             ],
@@ -60,6 +88,10 @@ def _resolve_ipv4(host: str, *, deadline: float) -> str:
             environment={"PATH": "/run/current-system/sw/bin:/usr/bin:/bin"},
             limit=4096,
         )
+        if status == _UNRESOLVED:
+            unresolved = SqlTransportError("SQL endpoint name does not resolve")
+            unresolved.hq_unreachable = True
+            raise unresolved
         if status or not output:
             raise ValueError()
         address = output.splitlines()[0].split()[0].decode("ascii")
@@ -309,7 +341,12 @@ def _strict_driver():
             self._sock = owned
             try:
                 owned.settimeout(min(self.connect_timeout, self._deadline - time.monotonic()))
-                owned.connect((self._resolved_ip, self.port))
+                try:
+                    owned.connect((self._resolved_ip, self.port))
+                except OSError as exc:
+                    # Marked here, around the connect alone: nothing after it can be an outage.
+                    exc.hq_unreachable = connection_failure(exc)
+                    raise
                 owned.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 owned.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                 owned.settimeout(None)

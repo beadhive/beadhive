@@ -267,6 +267,15 @@ command says so when one was set. The server address and mode variables
 `BD_DOLT_HOST`, `BEADS_DOLT_SHARED_SERVER`, `BEADS_SHARED_SERVER_DIR`) are passed on: a host may
 reach its own HQ server through them.
 
+A write also needs this frame's own eligibility for the capability `bh bd` would ask: a frame
+that is not admitted, or is cordoned, quarantined, retired or revoked, is refused. When HQ cannot
+be reached the [trust profile](#trust-profiles) decides; any other failure of the check refuses.
+Only a refused, timed-out or unroutable TCP connection, or a name that does not resolve, counts as
+unreachable: a failed credential or login, a TLS error and a lost or late reply all refuse. So
+does a `502`, `503` or `504` from hq-service, which is an answer and not an outage.
+No host lease is asked for, because the HQ store has no primary. A host that is no frame may
+write. Reads, and filing a new top-level bead, are not checked.
+
 For a hive, use `bh --hive <hive> bd …`. `bh hq intake` is not affected.
 
 ## `bh hq clone` — bootstrap a second host {#hq-clone}
@@ -1106,7 +1115,10 @@ that names none keeps one HQ read per command.
 | **Capability ceiling** removes | nothing | nothing | `admin` and `place` without the operator binding (no self-placement) | `admin` and `place` without the operator binding (no self-placement) |
 
 When tenure lapses, `publish` and `place` refuse in every profile; `author` and `claim` continue
-only under `open` and `trusted`. Full reasoning: the
+only under `open` and `trusted`. A [`bh hq bd` write](#hq-bd) follows the same split: a frame HQ
+reports as not in good standing is refused under every profile, and while HQ cannot be reached
+`author` and `claim` writes go on with a warning under `open` and `trusted` only. Trusted
+authority with no `hq.trust_profile` is `verified`, the strict side. Full reasoning: the
 [trust profiles ADR section 2](design/hq-trust-profiles-and-capabilities-adr.md#2-trust-profiles).
 
 #### Admission {#trust-profile-admission}

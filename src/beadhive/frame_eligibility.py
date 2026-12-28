@@ -8,6 +8,8 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -635,7 +637,8 @@ def load_facts(frame, *, hq_dir, cfg=None, at=None, prefix=None):
         )
     except AuthorityEnforcementError:
         raise
-    except (ValueError, OSError, RuntimeError):
+    except (ValueError, OSError, RuntimeError) as exc:
+        _note_read_failure(exc)
         return EligibilityFacts(
             VerifiedObservation("authority-unavailable"),
             {},
@@ -663,6 +666,105 @@ def _profile_facts(settings, *, observation=None) -> dict:
         return policy
     count = hq_admission.attested_beats(observation) if observation is not None else 0
     return {**policy, "attestation_required": required, "attested_beats": count}
+
+
+_READ_FAILURES: ContextVar[list | None] = ContextVar("bh_eligibility_read_failures", default=None)
+
+
+@contextmanager
+def read_failures():
+    """Collect the errors an eligibility decision inside this block turned into
+    ``authority_available: False``, for a caller that must tell an unreachable HQ from a
+    refusing one (bh-mmmplz). The decision itself is unchanged."""
+    found: list[BaseException] = []
+    token = _READ_FAILURES.set(found)
+    try:
+        yield found
+    finally:
+        _READ_FAILURES.reset(token)
+
+
+def _note_read_failure(exc: BaseException) -> None:
+    found = _READ_FAILURES.get()
+    if found is not None:
+        found.append(exc)
+
+
+# The cached predicates that are about this frame itself, not about one hive.
+_FRAME_STANDING = frozenset(
+    {
+        "admitted_active",
+        "not_cordoned",
+        "reviewed_admission_or_emergency",
+        "current_frame_incarnation",
+        "beadyard_binding",
+        "executor_role",
+    }
+)
+
+
+def hq_unreachable(error: BaseException | None) -> bool:
+    """Whether `error` proves HQ could not be reached: its cause chain holds a connection that
+    was refused, timed out, found no route or a name that did not resolve. A refusal, a TLS
+    error or a database server's answer anywhere in the chain, or a cause that cannot be told
+    apart, is not an outage: a frame that lost its HQ credential must not read as cut off."""
+    import ssl
+
+    import httpx
+    from pymysql import err
+
+    from . import hq_port
+    from .hq_sql_transport import connection_failure
+
+    chain: list[BaseException] = []
+    while error is not None and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden, ssl.SSLError, err.Error)
+    if any(isinstance(link, answers) for link in chain):
+        return False
+    api = (httpx.ConnectError, httpx.ConnectTimeout)
+    return any(
+        getattr(link, "hq_unreachable", False)
+        or (
+            isinstance(link, api)
+            and any(isinstance(c, OSError) and connection_failure(c) for c in chain[at + 1 :])
+        )
+        for at, link in enumerate(chain)
+    )
+
+
+def _cached_standing_refusal(host_cfg, identity: str) -> str:
+    """The frame predicate this host's elected-tenure cache already records as refused for
+    this frame, or ``""``."""
+    from . import capabilities, hq_tenure_cache
+
+    record = hq_tenure_cache._current(hq_tenure_cache.load(), host_cfg)
+    for hive in (record.hives if record is not None else {}).values():
+        if hive.host_id == identity:
+            for name, held in hive.capabilities.get(capabilities.AUTHOR, ()):
+                if name in _FRAME_STANDING and not held:
+                    return name
+    return ""
+
+
+def outage_refusal(capability: str, identity: str) -> tuple[str, str]:
+    """With HQ unreachable, the trust profile's own lapse rule, as ``(refusal, warning)``:
+    why `capability` does not continue, or the warning to print when it continues after tenure
+    lapses."""
+    from . import config, hq_authority_enforce, hq_tenure_cache
+
+    host_cfg = config.load_host()
+    refused = _cached_standing_refusal(host_cfg, identity)
+    if refused:
+        return f"HQ is unreachable and this frame's last known standing refused {refused}", ""
+    profile = hq_authority_enforce.trust_profile(host_cfg)
+    policy = hq_tenure_cache.current_policy(host_cfg, profile=profile)
+    if not policy.allows_offline(capability, lapsed=True):
+        return f"HQ is unreachable, and `{capability}` stops there under {profile.name}", ""
+    return "", (
+        f"⚠ HQ is unreachable: writing without this frame's standing ({profile.name} profile)."
+    )
 
 
 def decision_for(host_id, hive=None, *, hq_dir=None, cfg=None, at=None):
@@ -704,13 +806,15 @@ def decision_for(host_id, hive=None, *, hq_dir=None, cfg=None, at=None):
     except FileNotFoundError as exc:
         if plane is not None and getattr(plane, "config_backend", None) in ("sql", "api"):
             if not plane.verified_manifest_absence(exc):
+                _note_read_failure(exc)
                 return EligibilityDecision((("authority_available", False),))
         elif plane is None and not missing_host_config:
             return EligibilityDecision((("authority_available", False),))
         if not enrolled:
             return None
         return EligibilityDecision((("authority_available", False),))
-    except (ValueError, OSError, RuntimeError):
+    except (ValueError, OSError, RuntimeError) as exc:
+        _note_read_failure(exc)
         return EligibilityDecision((("authority_available", False),))
     if not frame.frame_id:
         if not enrolled:

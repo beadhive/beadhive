@@ -1038,7 +1038,8 @@ def passthrough(args):
     """``bh hq bd``: :func:`query` for arguments a person or agent typed (bh-mmmplz).
 
     It stays on the HQ store (:mod:`beadhive.adapters.bd_store_selectors`), refuses routing flags
-    as ``bh bd`` does. :func:`query`'s own callers keep its behaviour."""
+    as ``bh bd`` does and asks :func:`guard.hq_write_refusal` before a write. :func:`query`'s
+    own callers keep its behaviour."""
     route.reject_inline_flags(args)
     words = guard.bd_command_words(args)
     selector = bd_store_selectors.store_selection(args, words)
@@ -1055,7 +1056,7 @@ def passthrough(args):
         typer.echo(f"  ignoring {', '.join(dropped)}: this command runs on HQ.", err=True)
     # An HQ that is not initialized gets query()'s hint, not a verdict about it.
     if (config.hq_dir() / ".beads").is_dir():
-        refusal = _routing_refusal(args, words)
+        refusal = _routing_refusal(args, words) or guard.hq_write_refusal(args)
         if refusal:
             typer.echo(refusal, err=True)
             raise typer.Exit(1)
