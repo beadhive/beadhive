@@ -15,6 +15,17 @@ It is registered as a **singleton** (`kind=hq`) under the reserved synthetic ide
 `local/factory/hq` — local infra like the hub/cache, never a git-workspace provider, never
 a real repo you clone by hand.
 
+## `bh escalate` without an HQ {#escalate-without-hq}
+
+`bh escalate` files into an HQ, and it never suggests making one. On a machine that never had an
+HQ it prints your message, says it was **not filed**, and exits **0**, so an agent carries on:
+tell the person or agent who gave you the work. Inside a registered hive it also prints the
+`bh report` command that files the message there as untriaged intake; run it if you want it kept.
+
+A host that has or had an HQ (an `hq` setting, a registered entry, the HQ folder or its backups)
+is at fault instead: `bh escalate` prints the recovery command and exits **1**. On a terminal,
+with the HQ folder still there, it offers to register it first.
+
 ## Where it lives
 
 `~/.beadhive/hq/` (override `$BH_HQ`, legacy alias `$WS_HQ`) — the local Git HQ checkout and

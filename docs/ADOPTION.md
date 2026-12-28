@@ -52,7 +52,7 @@ repo's beads travel with that repo's own git remote.
 
 ## Level 1 — a local HQ
 
-Only when something you want needs it, for example `bh escalate` or filing work that is not about
+Only when you want one, for example to keep `bh escalate` messages or file work that is not about
 one repo.
 
 ```sh

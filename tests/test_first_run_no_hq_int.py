@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,13 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     # exit 1 allowed: this bare machine has no plugin and no git-workspace; only the HQ line matters
     verbose = _bh(env, repo, "hive", "ready", "-v", exits=(0, 1))
 
+    escalated = _bh(env, repo, "escalate", "bd gate list hangs")
+    assert _hq_advice(escalated) == [], escalated
+    assert "NOT filed" in escalated and "hq init" not in escalated
+    command = shlex.split(escalated[escalated.index("bh report ") :])
+    filed = _bh(env, repo, *command[1:])  # the command it names works here as printed
+
+    assert "✓ filed widget-" in filed
     report = _bh(env, repo, "doctor", exits=(0, 1))
     as_json = _bh(env, repo, "doctor", "--json", exits=(0, 1))
 
