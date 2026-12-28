@@ -581,6 +581,7 @@ def test_a_push_that_cannot_take_the_lock_does_not_run(store_env, monkeypatch):
 # Engine.push_state, whose store lock covers it. A new push_state caller or a new raw
 # `bd dolt push` argv fails here until it is classified.
 _E6_PUSH_STATE_CALLERS = {
+    "contributor.py",  # bh contrib publish, only where the hive already pushes by itself
     "hive_fence_cli.py",  # fence publish of a merged orphan
     "hive_sync_loop.py",  # hive.sync auto-push loop
     "hq.py",  # bh hq push / hq init

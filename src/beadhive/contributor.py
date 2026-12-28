@@ -644,14 +644,15 @@ def _place(text: str, offset: int) -> str:
 def scan_payload(payload: Payload, policy, sanitizer) -> tuple[list[str], list[str]]:
     """``(secrets, warnings)``. A real token shape refuses and is named by field and position,
     never by its text. A warning names the field and the text the approver should look at."""
-    from .modules.intake.domain import leaks
+    from .intake_services import find_leaks
+    from .modules.intake.contracts import LeakKind
 
     secrets: list[str] = []
     warnings: list[str] = []
     for name, text in (("title", payload.title), ("body", payload.body)):
-        found = leaks.check(text, policy, sanitizer=sanitizer)
+        found = find_leaks(text, policy, sanitizer=sanitizer)
         for f in found:
-            if f.kind in (leaks.LeakKind.SECRET, leaks.LeakKind.NO_SANITIZER):
+            if f.kind in (LeakKind.SECRET, LeakKind.NO_SANITIZER):
                 secrets.append(f"{name} {_place(text, max(f.start, 0))}")
         seen = [(_LEAK_NAMES[f.kind.value], f.match) for f in found if f.kind.value in _LEAK_NAMES]
         seen += [("email address", m.group(0)) for m in _EMAIL.finditer(text)]
