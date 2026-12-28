@@ -1,0 +1,18 @@
+{
+  "bead": "bh-ngsnbe",
+  "commit": "890ce2f04f4f6f0d7c7245b87832bb1fb2605e11",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "d3bf0556a34bcf671565e5756d231e2f1cb2b170"
+}
