@@ -34,8 +34,10 @@ sanctioned beads-native primitives with ``--actor`` provenance.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
@@ -434,8 +436,11 @@ def _is_publish_approval(gate: dict) -> bool:
     return reason == _APPROVE_REASON or _APPROVED_BY.fullmatch(reason) is not None
 
 
-def _publish_gate_reason(bead: str) -> str:
-    return f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
+def _publish_gate_reason(bead: str, digest: str = "") -> str:
+    """The gate's text; ``digest`` names the content the approval is for. A gate without one
+    predates that and approves nothing."""
+    reason = f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
+    return f"{reason} content sha256:{digest}" if digest else reason
 
 
 def _is_publish_gate(gate: dict, bead: str) -> bool:
@@ -445,6 +450,126 @@ def _is_publish_gate(gate: dict, bead: str) -> bool:
         and gate.get("await_type") == _PUBLISH_GATE_TYPE
         and gate.get("description") == text
     )
+
+
+# -- what a publication sends (bh-09jscw) -----------------------------------------------------
+# bh computes the payload, the human approves exactly it, and only it is sent. Labels are built
+# from the bead's type and priority alone (an allow-list): none of the bead's own labels leaves.
+
+_CONTENT_HEADER = "bh:publish content"
+_WARNING_HEADER = "bh:publish warnings"
+_DIGESTS_PREFIX = "field digests: "
+_PRIORITY_NAMES = {0: "critical", 1: "high", 2: "medium", 3: "low", 4: "none"}
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PRIVATE_HOST = re.compile(
+    r"(?<![\w.-])(?:localhost|(?:[\w-]+\.)+(?:local|lan|internal|corp|home\.arpa|ts\.net)"
+    r"|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+    r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+_LEAK_NAMES = {
+    "bead_id": "bead id",
+    "branch": "work branch",
+    "private_label": "internal label",
+    "seat": "seat name",
+    "path": "host path",
+    "closing_keyword": "keyword that closes an issue",
+}
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Payload:
+    """Exactly what a new public issue would be made of."""
+
+    repo: str  # "owner/name" on github.com
+    title: str
+    body: str
+    labels: tuple[str, ...]
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "repository": self.repo,
+            "title": self.title,
+            "body": self.body,
+            "labels": list(self.labels),
+        }
+
+    @property
+    def digest(self) -> str:
+        return _sha(self.fields())
+
+    def field_digests(self) -> dict[str, str]:
+        return {name: _sha(value)[:12] for name, value in self.fields().items()}
+
+    def comment(self) -> str:
+        """The gate comment the human reads. Title and body lines carry ``| `` so that bead text
+        cannot pass for one of the headings."""
+
+        def quoted(text: str) -> str:
+            return "\n".join(f"| {line}" for line in text.split("\n"))
+
+        digests = " ".join(f"{name}={value}" for name, value in self.field_digests().items())
+        return "\n".join(
+            [
+                f"{_CONTENT_HEADER}: approving this gate lets bh create ONE public issue with "
+                "exactly this.",
+                "",
+                f"Repository: https://github.com/{self.repo}",
+                f"Labels: {', '.join(self.labels) or '(none)'}",
+                "Title:",
+                quoted(self.title),
+                "Body:",
+                quoted(self.body),
+                "",
+                f"{_DIGESTS_PREFIX}{digests}",
+            ]
+        )
+
+
+def outbound_payload(data: dict, repo: str) -> Payload:
+    """The payload of bead ``data`` (``bd show --json``) for ``repo``."""
+    priority = _PRIORITY_NAMES.get(data.get("priority"), "medium")
+    kind = str(data.get("issue_type") or "")
+    return Payload(
+        repo=repo,
+        title=str(data.get("title") or "").replace("\r\n", "\n"),
+        body=str(data.get("description") or "").replace("\r\n", "\n"),
+        labels=tuple(([f"type::{kind}"] if kind else []) + [f"priority::{priority}"]),
+    )
+
+
+def unshowable(payload: Payload) -> str:
+    """Why the payload cannot be shown faithfully to the approver, or ``""``: a terminal obeys
+    a control character instead of printing it."""
+    if not payload.title.strip() or "\n" in payload.title:
+        return "the title must be one non-empty line"
+    for name, text in (("title", payload.title), ("body", payload.body)):
+        if any(unicodedata.category(ch) == "Cc" and ch not in "\n\t" for ch in text):
+            return f"the {name} holds control characters that a terminal would hide or obey"
+    return ""
+
+
+def scan_payload(payload: Payload, policy, sanitizer) -> tuple[list[str], list[str]]:
+    """``(secret_fields, warnings)``: fields holding a real token shape, which refuses, and what
+    the approver should look at, by field. Neither repeats the matched text."""
+    from .modules.intake.domain import leaks
+
+    secrets: list[str] = []
+    warnings: list[str] = []
+    for name, text in (("title", payload.title), ("body", payload.body)):
+        found = leaks.check(text, policy, sanitizer=sanitizer)
+        if any(f.kind in (leaks.LeakKind.SECRET, leaks.LeakKind.NO_SANITIZER) for f in found):
+            secrets.append(name)
+        kinds = [_LEAK_NAMES[f.kind.value] for f in found if f.kind.value in _LEAK_NAMES]
+        kinds += ["email address"] * len(_EMAIL.findall(text))
+        kinds += ["private host"] * len(_PRIVATE_HOST.findall(text))
+        kinds += ["invisible character"] * sum(unicodedata.category(ch) == "Cf" for ch in text)
+        warnings += [f"{name}: {kind} ({kinds.count(kind)})" for kind in dict.fromkeys(kinds)]
+    return secrets, warnings
 
 
 def list_outbound(cwd) -> list[dict]:
