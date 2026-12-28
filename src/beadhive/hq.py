@@ -51,6 +51,7 @@ from . import (
     engine,
     git_identity,
     gitworkspace,
+    guard,
     hub,
     jsonout,
     registry,
@@ -63,6 +64,7 @@ from .beadyard_identity_file import create_identity
 from .dolt_remote import redact_url
 from .hq_manifest_publication import HostPublicationError as HostPublicationError
 from .hq_manifest_publication import _publish_host_manifest_git as _publish_host_manifest_git
+from .identity import resolve_actor
 from .run import run
 
 GIT_TIMEOUT = 30.0  # seconds — bounds a git ls-remote/fetch/push so a wedged remote can't hang
@@ -1032,6 +1034,10 @@ def push(*, dry_run: bool = False) -> None:
 def query(args):
     """Run a bd command against HQ's OWN store — the authoritative hq-prefixed beads, not the
     cross-hive aggregate. `bh hub bd …` is the cross-hive read."""
+    # No GitHub push from HQ's store either (bh-iumi37). The actor only words the refusal, so
+    # it is read (from git, at worst) when there is one to word.
+    if guard.publish_refusal(args, ""):
+        guard.guard_bd(args, resolve_actor())
     hub.bounded_bd(
         config.hq_dir(),
         args,

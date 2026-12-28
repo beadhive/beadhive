@@ -1278,7 +1278,7 @@ def _run_one(args, cwd, cfg=None):
 
 def passthrough(mode, target, args):
     route.reject_inline_flags(args)
-    guard.guard_bd(args, resolve_actor())  # gate `bd github push/sync` (seat + single-item)
+    guard.guard_bd(args, resolve_actor())  # no GitHub push (bh contrib publish only)
     cfg = config.load() if mode != "cwd" else {}
     tgts = route.targets(cfg, mode, target)
     try:

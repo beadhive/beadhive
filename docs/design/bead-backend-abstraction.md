@@ -137,8 +137,9 @@ Mechanics that already exist and are reused, not reinvented:
   `BEADS_DOLT_PASSWORD` / `DOLT_ROOT_PASSWORD` via `~/.beadhive/.env` (`dolt.py`).
 - **bd federation key**: `.beads/.beads-credential-key` — never committed; if federation is
   used it must be injected like the signing key.
-- **Guard policy** (`guard.py`): today `bd github push/sync` is gated (contrib seat,
-  single-issue only) and the hub is read-only, but **`bd dolt push` is ungated**. Proposal:
+- **Guard policy** (`guard.py`): today `bh bd` and `bh hq bd` refuse
+  `bd github push/sync` (the door is `bh contrib publish`) and the hub is read-only, but
+  **`bd dolt push` is ungated**. Proposal:
   keep state-push ungated for rig seats (it is the sanctioned channel) but add a
   `--readonly`/`--sandbox` default for untrusted worker sandboxes — bd already supports both
   flags; bh should set them when provisioning a sandboxed developer.

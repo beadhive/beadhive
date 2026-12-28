@@ -15,7 +15,7 @@ call: it UNDERSTANDS the external repo and carries two duties.
 Read-only re: OUR code and reports (mirrors the analyst contract, but persistent + hive-scoped): it
 does not write code or resolve gates. Its ONE write is the gated external publish, and even that is
 refused unless the actor is a ``contrib/`` seat (the generalized write-guard,
-``guard.publish_refusal``) AND a human has approved the publication gate.
+``guard.publisher_refusal``) AND a human has approved the publication gate.
 
 Dossier storage
 ---------------
@@ -601,14 +601,13 @@ def open_publish_gate(cwd, bead, actor) -> tuple[int, str]:
 def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     """File ONE curated outbound bead upstream, behind every gate. The contributor's single write.
 
-    Refuses, in order: a non-contributor seat / a bare-sync-or-multi-item push (the generalized
-    write-guard, ``guard.publish_refusal`` — "dirty" pushes); an already-published bead; a push
+    Refuses, in order: a non-contributor seat (``guard.publisher_refusal``; the passthrough lets
+    nobody push to GitHub, so this is the one door upstream); an already-published bead; a push
     the gates do not allow (:func:`publication_refusal`). Only then files via the gated single-item
     path ``bd github push --issues <bead>``, flips ``outbound:pending`` → ``publish:approved``,
     and stamps ``external_ref`` (gh-#) for the resolution watch (bh-haak). Returns
     ``(exit, error, message)``."""
-    push_args = ["github", "push", "--issues", bead]
-    refusal = guard.publish_refusal(push_args, actor)
+    refusal = guard.publisher_refusal(actor)
     if refusal is not None:
         return 1, refusal, ""
 
