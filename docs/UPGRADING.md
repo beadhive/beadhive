@@ -196,11 +196,23 @@ needs a new approval. A gate you opened by hand (`bd gate create`) no longer cou
   and the rest) or whose author it cannot read. It **cannot prove** who resolved a gate: an agent
   that resolves one under a person's name is not detected.
 
+**Approve on the host that publishes**: who resolved a gate is recorded in the gate's events,
+which do not travel between hosts. An approval made elsewhere is refused; reopen the gate and
+approve it on the publishing host.
+
+**What is pushed, and when.** With a state remote, publish always pulls first. It pushes only if
+the hive already pushes by itself (`hive.sync.auto_push` or `hive.sync.single_pusher`): then once
+before the call and once after the result, and a push sends **all bead state of the hive**, not
+only this bead. Otherwise publish pushes nothing, says so on the screen and the gate, and another
+host cannot see the send until bead state is synced: publish from one host only. A remote that
+was never pushed has to be pushed once by hand.
+
 One store on one host creates an issue once. Across hosts that holds only as far as the state
-remote does: with a remote, bh pulls before the last check and pushes its "sending" record before
-the call, and refuses if either fails. It does **not** hold for hosts that share one database with
-no remote (two runs at the same moment can both send), under the `open` write policy (the push goes
-to a per-frame ref, which does not stop another host), or for a send made by any other means.
+remote does: where the hive pushes by itself, bh pushes its "sending" record before the call and
+refuses if the pull or that push fails. It does **not** hold where bh does not push, for hosts
+that share one database with no remote (two runs at the same moment can both send), under the
+`open` write policy (the push goes to a per-frame ref, which does not stop another host), or for
+a send made by any other means.
 
 ## Removals that now refuse: `--discard`
 

@@ -463,6 +463,16 @@ _DEFAULT_IGNORABLE = (
     (0x1D173, 0x1D17A),
     (0xE0000, 0xE0FFF),
 )
+# Marks with no glyph of their own that are not default-ignorable: Unicode's invisible stackers
+# (IndicSyllabicCategory), the Tifinagh consonant joiner, and the object replacement character.
+_UNSEEN_MARKS = frozenset(
+    {0x1039, 0x17D2, 0x1A60, 0x2D7F, 0xAAF6, 0xFFFC, 0x10A3F, 0x11133, 0x113D0, 0x1193E}
+    | {0x11A47, 0x11A99, 0x11D97, 0x11F42}
+)
+_UNSEEN_ELSEWHERE = (
+    "another host can't see this send until bead state is synced (a sync sends all bead state "
+    "of this hive), so publish from one host only"
+)
 
 
 def _is_publish_approval(gate: dict) -> bool:
@@ -530,7 +540,7 @@ def _hidden(text: str, at: int) -> bool:
     if ch == "\ufe0f" and at and unicodedata.category(text[at - 1]) == "So":
         return _hidden(text, at - 1)
     code = ord(ch)
-    if any(low <= code <= high for low, high in _DEFAULT_IGNORABLE):
+    if code in _UNSEEN_MARKS or any(low <= code <= high for low, high in _DEFAULT_IGNORABLE):
         return True
     if unicodedata.category(ch) in ("Cf", "Co", "Cn", "Zs", "Zl", "Zp"):
         return True
@@ -796,6 +806,8 @@ def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
 
     secrets, warnings = scan_payload(payload, leak_policy(config.load()), ScrubSanitizer())
     warnings += _ignored_variables(repo)
+    if not _pushes_by_itself(cwd):
+        warnings.append(_UNSEEN_ELSEWHERE)
     if secrets:
         return (
             None,
@@ -924,7 +936,10 @@ def _approver_refusal(cwd, gate: dict, actor: str) -> str:
     asked = {actor.lower(), str(gate.get("created_by") or "").lower()} - {""}
     for name in names:
         if not name:
-            who = "bh cannot read who resolved it"
+            who = (
+                "bh cannot read who resolved it (gate events do not travel between hosts, so "
+                "approve on the host that publishes)"
+            )
         elif names_a_seat(name.lower()):
             who = f"it names the agent seat {name}"
         elif name.lower() in asked:
@@ -1040,8 +1055,34 @@ def _state_engine():
     return engine.get_engine(config.load())
 
 
+def _pushes_by_itself(cwd) -> bool:
+    """The hive's own setting. A push sends ALL its bead state, to a remote that may be public,
+    so publish pushes only where that already happens with nobody asking."""
+    from . import state_pusher
+
+    return state_pusher.auto_pushes(config.load(), cwd)
+
+
+def _hive_name(cwd) -> str:
+    try:
+        entry = registry.entry_for_dir(config.load(), Path(cwd))
+    except Exception:  # noqa: BLE001 - only a name for a command we suggest
+        entry = None
+    return str((entry or {}).get("prefix") or "<hive>")
+
+
+def _push_command(cwd) -> str:
+    return (
+        f"`{config.BINARY_ALIAS} hive sync remotes --push {_hive_name(cwd)}` (it sends all bead "
+        "state of this hive)"
+    )
+
+
 def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
-    """Pull or push the bead state when the store has a remote; why it failed, or ``""``."""
+    """Pull the bead state when the store has a remote, and push it where the hive pushes by
+    itself; why it failed, or ``""``."""
+    if verb == "push" and not _pushes_by_itself(cwd):
+        return ""
     engine = _state_engine()
     listing = engine.list_remotes(cwd)
     if not listing.ok:
@@ -1054,6 +1095,8 @@ def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
         res = engine.push_state(cwd, actor=actor, message=f"contrib publish {bead}")
     if res.returncode == 0:
         return ""
+    if "no branches found in remote" in f"{res.stdout or ''} {res.stderr or ''}":
+        return f"the state remote has never been pushed; push it once with {_push_command(cwd)}"
     return f"the state {verb} failed: {bd.err_line(res) or f'exit {res.returncode}'}"
 
 
@@ -1221,7 +1264,7 @@ def _send(cwd, bead: str, payload: Payload, actor: str) -> tuple[int, str, str]:
     data = bd.show(bead, cwd) or {"id": bead}
     code, error, message = _finish(cwd, data, url, actor)
     if unshared := _sync_state(cwd, "push", actor, bead):
-        note = f"other hosts do not see it yet: {unshared}; push with `bh hive sync remotes --push`"
+        note = f"other hosts do not see it yet: {unshared}; push with {_push_command(cwd)}"
         error, message = (error and f"{error}\n{note}"), (message and f"{message}\n⚠ {note}")
     return code, error, message
 

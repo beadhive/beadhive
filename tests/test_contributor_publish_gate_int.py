@@ -13,7 +13,7 @@ from collections import namedtuple
 import httpx
 import pytest
 
-from beadhive import contributor
+from beadhive import contributor, registry
 from beadhive.state import OUTBOUND_PENDING
 from beadhive_plugins.credentials import ResolvedToken
 from harness.beads import bd
@@ -213,7 +213,8 @@ def test_publish_opens_the_approval_shows_the_content_and_stops(hive):
     error = _refused(hive, bead)
     (gate,) = [g["id"] for g in hive.gates()]
     assert f"Opened publication gate {gate}" in error
-    (content,) = hive.comments(gate)
+    content, note = hive.comments(gate)  # no automatic push here, so the one warning
+    assert "another host can't see this send" in note
     assert "Repository: https://github.com/up/widget" in content
     assert "Labels: type::task, priority::medium" in content
     assert OUTBOUND_PENDING not in content
@@ -225,7 +226,7 @@ def test_publish_opens_the_approval_shows_the_content_and_stops(hive):
     assert "| Steps:" in error and "|     run it" in error  # publish prints it too
     again = _refused(hive, bead)  # idempotent: the same open gate, no second comment
     assert f"gate {gate} is open" in again
-    assert ([g["id"] for g in hive.gates()], hive.comments(gate)) == ([gate], [content])
+    assert ([g["id"] for g in hive.gates()], hive.comments(gate)) == ([gate], [content, note])
 
 
 @pytest.mark.parametrize(
@@ -830,6 +831,7 @@ class Remote:
         self.on_pull = lambda: None
         self.hive = hive
         monkeypatch.setattr(contributor, "_state_engine", lambda: self)
+        monkeypatch.setattr(contributor, "_pushes_by_itself", lambda _cwd: True)
 
     def _done(self, what):
         self.log.append(f"{what}:{len(self.hive.github.requests)}")
@@ -886,3 +888,86 @@ def test_an_approval_withdrawn_elsewhere_arrives_with_the_pull(hive, monkeypatch
     remote = Remote(hive, monkeypatch)
     remote.on_pull = lambda: bd("reopen", gate, cwd=hive.path, capture=True)
     assert "is open" in _refused(hive, bead)
+
+
+def test_without_automatic_push_the_state_is_only_pulled(hive, monkeypatch):
+    bead = _approved(hive)
+    remote = Remote(hive, monkeypatch)
+    monkeypatch.setattr(contributor, "_pushes_by_itself", lambda _cwd: False)
+    assert hive.publish(bead) == (0, "")
+    assert remote.log == ["pull:0"]
+
+
+def test_a_push_that_fails_after_the_send_names_the_hive(hive, monkeypatch):
+    bead = _approved(hive)
+    Remote(hive, monkeypatch).fail["push"] = 2
+    code, _error, message = contributor.publish(hive.path, bead, SEAT)
+    assert code == 0
+    name = contributor._hive_name(hive.path)
+    assert f"`bh hive sync remotes --push {name}`" in message
+    assert "all bead state of this hive" in message and "--all`" not in message
+
+
+def test_an_unreadable_approver_says_to_approve_on_this_host(hive, monkeypatch):
+    bead = _approved(hive)
+    monkeypatch.setattr(contributor, "_gate_events", lambda _cwd, _gate: [])
+    error = _refused(hive, bead)
+    assert "host that publishes" in error and "reopen" in error
+
+
+# ---- the real state remote: publish pushes only what the hive's own setting already pushes
+
+
+def _engine():
+    return contributor._state_engine()
+
+
+def _add_remote(hive: Hive, tmp_path, *, push: bool = True) -> None:
+    added = _engine().add_remote(hive.path, "origin", f"file://{tmp_path}/state-remote")
+    assert added.returncode == 0, added.stderr
+    if push:
+        pushed = _engine().push_state(hive.path, message="seed")
+        assert pushed.returncode == 0, pushed.stderr
+
+
+def _on_remote(hive: Hive) -> set[str]:
+    """The issues the remote holds, as of the last push or pull of this store."""
+    rows = _engine().query_rows(hive.path, "SELECT id FROM issues AS OF 'remotes/origin/main'")
+    return {str(row["id"]) for row in rows}
+
+
+def _automatic_push_on(hive: Hive, monkeypatch, tmp_path) -> None:
+    """Plant ``hive.sync.auto_push`` for this store, as for a hive the daemon serves."""
+    entry = {"provider": "github", "org": "up", "repo": "widget", "prefix": "planted"}
+    planted = tmp_path / "planted-config.yaml"
+    document = {"hive": {"sync": {"auto_push": {"enabled": True}}}, "managed_repos": [entry]}
+    planted.write_text(json.dumps(document))  # JSON is YAML
+    monkeypatch.setenv("BH_CONFIG", str(planted))
+    monkeypatch.setattr(registry, "entry_for_dir", lambda _cfg, _cwd: entry)
+    monkeypatch.setattr(registry, "hive_dir", lambda _entry: hive.path)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["off", "on"])
+def test_publish_pushes_other_beads_only_where_the_hive_pushes_by_itself(
+    hive, monkeypatch, tmp_path, automatic
+):
+    if automatic:
+        _automatic_push_on(hive, monkeypatch, tmp_path)
+    _add_remote(hive, tmp_path)
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    shown = "\n".join(hive.comments(gate))
+    assert ("another host can't see this send" in shown) is not automatic
+    assert ("another host can't see this send" in _refused(hive, bead)) is not automatic
+    hive.resolve(gate, "approved")
+    unrelated = hive.bead(title="unrelated", body="private")
+    assert hive.publish(bead) == (0, "")
+    assert (unrelated in _on_remote(hive)) is automatic
+
+
+def test_a_remote_never_pushed_is_said_plainly(hive, tmp_path):
+    bead = _approved(hive)
+    _add_remote(hive, tmp_path, push=False)
+    error = _refused(hive, bead)
+    assert "has never been pushed" in error and "no branches found" not in error
+    assert "all bead state of this hive" in error

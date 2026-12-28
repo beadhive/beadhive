@@ -113,7 +113,22 @@ def test_the_gate_text_is_a_publication_gate_with_or_without_a_digest(digest):
 
 @pytest.mark.parametrize(
     "hidden",
-    ["\ufe0f", "\U000e0101", "\u3164", "\u2800", "\u034f", "\u200b", "\u00a0", "\u2028", "\ue000"],
+    [
+        "\ufe0f",
+        "\U000e0101",
+        "\u3164",
+        "\u2800",
+        "\u034f",
+        "\u200b",
+        "\u00a0",
+        "\u2028",
+        "\ue000",
+        "\ufffc",
+        "\u17d2",
+        "\u1039",
+        "\u2d7f",
+        "\u1a60",
+    ],
     ids=lambda ch: f"U+{ord(ch):04X}",
 )
 def test_text_that_shows_as_nothing_is_escaped_and_warned(hidden):

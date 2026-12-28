@@ -131,6 +131,13 @@ def enabled(cfg, hive_dir, *, entry=None) -> bool:
     return settings is not None and settings.single_pusher
 
 
+def auto_pushes(cfg, hive_dir, *, entry=None) -> bool:
+    """Whether this hive's bead state is pushed with nobody asking: ``hive.sync.auto_push`` (which
+    ``single_pusher`` implies) on for a checkout the host daemon's loop serves."""
+    _entry, settings = _settings(cfg, hive_dir, entry)
+    return settings is not None and settings.push_enabled
+
+
 def _engine(cfg):
     from . import engine
 
