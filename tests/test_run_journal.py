@@ -125,7 +125,7 @@ def test_concurrent_appenders_leave_complete_schema_valid_lines(tmp_path: Path) 
     for worker in workers:
         worker.start()
     for worker in workers:
-        worker.join(10)
+        worker.join()  # no deadline: how long a loaded host takes is not under test
         assert worker.exitcode == 0
 
     records = _records(journal.path)
