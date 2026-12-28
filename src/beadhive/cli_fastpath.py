@@ -24,6 +24,10 @@ runs, :func:`prepare` makes the startup config reads the full tree makes while i
 then the strict snapshot), so a host whose config the full tree refuses is refused the same way.
 Group help (``bh work --help``, ``bh work triage --help``), a root option in front, and shell
 completion still compose the full tree.
+
+``bh hive list`` (bh-d7nh7b, :func:`selects_hive_list`) mounts its one command
+(:mod:`beadhive.hive_list_cli`, registered on the full tree too) under the same root callback, after
+the same :func:`prepare` reads. Its ``--help`` and every other ``hive`` verb compose the full tree.
 """
 
 from __future__ import annotations

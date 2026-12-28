@@ -67,15 +67,12 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 from beadhive_hq_storage import CapabilityHost, IntegrityViolation, require_capability
+from beadhive_hq_storage_dolt import DoltAccounts, Revocation
 
 from .fence_schema import FENCE_TABLES, LOCAL_IDENT_TABLE, quote
-
-if TYPE_CHECKING:
-    # imported where used: every bd call reads this module, few need the Dolt package (bh-d7nh7b)
-    from beadhive_hq_storage_dolt import DoltAccounts, Revocation
 
 __all__ = [
     "CTE_READ_NAMES",
@@ -262,8 +259,6 @@ class DbapiSql:
 
 def _accounts_of(sql: Sql | CapabilityHost) -> DoltAccounts:
     """The ``DoltAccounts`` capability over one server login (or a host's)."""
-    from beadhive_hq_storage_dolt import DoltAccounts
-
     if isinstance(sql, CapabilityHost):
         return require_capability(sql, DoltAccounts)
     from .hq_storage_composition import hive_server_capabilities
@@ -533,8 +528,6 @@ def provision(
         )
     elif password:
         server.set_password(account.user, account.host, native_hash=native_password_hash(password))
-
-    from beadhive_hq_storage_dolt import Revocation
 
     tables = _base_tables(server)
     plan = grant_plan(tables)

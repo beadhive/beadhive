@@ -64,6 +64,7 @@ from . import (
     work_dispatch,
     work_group,  # noqa: F401 - injected merge collaborator
     work_guards,
+    work_intake,
     work_intake_cli,  # the outbox/thread/labels handlers, importable alone (bh-lwz8a)
     work_lifecycle,
     work_logic,
@@ -416,16 +417,6 @@ def brief(bead: str = _BEAD, hive: str = _HIVE):
     return work_reads.brief(bead, hive)
 
 
-def __getattr__(name: str):
-    """``work_intake`` and ``_render_disposition``, still attributes of this module, imported on
-    first use (bh-d7nh7b): a command that does no intake does not load it."""
-    if name not in {"work_intake", "_render_disposition"}:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from . import work_intake
-
-    return work_intake if name == "work_intake" else work_intake.render_disposition
-
-
 def readiness(
     molecule: str = typer.Argument(
         ..., metavar="<molecule-id>", help="persistent or wisp molecule"
@@ -465,6 +456,7 @@ _SOURCE = typer.Option(
 )
 _INTAKE_JSON = typer.Option(False, "--json", help="emit {rows, dupes} as JSON")
 _NO_DUPES = typer.Option(False, "--no-dupes", help="skip the bd find-duplicates pass")
+_render_disposition = work_intake.render_disposition
 
 
 def intake_cmd(
@@ -474,8 +466,6 @@ def intake_cmd(
     no_dupes: bool = _NO_DUPES,
 ):
     """List this hive's untriaged intake queue and surface likely duplicates."""
-    from . import work_intake
-
     return work_intake.intake(hive, source, as_json, no_dupes)
 
 
@@ -493,8 +483,6 @@ def accept_cmd(
     `--work <id>` / `--new-work` (external intake, bh-v2rr6) also make the report track a work bead
     (many reports to one); they are off unless `intake.external.enabled` and are mutually
     exclusive."""
-    from . import work_intake
-
     return work_intake.accept(bead, issue_type, priority, as_, hive, work, new_work)
 
 
@@ -505,8 +493,6 @@ def reject_cmd(
     hive: str = _HIVE,
 ):
     """Reject an intake report with a reporter-visible reason."""
-    from . import work_intake
-
     return work_intake.reject(bead, reason, as_, hive)
 
 
@@ -518,15 +504,11 @@ def reroute_cmd(
     hive: str = _HIVE,
 ):
     """Reroute an intake report to a hive or superintendent."""
-    from . import work_intake
-
     return work_intake.reroute(bead, to, super_, as_, hive)
 
 
 def promote_cmd(bead: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     """Promote an intake report to the planner."""
-    from . import work_intake
-
     return work_intake.promote(bead, as_, hive)
 
 
@@ -542,8 +524,6 @@ def import_cmd(
     """Import an external issue as an untriaged, held internal report bead (read-only toward the
     tracker; off unless `intake.external.enabled`). Re-importing the same URL updates its snapshot
     and never duplicates it or resets triage."""
-    from . import work_intake
-
     return work_intake.import_issue(url, hive, dry_run, as_json, as_)
 
 
@@ -561,8 +541,6 @@ def discover_cmd(
     untriaged reports; resumes from its checkpoint, so a re-run is a no-op). Off unless
     `intake.external.enabled`; never writes a tracker or the public store. `--full` re-pulls
     open and closed issues and marks reports whose issue is gone `source_missing`."""
-    from . import work_intake
-
     return work_intake.discover(hive, full, as_json, as_)
 
 
@@ -580,8 +558,6 @@ def link_cmd(
     """Make an imported report track a work bead, many reports to one (`delivery:pending`); the
     report stays held and is never work. `--remove` unlinks it (the delivery value is kept and an
     `unlinked` fact recorded). Off unless `intake.external.enabled`; never touches a tracker."""
-    from . import work_intake
-
     return work_intake.link(bead, to, remove, replace, as_, hive, as_json)
 
 
@@ -617,8 +593,6 @@ def investigate_cmd(
     beads. Several beads may investigate one report; the work it tracks may not. The report stays
     held and its intake state is untouched. Off unless `intake.external.enabled`; never touches a
     tracker."""
-    from . import work_intake
-
     return work_intake.investigate(
         bead, work, new_work, remove, issue_type, priority, as_, hive, as_json
     )
@@ -638,8 +612,6 @@ def needs_info_cmd(
     `intake:needs-info`, out of the untriaged queue; it stays held, never work. Refused for a
     report filed with `bh report` / `bh escalate` (no issue thread, no hold) and while the thread
     has comments triage has not read. Off unless `intake.external.needs_info.enabled`."""
-    from . import work_intake
-
     return work_intake.needs_info(bead, ask, as_, hive, as_json)
 
 
@@ -656,8 +628,6 @@ def wake_cmd(
     holds a reply from its reporter (run `bh work thread ingest` first); our own messages never
     wake it. The reply stays unread for triage, and the report stays held, never work. Reads the
     stored thread only. Off unless `intake.external.needs_info.enabled`."""
-    from . import work_intake
-
     return work_intake.wake(bead, all_, as_, hive, as_json)
 
 
@@ -672,8 +642,6 @@ def delivery_release_cmd(
     record when the hive turned that on. A merge the release cannot be shown to contain stays
     `delivery:merged` (reported as not verified). Nothing is sent; off unless
     `intake.external.enabled`."""
-    from . import work_intake
-
     return work_intake.delivery_release(tag, as_, hive, as_json)
 
 
@@ -692,8 +660,6 @@ def delivery_sweep_cmd(
     lists them. Writes only the local bead store and never contacts the tracker: run `bh work
     labels sync --include-closed` afterwards to draft the label removal on the issue. `bh doctor`
     reports the same reports."""
-    from . import work_intake
-
     return work_intake.delivery_sweep(repair, as_, hive, as_json)
 
 
@@ -717,8 +683,6 @@ def delivery_blocked_cmd(
     `delivery:pending`, superseding an unsent older milestone. A reason naming a bead id, branch
     or path leaves the record held by the leak check. Nothing is sent: an operator approves and
     sends it with `bh work outbox`. Off unless `intake.external.milestones.draft_on_blocked`."""
-    from . import work_intake
-
     return work_intake.delivery_notice("blocked", work, reason, as_, hive, as_json)
 
 
@@ -735,8 +699,6 @@ def delivery_deprioritised_cmd(
     or path leaves the record held by the leak check. Nothing is sent: an operator approves and
     sends it with `bh work outbox`. Off unless
     `intake.external.milestones.draft_on_deprioritised`."""
-    from . import work_intake
-
     return work_intake.delivery_notice("deprioritised", work, reason, as_, hive, as_json)
 
 
@@ -760,8 +722,6 @@ def triage_review_cmd(
     first), its proposal and reviews, its duplicate cluster and the global index, in
     cluster-aware batches. The only write is the thread ingest (and the `--out` files). Needs
     `intake.external.comments.enabled` and the tracker's `read.comments`."""
-    from . import work_intake
-
     return work_intake.triage_review(pending, batch_size, out, as_, hive, as_json)
 
 
@@ -788,8 +748,6 @@ def triage_propose_cmd(
     "seat"?, "pass"?, "adopt"?: <proposal>}`. Review passes number 1, 2, ... in recording order
     across rounds; B and C are the batch skill's names for passes 1 and 2. The codec and the leak
     lint run first: a refusal writes nothing. Nothing reaches a tracker."""
-    from . import work_intake
-
     return work_intake.triage_propose(bead, source, review_of, as_, hive, as_json)
 
 
@@ -806,8 +764,6 @@ def triage_check_cmd(
     COMPUTED from the first tag containing them, families resolve to one canonical, fields match
     the disposition, reporter text is leak-free, and nothing went stale (a newer comment, or a
     cited path changed). Writes nothing; exits 1 when any check fails."""
-    from . import work_intake
-
     return work_intake.triage_check(pending, as_, hive, as_json)
 
 
@@ -833,8 +789,6 @@ def triage_apply_cmd(
     them and adopted the correction) and that pass every check, canonicals first, through the
     existing triage verbs. Replies and questions are DRAFTED, never sent; decisions are listed,
     never applied; a second run changes nothing. Operator seats only (a dry run: any seat)."""
-    from . import work_intake
-
     return work_intake.triage_apply(reviewed, dry_run, reroute_to, as_, hive, as_json)
 
 
@@ -1757,8 +1711,6 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     segment + identity — so opening the container and attaching the seat worktree are one step
     (the retired `ensure_integration_branch`). Child beads assigned afterward fork off the
     container; `finish` lands it and tears the seat down."""
-    from . import work_intake
-
     otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
     _refuse_public("start", epic)
     cfg = config.load()

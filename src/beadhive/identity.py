@@ -253,8 +253,6 @@ def workspace_identity(cwd=None):
     process is one verb. A long-lived host daemon that outlives a `git init` would need
     `workspace_identity.cache_clear()` on that event — there is no such daemon today.
     """
-    if cwd is not None and str(cwd) == os.getcwd():
-        return workspace_identity()  # the same question as the default, already answered
     res = run(["git", "rev-parse", "--show-toplevel"], check=False, capture=True, cwd=cwd)
     if res.returncode != 0:
         return None

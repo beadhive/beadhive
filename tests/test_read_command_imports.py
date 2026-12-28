@@ -1,45 +1,44 @@
-"""``bh work ready``, ``bh work show`` and ``bh hive list`` load only what they use, and ``work
-show`` asks each git question once (bh-d7nh7b).
+"""``bh hive list`` runs on its own one-command tree (bh-d7nh7b): what it loads, the startup
+config read it keeps, and that both trees bind the command the same way.
 
-The import pins run the real entry point in a subprocess on a disposable hive, with a ``bd`` on
-``PATH`` that answers every question with an empty list.
+The import pin runs the real entry point in a subprocess on a disposable hive.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 
 import pytest
 from click import Context
 from typer.main import get_command
 
-from beadhive import cli, cli_fastpath, identity, private_paths, work_show
-from test_work import fakebd, hive
+from beadhive import cli, cli_entrypoint, cli_fastpath, cli_root, config_store, log
+from test_work import hive
 
 pytestmark = [
     pytest.mark.reads_host(kinds=["proc", "sys", "git-global"]),
     pytest.mark.reads_repo(paths=["packages/*/src/**", "src/beadhive/**"]),  # the subprocesses
 ]
 
-__all__ = ["fakebd", "hive"]  # the shared fixtures, re-exported for pytest
+__all__ = ["hive"]  # the shared fixture, re-exported for pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-#: What none of the three commands uses.
+#: What ``hive list`` does not use: the rest of the command tree and these.
 UNUSED = (
+    "beadhive.cli",
+    "beadhive.host_cli",
+    "beadhive.backfill_cli",
+    "beadhive.plan",
+    "beadhive.work",
+    "beadhive.work_intake",
     "beadhive.dispatch_hive_run",
     "beadhive.daemon_contract",
-    "beadhive.work_intake",
-    "beadhive_hq_storage_dolt._schema",
+    "beadhive_hq_storage_dolt._schema",  # loaded by the config read on a central-HQ host only
 )
-
-#: ``hive list`` needs no command tree but its own.
-FULL_TREE = ("beadhive.cli", "beadhive.host_cli", "beadhive.backfill_cli", "beadhive.plan")
 
 _RAN = """
 import json, sys
@@ -55,26 +54,12 @@ print(json.dumps({{"code": code or 0, "loaded": loaded}}))
 """
 
 
-@pytest.mark.parametrize(
-    "argv, unused",
-    [
-        (["work", "ready"], UNUSED),
-        (["work", "show", "mr-1"], UNUSED),
-        (["hive", "list"], (*UNUSED, *FULL_TREE)),
-    ],
-    ids=["work ready", "work show", "hive list"],
-)
-def test_a_read_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, argv, unused):
-    bin_dir = tmp_path / "read-bin"
-    bin_dir.mkdir()
-    (bin_dir / "bd").write_text('#!/bin/sh\necho "[]"\n')
-    (bin_dir / "bd").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+def test_hive_list_loads_nothing_it_does_not_use(hive, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
     monkeypatch.setenv("BH_SKIP_SETUP_CHECK", "1")
 
     result = subprocess.run(
-        [sys.executable, "-c", _RAN.format(argv=argv, modules=list(unused))],
+        [sys.executable, "-c", _RAN.format(argv=["hive", "list"], modules=list(UNUSED))],
         cwd=hive.main,
         capture_output=True,
         text=True,
@@ -86,29 +71,35 @@ def test_a_read_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatc
     assert json.loads(lines[-1]) == {"code": 0, "loaded": []}, result.stderr
 
 
-def test_work_show_asks_each_git_question_once(hive, fakebd, monkeypatch, capsys):
-    asked: list[tuple[str, ...]] = []
-    spawn = subprocess.Popen.__init__
+class _Memo:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
 
-    def record(self, args, *a, **kw):
-        if args[0] == "git":
-            where = os.path.abspath(kw.get("cwd") or os.getcwd())
-            words = list(args[1:])
-            if words[0] == "-C":
-                where, words = words[1], words[2:]
-            asked.append((where, *map(str, words)))
-        spawn(self, args, *a, **kw)
+    def __enter__(self):
+        self.events.append("memo")
 
-    monkeypatch.chdir(hive.main)
-    identity.workspace_identity.cache_clear()
-    monkeypatch.setattr(subprocess.Popen, "__init__", record)
+    def __exit__(self, *exc):
+        return None
 
-    work_show.show(bead="mr-1", view=[], json_out=False, hive="")
 
-    repeated = {question: n for question, n in Counter(asked).items() if n > 1}
-    assert not repeated, repeated
-    assert sum("--git-common-dir" in q for q in asked) == 1, asked  # it was asked at all
-    assert private_paths._ASKED.get() is None  # nothing kept after the command
+def test_hive_list_runs_after_the_startup_config_reads(monkeypatch):
+    """A host whose config the full tree refuses is refused here too: logging, then the strict
+    snapshot, both inside the process memo and before the command."""
+    events: list[str] = []
+    monkeypatch.setattr(config_store, "process_load_memo", lambda: _Memo(events))
+    monkeypatch.setattr(log, "ensure_configured", lambda: events.append("logging"))
+    monkeypatch.setattr(cli_root, "strict_config_snapshot", lambda: events.append("snapshot"))
+    monkeypatch.setattr(cli, "main", lambda: events.append("full"))
+    monkeypatch.setattr(
+        cli_root,
+        "run",
+        lambda app: events.append("+".join(group.name for group in app.registered_groups)),
+    )
+    monkeypatch.setattr(cli_entrypoint.sys, "argv", ["bh", "hive", "list"])
+
+    cli_entrypoint.main()
+
+    assert events == ["memo", "logging", "snapshot", "hive"]
 
 
 def test_hive_list_is_bound_the_same_on_its_own_tree(tmp_path):
