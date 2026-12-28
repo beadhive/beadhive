@@ -189,8 +189,18 @@ needs a new approval. A gate you opened by hand (`bd gate create`) no longer cou
   (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`); no plugin has to be enabled.
 - The target is the store's `github.owner` and `github.repo`, on github.com only.
 - Only new issues: updating one isn't supported yet. `--external-ref` is now refused.
-- An issue is created at most once. If the result of a send is unknown, bh does not try again;
-  it says what to check by hand.
+- Title and body are held to GitHub's limits (256 and 65,536 characters). Characters that show as
+  nothing or as a blank appear as `<U+XXXX>` with a warning; the bytes sent are the approved ones.
+- bh never sends again by itself. If the result of a send is unknown it says what to check by hand.
+- Only a person may approve. bh refuses an approval that names an agent seat (`contrib/`, `dev/`
+  and the rest) or whose author it cannot read. It **cannot prove** who resolved a gate: an agent
+  that resolves one under a person's name is not detected.
+
+One store on one host creates an issue once. Across hosts that holds only as far as the state
+remote does: with a remote, bh pulls before the last check and pushes its "sending" record before
+the call, and refuses if either fails. It does **not** hold for hosts that share one database with
+no remote (two runs at the same moment can both send), under the `open` write policy (the push goes
+to a per-frame ref, which does not stop another host), or for a send made by any other means.
 
 ## Removals that now refuse: `--discard`
 

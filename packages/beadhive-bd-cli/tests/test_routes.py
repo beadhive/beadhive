@@ -496,3 +496,10 @@ def test_working_set_routes_own_their_argv() -> None:
         ("run", ["diff", "HEAD", "WORKING", "--json"], "/store", "", True, None),
         ("run", ["dolt", "commit", "-m", "bh: pulled"], "/store", "dev/x", True, None),
     ]
+
+
+def test_a_document_comment_travels_on_stdin() -> None:
+    bd = RecordingBd()
+    CliRoutes(bd, "/hive").comment_add_document("bh-1", "long text", author="dev/b", actor="dev/a")
+    argv = ["comments", "add", "bh-1", "-f", "/dev/stdin", "--author", "dev/b"]
+    assert bd.calls == [("run", argv, "/hive", "dev/a", True, "long text")]

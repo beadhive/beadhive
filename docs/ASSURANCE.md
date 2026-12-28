@@ -13,8 +13,11 @@ never writes code.
 > concern kept as the **verifier lens** (below), not part of the warden's remit.
 
 The publish gate is the one `bh` itself writes for the bead, for the exact content it shows
-there; an edit needs a new gate. `bh contrib publish` then sends that content once, and never
-retries a send whose result is unknown. A person approves the gate with
+there; an edit needs a new gate. `bh contrib publish` then sends that content, and never retries
+a send whose result is unknown; how far "one issue" holds across hosts is in
+[UPGRADING.md](UPGRADING.md#bh-contrib-publish-shows-the-issue-then-sends-it). Only a person may
+approve: bh refuses an approval attributed to an agent seat or to nobody, but **cannot prove** who
+resolved a gate. A person approves the gate with
 `bd gate resolve <gate-id> --reason approved`. The reason must be `approved`, or
 `approved by <name>` with nothing after the name (case and outer spaces aside). `bh contrib
 publish` refuses every other reason and none, refuses while any other gate naming the bead is

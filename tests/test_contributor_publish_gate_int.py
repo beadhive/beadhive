@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from collections import namedtuple
 
 import httpx
@@ -84,9 +85,9 @@ class Hive:
         out = bd("gate", "list", "--all", "--limit", "0", "--json", cwd=self.path, capture=True)
         return json.loads(out.stdout or "null") or []
 
-    def resolve(self, gate: str, reason: str | None = None) -> None:
+    def resolve(self, gate: str, reason: str | None = None, who: str = "Pat") -> None:
         flag = [] if reason is None else ["--reason", reason]
-        bd("gate", "resolve", gate, *flag, cwd=self.path, capture=True)
+        bd("gate", "resolve", gate, *flag, "--actor", who, cwd=self.path, capture=True)
 
     def comments(self, gate: str) -> list[str]:
         out = bd("comments", gate, "--json", cwd=self.path, capture=True)
@@ -472,10 +473,15 @@ def test_after_the_gates_only_the_content_is_read_again_before_the_push(hive, mo
 
     monkeypatch.setattr(contributor.bd, "run", recorded)
     assert hive.publish(bead) == (0, "")
-    last_gates = max(i for i, call in enumerate(calls) if call[:2] == ["gate", "list"])
-    # what the gate showed, the bead again, the target again, then the record of the send
-    after = [call[0] for call in calls[last_gates + 1 :]]
-    assert after[:4] == ["comments", "show", "config", "update"]
+    names = [call[0] for call in calls]
+    first_gates = names.index("gate")
+    last_gates = max(i for i, name in enumerate(names) if name == "gate")
+    # the bead and the target again, then the gates again, what the gate showed and who
+    # approved it, then the record of the send
+    between = names[first_gates + 1 : last_gates]
+    assert "show" in between and "config" in between
+    after = names[last_gates + 1 :]
+    assert [name for name in after[: after.index("update")] if name != "sql"] == ["comments"]
 
 
 def test_an_edit_between_the_approval_check_and_the_push_sends_nothing(hive, monkeypatch):
@@ -671,3 +677,212 @@ def test_a_variable_naming_another_repository_is_said_to_be_ignored(hive, monkey
     assert "GITHUB_OWNER says `someone-else` and is ignored" in error
     assert error.index("Warning") < error.index("What would be made public")
     assert "cannot be taken back" in error and "Only a person may approve" in error
+
+
+# ---- review round: invisible text, limits, approver, repair --------------------------------
+
+
+def test_invisible_text_is_shown_as_an_escape_and_sent_as_approved(hive):
+    raw = "it\ufe0f crashes\u3164 \u2602\ufe0f"
+    bead = hive.bead(body=raw)
+    gate = hive.bh_gate(bead)
+    shown = "\n".join(hive.comments(gate))
+    assert "it<U+FE0F> crashes<U+3164> \u2602\ufe0f" in shown
+    assert "invisible character `U+3164`" in shown
+    hive.resolve(gate, "approved")
+    assert hive.publish(bead) == (0, "")
+    assert hive.github.sent()[0]["body"] == raw
+
+
+@pytest.mark.parametrize(
+    "over", [{"title": "t" * 257}, {"body": "d" * 65537}], ids=["title", "body"]
+)
+def test_text_over_githubs_limit_is_refused_before_a_gate(hive, over):
+    bead = hive.bead(**over)
+    assert "GitHub allows" in _refused(hive, bead)
+    assert hive.gates() == []
+
+
+def test_a_very_long_body_is_shown_whole_on_the_gate(hive):
+    bead = hive.bead(body="x" + "\n" * 65000 + "end")
+    gate = hive.bh_gate(bead)
+    assert "| end" in hive.comments(gate)[0]
+    hive.resolve(gate, "approved")
+    assert hive.publish(bead) == (0, "")
+
+
+@pytest.mark.parametrize("failing", [0, 1], ids=["content", "warnings"])
+def test_a_rerun_repairs_a_gate_a_failed_comment_left(hive, monkeypatch, failing):
+    bead = hive.bead(body="see /home/planted/widget.toml")
+    run = contributor.bd.run
+    seen = []
+
+    def once(args, cwd, **kwargs):
+        if list(args[:2]) == ["comments", "add"]:
+            seen.append(args)
+            if len(seen) == failing + 1:
+                return subprocess.CompletedProcess(args, 1, "", "disk full")
+        return run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", once)
+    assert "does not show its content" in _refused(hive, bead)
+    (gate,) = hive.gates()
+    _refused(hive, bead)
+    texts = hive.comments(gate["id"])
+    assert len(texts) == 2 and "widget.toml" in texts[1]
+    _refused(hive, bead)
+    assert hive.comments(gate["id"]) == texts
+
+
+@pytest.mark.parametrize("key, value", [("owner", ".."), ("repo", "."), ("repo", "..")])
+def test_a_dot_name_is_not_a_repository(hive, key, value):
+    bd("config", "set", f"github.{key}", value, cwd=hive.path, capture=True)
+    bead = hive.bead()
+    assert "no upstream repository" in _refused(hive, bead)
+    assert hive.gates() == []
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_connection_never_made_leaves_the_bead_sendable(hive, error):
+    bead = _approved(hive)
+
+    def refused(request):
+        raise error("name lookup failed", request=request)
+
+    hive.github.answer = refused
+    code, said = hive.publish(bead)
+    assert code == 1 and "nothing was created" in said
+    assert "publication" not in (hive.data(bead).get("metadata") or {})
+    assert hive.publish(bead) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "who, reason",
+    [
+        ("contrib/ann", "approved"),
+        ("dev/x", "approved"),
+        ("disp/y", "approved"),
+        ("Dev/x", "approved"),
+        ("Pat", "approved by contrib/ann"),
+    ],
+)
+def test_an_agent_seat_cannot_approve(hive, who, reason):
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    hive.resolve(gate, reason, who=who)
+    error = _refused(hive, bead)
+    assert "only a person may approve" in error and f"reopen {gate}" in error
+
+
+def test_the_actor_that_asked_cannot_approve(hive, monkeypatch):
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    monkeypatch.setattr(contributor, "names_a_seat", lambda name: False)
+    hive.resolve(gate, "approved", who=SEAT)
+    assert "only a person may approve" in _refused(hive, bead)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"actor": "", "event_type": "closed", "created_at": "2"}],
+        [
+            {"actor": "Pat", "event_type": "closed", "created_at": "1"},
+            {"actor": "Pat", "event_type": "status_changed", "created_at": "2"},
+        ],
+        RuntimeError("sql read failed"),
+    ],
+    ids=["no-events", "no-actor", "closed-another-way", "unreadable"],
+)
+def test_an_approval_whose_author_cannot_be_read_is_refused(hive, monkeypatch, rows):
+    bead = _approved(hive)
+
+    def events(_cwd, _gate_id):
+        if isinstance(rows, Exception):
+            raise rows
+        return rows
+
+    monkeypatch.setattr(contributor, "_gate_events", events)
+    assert "only a person may approve" in _refused(hive, bead)
+
+
+def test_a_persons_later_approval_counts(hive, monkeypatch):
+    bead = _approved(hive)
+    rows = [
+        {"actor": "dev/x", "event_type": "closed", "created_at": "1"},
+        {"actor": "Pat", "event_type": "closed", "created_at": "2"},
+    ]
+    monkeypatch.setattr(contributor, "_gate_events", lambda _cwd, _gate: rows)
+    assert hive.publish(bead) == (0, "")
+
+
+# ---- another host: the bead state is pulled before the last check and pushed before the call
+
+
+class Remote:
+    """The store's state remote, at the engine."""
+
+    def __init__(self, hive, monkeypatch):
+        self.log: list[str] = []
+        self.fail: dict[str, int] = {}
+        self.listed = True
+        self.on_pull = lambda: None
+        self.hive = hive
+        monkeypatch.setattr(contributor, "_state_engine", lambda: self)
+
+    def _done(self, what):
+        self.log.append(f"{what}:{len(self.hive.github.requests)}")
+        self.fail[what] = self.fail.get(what, 99) - 1
+        code = 1 if self.fail[what] == 0 else 0
+        return subprocess.CompletedProcess([what], code, "", f"{what} rejected" if code else "")
+
+    def list_remotes(self, _cwd):
+        return namedtuple("Listing", "ok remotes error")(self.listed, ("origin",), "boom")
+
+    def pull_state(self, _cwd):
+        self.on_pull()
+        return self._done("pull")
+
+    def push_state(self, _cwd, actor="", message=""):
+        return self._done("push")
+
+
+def test_the_state_is_pulled_then_pushed_around_the_one_call(hive, monkeypatch):
+    bead = _approved(hive)
+    remote = Remote(hive, monkeypatch)
+    assert hive.publish(bead) == (0, "")
+    assert remote.log == ["pull:0", "push:0", "push:1"]
+
+
+@pytest.mark.parametrize("what", ["pull", "push"])
+def test_a_failed_sync_sends_nothing(hive, monkeypatch, what):
+    bead = _approved(hive)
+    remote = Remote(hive, monkeypatch)
+    remote.fail[what] = 1
+    assert f"{what} rejected" in _refused(hive, bead)
+    assert "publication" not in (hive.data(bead).get("metadata") or {})
+    assert hive.publish(bead) == (0, "")
+
+
+def test_unreadable_remotes_send_nothing(hive, monkeypatch):
+    bead = _approved(hive)
+    Remote(hive, monkeypatch).listed = False
+    assert "remotes could not be read" in _refused(hive, bead)
+
+
+def test_another_hosts_send_arriving_with_the_pull_is_not_repeated(hive, monkeypatch):
+    bead = _approved(hive)
+    remote = Remote(hive, monkeypatch)
+    record = {"state": "sending", "repo": "up/widget", "title": "upstream crash"}
+    remote.on_pull = lambda: contributor._record(hive.path, bead, record, SEAT)
+    assert "result is unknown" in _refused(hive, bead)
+
+
+def test_an_approval_withdrawn_elsewhere_arrives_with_the_pull(hive, monkeypatch):
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    hive.resolve(gate, "approved")
+    remote = Remote(hive, monkeypatch)
+    remote.on_pull = lambda: bd("reopen", gate, cwd=hive.path, capture=True)
+    assert "is open" in _refused(hive, bead)

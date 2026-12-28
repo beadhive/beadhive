@@ -109,3 +109,25 @@ def test_what_the_approver_should_look_at_is_named_by_field():
 def test_the_gate_text_is_a_publication_gate_with_or_without_a_digest(digest):
     reason = contributor._publish_gate_reason("tt-1", digest)
     assert classify_gate(f"Ad-hoc gate blocking tt-1\n\nReason: {reason}") == "publish"
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    ["\ufe0f", "\U000e0101", "\u3164", "\u2800", "\u034f", "\u200b", "\u00a0", "\u2028", "\ue000"],
+    ids=lambda ch: f"U+{ord(ch):04X}",
+)
+def test_text_that_shows_as_nothing_is_escaped_and_warned(hidden):
+    payload = _payload(description=f"a{hidden}b")
+    code = f"U+{ord(hidden):04X}"
+    assert f"a<{code}>b" in payload.text() and hidden not in payload.text()
+    assert payload.body == f"a{hidden}b"
+    _secrets, warnings = contributor.scan_payload(payload, POLICY, ScrubSanitizer())
+    assert f"body: invisible character `{code}`" in warnings
+
+
+def test_one_emoji_presentation_selector_passes():
+    payload = _payload(description="\u2602\ufe0f")
+    assert "\u2602\ufe0f" in payload.text()
+    assert contributor.scan_payload(payload, POLICY, ScrubSanitizer()) == ([], [])
+    twice = _payload(description="\u2602\ufe0f\ufe0f")
+    assert "\u2602\ufe0f<U+FE0F>" in twice.text()

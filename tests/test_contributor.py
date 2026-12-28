@@ -329,6 +329,9 @@ def test_publish_gated_single_item_flips_state_and_stamps_ref(monkeypatch):
 
     fake = _FakeBd(bead=_outbound_bead(), gate_resolved=True)
     _install_fake(monkeypatch, fake)
+    approval = [{"actor": "Pat", "event_type": "closed", "created_at": "1"}]
+    monkeypatch.setattr(contributor, "_gate_events", lambda cwd, gate_id: approval)
+    monkeypatch.setattr(contributor, "_sync_state", lambda *args: "")
     url = "https://github.com/up/widget/issues/7"
     token = ResolvedToken("planted", "env:GITHUB_TOKEN")
     monkeypatch.setattr(contributor, "_token_source", lambda cfg: lambda: token)
