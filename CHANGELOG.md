@@ -13,6 +13,26 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.21 (2026-12-28)
+
+### Fix
+
+- **hq**: refuse sql comments outside quotes in bh hq bd (bh-mmmplz)
+- **hq**: pin bd routing for bh hq bd and close review gaps (bh-mmmplz)
+- **hq**: check this frame's standing before an HQ write (bh-mmmplz)
+- **hq**: keep bh hq bd on the HQ store (bh-mmmplz)
+- **contrib**: publish from a never-pushed state remote on bd 1.3.4 (bh-e4cwg2)
+- **tests**: let the concurrent journal writers finish on a loaded host (bh-7xb0dr)
+
+### Refactor
+
+- **cli**: keep only the hive list tree from the read-command change
+
+### Perf
+
+- **native**: answer work ready on a verified entry hit (bh-nimaua)
+- **cli**: load less for work ready, work show and hive list, and ask git once
+
 ## v0.54.20 (2026-12-28)
 
 ### Feat
