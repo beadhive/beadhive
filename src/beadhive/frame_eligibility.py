@@ -690,28 +690,12 @@ def _note_read_failure(exc: BaseException) -> None:
         found.append(exc)
 
 
-# The cached predicates that are about this frame itself, not about one hive.
-_FRAME_STANDING = frozenset(
-    {
-        "admitted_active",
-        "not_cordoned",
-        "reviewed_admission_or_emergency",
-        "current_frame_incarnation",
-        "beadyard_binding",
-        "executor_role",
-    }
-)
-
-
 def hq_unreachable(error: BaseException | None) -> bool:
     """Whether `error` proves HQ could not be reached: its cause chain holds a connection that
-    was refused, timed out, found no route or a name that did not resolve. A refusal, a TLS
-    error or a database server's answer anywhere in the chain, or a cause that cannot be told
-    apart, is not an outage: a frame that lost its HQ credential must not read as cut off."""
-    import ssl
-
+    was refused, timed out, found no route or a name that did not resolve. An HQ refusal in
+    the chain, or a cause that cannot be told apart, is not an outage: a frame that lost its
+    HQ credential must not read as cut off."""
     import httpx
-    from pymysql import err
 
     from . import hq_port
     from .hq_sql_transport import connection_failure
@@ -720,7 +704,7 @@ def hq_unreachable(error: BaseException | None) -> bool:
     while error is not None and error not in chain:
         chain.append(error)
         error = error.__cause__ or error.__context__
-    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden, ssl.SSLError, err.Error)
+    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden)
     if any(isinstance(link, answers) for link in chain):
         return False
     api = (httpx.ConnectError, httpx.ConnectTimeout)
@@ -739,11 +723,14 @@ def _cached_standing_refusal(host_cfg, identity: str) -> str:
     this frame, or ``""``."""
     from . import capabilities, hq_tenure_cache
 
+    # The cached predicates that are about this frame itself, not about one hive.
+    standing = set(capabilities.frame_predicates(capabilities.AUTHOR))
+    standing -= {"authority_available", "local_only_owner"}
     record = hq_tenure_cache._current(hq_tenure_cache.load(), host_cfg)
     for hive in (record.hives if record is not None else {}).values():
         if hive.host_id == identity:
             for name, held in hive.capabilities.get(capabilities.AUTHOR, ()):
-                if name in _FRAME_STANDING and not held:
+                if name in standing and not held:
                     return name
     return ""
 

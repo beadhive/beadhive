@@ -1051,46 +1051,28 @@ def passthrough(args):
             err=True,
         )
         raise typer.Exit(1)
-    dropped = sorted(bd_store_selectors.STORE_ENV & set(os.environ))
+    overridden = bd_store_selectors.STORE_ENV | set(bd_store_selectors.ROUTING_ENV)
+    dropped = sorted(overridden & set(os.environ))
     if dropped:
         typer.echo(f"  ignoring {', '.join(dropped)}: this command runs on HQ.", err=True)
     # An HQ that is not initialized gets query()'s hint, not a verdict about it.
     if (config.hq_dir() / ".beads").is_dir():
-        refusal = _routing_refusal(args, words) or guard.hq_write_refusal(args)
+        refusal = guard.hq_write_refusal(args)
         if refusal:
             typer.echo(refusal, err=True)
             raise typer.Exit(1)
-    query(args, drop_env=bd_store_selectors.STORE_ENV)
+    query(args, drop_env=bd_store_selectors.STORE_ENV, set_env=bd_store_selectors.ROUTING_ENV)
 
 
 def _selector_hint(selector: str) -> str:
     if selector == "sql":
-        return "\n  An HQ write is one statement with no backticks, comments or dotted names."
+        return "\n  An HQ write is one statement with no dotted names and no `\\'`."
     if selector.startswith("-") and not selector.startswith("--"):
         return "\n  For text that starts with a dash, write `--description=…`."
     return ""
 
 
-def _routing_refusal(args, words) -> str:
-    """The refusal for a ``create`` that HQ's own ``routing.*`` would file in another store."""
-    named = words[:1] if words is not None else [str(a) for a in args]
-    if not {"create", "new", "create-form"} & set(named):
-        return ""
-    path = config.hq_dir() / ".beads" / "config.yaml"
-    try:
-        settings = YAML(typ="safe").load(path.read_text()) if path.exists() else None
-        key = bd_store_selectors.routed_elsewhere(settings or {})
-    except Exception as exc:  # noqa: BLE001 - unreadable settings refuse the create
-        return f"✗ cannot read HQ's routing settings ({path}): {exc}"
-    if not key:
-        return ""
-    return (
-        f"✗ HQ's `{key}` would file this bead in another store.\n"
-        f"  Remove it: `{config.BINARY_ALIAS} hq bd config unset {key}`."
-    )
-
-
-def query(args, *, drop_env=()):
+def query(args, *, drop_env=(), set_env=None):
     """Run a bd command against HQ's OWN store — the authoritative hq-prefixed beads, not the
     cross-hive aggregate. `bh hub bd …` is the cross-hive read."""
     # No GitHub push from HQ's store either (bh-iumi37). The actor only words the refusal, so
@@ -1102,6 +1084,7 @@ def query(args, *, drop_env=()):
         args,
         label="hq",
         drop_env=drop_env,
+        set_env=set_env,
         missing_hint=(
             f"✗ Factory HQ not initialized — run `{config.BINARY_ALIAS} hq init` "
             f"(or `{config.BINARY_ALIAS} hq clone` on a second host) first"
@@ -1705,8 +1688,6 @@ def scaffold_layout(hq_dir: Path, cfg: dict) -> list[Path]:
 
 def _fleet_yaml(cfg: dict) -> str:
     import io
-
-    from ruamel.yaml import YAML
 
     subset = {k: cfg[k] for k in _FLEET_KEYS if k in cfg}
     yaml = YAML()

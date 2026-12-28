@@ -252,20 +252,22 @@ it has no remote and is never published. See [HUB — the contract](HUB.md#contr
   as `--description=…`;
 - `bd connect`, `init`, `dolt set`, `repo add`, `doctor` with a path, and `config set` or
   `set-many` of `dolt.*`, `routing.*` or `repos.*` (`dolt.auto-*` is allowed);
-- `create` while HQ's own `routing.*` settings would file the bead in another store;
-- a `bd sql` statement that could write elsewhere. Every statement is one statement with no
-  backticks, comments or backslashes. A read may name any database. A write is `INSERT`,
-  `UPDATE`, `DELETE` or `REPLACE` (or `CALL DOLT_ADD` / `DOLT_COMMIT`) with no dot outside a
-  number or a string, so write columns without a table alias;
+- a `bd sql` statement that could write elsewhere. Every statement is one statement, with no
+  backslash outside a comment or a backticked name except one that cannot escape a quote. A read
+  may name any database. A write is `INSERT`, `UPDATE`, `DELETE` or `REPLACE` (or
+  `CALL DOLT_ADD` / `DOLT_COMMIT`) with no dot outside a number, a string or a comment, so write
+  columns without a table alias;
 - `--hive` and `--all` after the command, as `bh bd` does.
 
-The variables that pick a database, its files or where a bead is filed (`BEADS_DB`, `BD_DB`,
-`BD_DATABASE`, `BD_GLOBAL`, `BEADS_DIR`, `BEADS_DOLT_SERVER_DATABASE`, `BEADS_DOLT_DATA_DIR`,
-`BD_ROUTING_MODE`, `_DEFAULT`, `_CONTRIBUTOR`, `_MAINTAINER`) are not passed to bd, and the
-command says so when one was set. The server address and mode variables
+The variables that pick a database or its files (`BEADS_DB`, `BD_DB`, `BD_DATABASE`,
+`BD_GLOBAL`, `BEADS_DIR`, `BEADS_DOLT_SERVER_DATABASE`, `BEADS_DOLT_DATA_DIR`) are not passed to
+bd. `routing.*` is fixed to HQ for the call (`BD_ROUTING_MODE` empty and `_DEFAULT`,
+`_CONTRIBUTOR`, `_MAINTAINER` set to `.`), whatever a config file says. The command says so when
+one of these variables was set. The server address and mode variables
 (`BEADS_DOLT_SERVER_HOST`, `_PORT`, `_SOCKET`, `_USER`, `_TLS`, `_MODE`, `BEADS_DOLT_PORT`,
 `BD_DOLT_HOST`, `BEADS_DOLT_SHARED_SERVER`, `BEADS_SHARED_SERVER_DIR`) are passed on: a host may
-reach its own HQ server through them.
+reach its own HQ server through them. Because they are honoured, a second server holding a clone
+with the same project id would receive the write.
 
 A write also needs this frame's own eligibility for the capability `bh bd` would ask: a frame
 that is not admitted, or is cordoned, quarantined, retired or revoked, is refused. When HQ cannot

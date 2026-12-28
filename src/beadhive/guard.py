@@ -2318,7 +2318,8 @@ _HQ_READS = (
 def _is_hq_read(args) -> bool:
     words = bd_command_words(args) or []
     if words[:1] == ["sql"]:
-        return len(words) > 1 and all(map(bd_store_selectors.sql_reads, words[1:]))
+        statements = bd_store_selectors.sql_statements(words, [str(a) for a in args])
+        return bool(statements) and all(map(bd_store_selectors.sql_reads, statements))
     if words[:1] == ["doctor"] and {"--fix", "--clean"} & {str(a).split("=")[0] for a in args}:
         return False
     return any(tuple(words[: len(read)]) == read for read in _HQ_READS)

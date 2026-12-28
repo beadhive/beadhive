@@ -6,7 +6,7 @@ to ``<store>`` if nothing selects another one. bd (1.4.0) lets a later ``-C``, `
 ``--db``, ``--database`` or ``--global``, the ``BD_DB`` / ``BEADS_DB`` variables, the server
 database variable and ``routing.*`` all win over the first ``-C``.
 
-Pure: arguments, parsed command words and settings in, a verdict out. It reads nothing and
+Pure: arguments and parsed command words in, a verdict out. It reads nothing and
 imports nothing from the rest of bh, so every passthrough can share it (``bh hq bd`` today).
 
 It errs toward refusing: a spelling it cannot place is treated as one that may select a store.
@@ -15,10 +15,19 @@ It errs toward refusing: a spelling it cannot place is treated as one that may s
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 
-#: Environment variables that pick the database, its files or where a new bead is filed, so
-#: they are removed from the child's environment. The server ADDRESS and MODE variables
+#: Fixed values for the child that keep every bead in the store it runs on. bd reads
+#: ``routing.*`` from several files; these outrank all of them.
+ROUTING_ENV = {
+    "BD_ROUTING_MODE": "",
+    "BD_ROUTING_DEFAULT": ".",
+    "BD_ROUTING_MAINTAINER": ".",
+    "BD_ROUTING_CONTRIBUTOR": ".",
+}
+
+#: Environment variables that pick the database or its files, so they are removed from the
+#: child's environment. The server ADDRESS and MODE variables
 #: (``BEADS_DOLT_SERVER_HOST`` / ``_PORT`` / ``_SOCKET`` / ``_USER`` / ``_TLS`` / ``_MODE``,
 #: ``BEADS_DOLT_PORT``, ``BD_DOLT_HOST``, ``BEADS_DOLT_SHARED_SERVER``,
 #: ``BEADS_SHARED_SERVER_DIR``) stay: a host may reach its own store's server through them, and
@@ -26,8 +35,6 @@ from collections.abc import Iterable, Mapping, Sequence
 STORE_ENV = frozenset(
     {"BD_DB", "BD_DATABASE", "BD_GLOBAL", "BEADS_DB", "BEADS_DIR"}
     | {"BEADS_DOLT_SERVER_DATABASE", "BEADS_DOLT_DATA_DIR"}
-    | {"BD_ROUTING_MODE", "BD_ROUTING_DEFAULT"}
-    | {"BD_ROUTING_CONTRIBUTOR", "BD_ROUTING_MAINTAINER"}
 )
 
 # A long flag with one of these words in its name selects, or may select, a store.
@@ -41,7 +48,13 @@ _VALUE_SHORTS = frozenset("bdlmost")
 _REPOINTING = ("connect", "init", "dolt", "repo", "config", "doctor", "sql")
 _GH_REPO = re.compile(r"(?:[\w-]+\.[\w.-]+/)?[A-Za-z0-9][\w-]*/\w[\w.-]*")
 
-_SQL_STRING = re.compile(r"'(?:[^'\\]|'')*'|\"(?:[^\"\\]|\"\")*\"")
+# Read left to right, so a quote or comment marker inside one of these stays inside it. A
+# backslash is taken only where it cannot escape a quote; ``/*!`` and ``/*+`` run.
+_SQL_QUOTED = re.compile(
+    r"""(?P<string>'(?:[^'\\]|''|\\[^'"])*'|"(?:[^"\\]|""|\\[^'"])*")"""
+    r"""|(?P<name>`(?:[^`]|``)*`)"""
+    r"""|(?P<comment>(?:--[ \t]|\#)[^\n]*|/\*(?![!+])(?s:.*?)\*/)"""
+)
 _SQL_NUMBER = re.compile(r"(?<![\w$.])\d+\.\d+(?![\w$.])")
 _SQL_WRITES = re.compile(
     r"\b(insert|update|delete|replace|drop|alter|create|truncate|rename|call)\b"
@@ -72,7 +85,7 @@ def store_selection(args: Iterable[object], words: Sequence[str] | None) -> str:
                     break
     if words is None:
         return next((command for command in _REPOINTING if command in tokens), "")
-    return _command_selection(list(words))
+    return _command_selection(list(words), tokens)
 
 
 def _is_github_gate(tokens: list[str], index: int, words: Sequence[str] | None) -> bool:
@@ -88,55 +101,65 @@ def _is_github_gate(tokens: list[str], index: int, words: Sequence[str] | None) 
     )
 
 
-def _command_selection(words: list[str]) -> str:
-    """The commands that reach another store without a flag."""
+def _command_selection(words: list[str], tokens: list[str]) -> str:
+    """The commands that reach another store without a flag. A subcommand is looked for in
+    the raw `tokens`: bd's flag parsing can run one that `words` took for a flag's value."""
     verb, rest = (words[0], words[1:]) if words else ("", [])
     if verb in ("connect", "init"):
         return verb
-    if verb == "dolt" and "set" in rest:
+    if verb == "dolt" and "set" in tokens:
         return "dolt set"
-    if verb == "repo" and "add" in rest:
+    if verb == "repo" and "add" in tokens:
         return "repo add"
-    if verb == "config" and _repoints_config(rest):
+    if verb == "config" and _repoints_config(rest, tokens):
         return "config set"
-    if verb == "doctor" and rest:
+    if verb == "doctor" and _doctor_path(rest, tokens):
         return "doctor <path>"
-    if verb == "sql" and not all(_sql_stays(statement) for statement in rest):
+    if verb == "sql" and not all(map(_sql_stays, sql_statements(words, tokens))):
         return "sql"
     return ""
 
 
-def _repoints_config(words: list[str]) -> bool:
+def _repoints_config(words: list[str], tokens: list[str]) -> bool:
     """Whether ``config <words>`` changes where the store is. Unsetting ``routing.*`` only
     brings creates home, so it is allowed."""
     keys = [word.split("=", 1)[0] for word in words]
     dolt = any(k.startswith("dolt.") and not k.startswith("dolt.auto-") for k in keys)
     routed = any(k.split(".")[0] in ("routing", "repos") for k in keys)
-    if "unset" in words:
-        return dolt
-    return bool({"set", "set-many"} & set(words)) and (dolt or routed)
+    if {"set", "set-many"} & set(tokens):
+        return dolt or routed
+    return dolt and "unset" in words
 
 
-def routed_elsewhere(settings: Mapping) -> str:
-    """The ``routing`` key in a store's `settings` that files a new bead in another store, or
-    ``""``."""
-    routing = dict(settings.get("routing") or {})
-    for key, value in settings.items():
-        if str(key).startswith("routing."):
-            routing[str(key)[len("routing.") :]] = value
-    if str(routing.get("default") or ".") != ".":
-        return "routing.default"
-    paths = routing.get("contributor") or routing.get("maintainer")
-    return "routing.mode" if routing.get("mode") == "auto" and paths else ""
+_DOCTOR_VALUES = frozenset(
+    {"--check", "--migration", "--orchestrator-duplicates-threshold", "--output", "-o"}
+)
+
+
+def _doctor_path(rest: list[str], tokens: list[str]) -> bool:
+    """Whether ``doctor`` names a workspace: a positional that is no flag's value."""
+    rest = list(rest)
+    for flag, value in zip(tokens, tokens[1:], strict=False):
+        if flag in _DOCTOR_VALUES and value in rest:
+            rest.remove(value)
+    return bool(rest)
+
+
+def sql_statements(words: Sequence[str], tokens: Sequence[str]) -> list[str]:
+    """The statements of ``sql``: its positionals, plus what after ``--`` starts with a dash,
+    which `words` leave out."""
+    tail = tokens[tokens.index("--") + 1 :] if "--" in tokens else []
+    return [*words[1:], *(token for token in tail if token.startswith("-"))]
 
 
 def _sql_text(statement: str) -> str | None:
-    """`statement` lower-cased with its plain strings emptied, or ``None`` when it is not one
-    simple statement: a backtick, a comment, a backslash, an open quote or a second statement."""
-    if "`" in statement:
-        return None
-    text = _SQL_STRING.sub("''", statement).strip().removesuffix(";").strip().lower()
-    if re.search(r"--|#|/\*|;|\\", text) or re.search(r"['\"]", text.replace("''", "")):
+    """`statement` lower-cased with strings emptied, backticked names made plain and comments
+    dropped, or ``None`` when it is not one simple statement."""
+    plain = {"string": "''", "name": " x ", "comment": " "}
+    text = _SQL_QUOTED.sub(lambda found: plain[found.lastgroup], statement)
+    text = text.strip().removesuffix(";").strip().lower()
+    unquoted = text.replace("''", "")
+    if re.search(r"--|#|//|/\*|;|\\|['\"`]", unquoted):
         return None
     return text
 

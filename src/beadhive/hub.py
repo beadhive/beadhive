@@ -1155,7 +1155,7 @@ def _aggregate_slot(slots: int = -1, wait: float = -1.0, slot_dir: Path | None =
         time.sleep(0.25)
 
 
-def bounded_bd(store, args, *, label: str, missing_hint: str, drop_env=()):
+def bounded_bd(store, args, *, label: str, missing_hint: str, drop_env=(), set_env=None):
     """Run ``bd -C <store> <args>`` under BOTH of bh-toitp's bounds — a per-child timeout and
     the host-wide read ceiling. The shared body of :func:`query` (the hub) and ``hq.query``
     (the HQ store); the bounds belong to the SPAWN, not to which store it happens to read, so
@@ -1168,7 +1168,7 @@ def bounded_bd(store, args, *, label: str, missing_hint: str, drop_env=()):
 
     ``missing_hint`` is the whole message printed when the store isn't initialized, since
     "run `bh sync`" is right for the derived hub and wrong for HQ. ``drop_env`` names
-    variables the child must not inherit."""
+    variables the child must not inherit and ``set_env`` gives it fixed values."""
     store = Path(store)
     if not (store / ".beads").is_dir():
         typer.echo(missing_hint, err=True)
@@ -1186,7 +1186,8 @@ def bounded_bd(store, args, *, label: str, missing_hint: str, drop_env=()):
                     name: value
                     for name, value in engine.no_auto_push_env().items()
                     if name not in drop_env
-                },
+                }
+                | dict(set_env or {}),
             ).returncode
     except (ChildTimeout, AggregateBusy) as exc:
         # Names the store AND the verb, and is a FAILURE. What this replaced was a call that

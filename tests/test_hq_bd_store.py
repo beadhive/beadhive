@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -60,7 +59,8 @@ def spawned(tmp_path, monkeypatch):
     return seen
 
 
-#: The first review's cases: each got past the first version of the rules.
+#: The reviews' cases: each got past an earlier version of the rules. click takes the first
+#: ``--``, so a line that needs one for bd writes two.
 REVIEWED = [
     ["edit", "hq-1", "--title", "-C", "/x"],
     ["edit", "hq-1", "--description", "--db", "/x"],
@@ -89,6 +89,18 @@ REVIEWED = [
     ["gate", "create", "--type", "gh:pr", "--repo", "/x/hive"],
     ["gate", "create", "--type", "human", "--repo", "owner/repo"],
     ["create", "x", "--repo", "owner/repo"],
+    ["sql", "--", "--", "-- x\ndelete from other.issues"],
+    ["sql", "select 1", "--", "--", "-- x\ndelete from other.issues"],
+    ["dolt", "--update-config", "--actor", "set", "dev/x", "database", "other"],
+    ["config", "--force-git-tracked", "--actor", "set", "dev/x", "dolt.shared-server", "true"],
+    ["sql", "delete from `2hive`.issues"],
+    ["sql", "update issues as `'`, other.issues as `'x` set other.title = 'y'"],
+    ["sql", "select `a`; delete from other.issues"],
+    ["sql", "delete from issues /*! , other.issues */"],
+    ["sql", "select 1 // '\n; delete from other.issues -- '"],
+    ["sql", "select 'a\\' ; delete from other.issues; -- '"],
+    ["sql", "delete from\n-- '\nother.issues"],
+    ["sql", "delete from other/* ' */.issues"],
 ]
 
 
@@ -102,38 +114,6 @@ def test_the_reviewed_cases_are_refused(spawned, line):
 
 def test_a_refused_dash_text_says_how_to_write_it(spawned):
     assert "--description=" in _run("create", "x", "-d", "-C is broken").output
-
-
-@pytest.mark.parametrize(
-    "settings",
-    [
-        "routing:\n  default: /x/hive\n",
-        "routing.default: /x/hive\n",
-        "routing:\n  mode: auto\n  contributor: /x/hive\n",
-        "routing:\n  mode: auto\n  maintainer: /x/hive\n",
-        "routing: [\n",
-    ],
-)
-@pytest.mark.parametrize("line", [["create", "x"], ["new", "x"], ["", "create", "x"]], ids=" ".join)
-def test_a_create_that_hq_routing_would_move_is_refused(spawned, settings, line):
-    (Path(os.environ["BH_HQ"]) / ".beads/config.yaml").write_text(settings)
-
-    result = _run(*line)
-
-    assert result.exit_code == 1, result.output
-    assert "routing" in result.output
-    assert spawned == []
-
-
-@pytest.mark.parametrize(
-    "settings",
-    ["", "routing:\n  default: .\n", "routing:\n  mode: auto\n", "routing:\n  contributor: /x\n"],
-)
-def test_routing_that_stays_on_hq_lets_a_create_run(spawned, settings):
-    (Path(os.environ["BH_HQ"]) / ".beads/config.yaml").write_text(settings)
-
-    assert _run("create", "x").exit_code == 0
-    assert len(spawned) == 1
 
 
 @pytest.mark.skipif(shutil.which("bd") is None, reason="no bd binary to compare with")
@@ -242,6 +222,13 @@ def test_commands_that_reach_another_store_are_refused(spawned, line):
         ["comments", "add", "hq-1", "run bd -C elsewhere"],
         ["migrate", "legacy-sqlite", "--source-db", "/x"],
         ["dolt", "push"],
+        ["sql", "select `key`, `value` from config"],
+        ["sql", "select * from issues where title like '%\\_%'"],
+        ["sql", "-- every issue\nselect * from issues /* all */ # of them"],
+        ["sql", "update `issues` set `title` = 'x' where id = 'hq-1' -- a.b"],
+        ["doctor", "--check", "artifacts"],
+        ["doctor", "--output", "f.json"],
+        ["doctor", "-o", "f.json"],
     ],
     ids=" ".join,
 )
@@ -273,13 +260,14 @@ def test_a_routing_flag_after_the_command_is_refused_as_in_bh_bd(spawned, flag):
 
 
 def test_the_database_variables_are_not_passed_on_and_the_address_ones_are(spawned, monkeypatch):
-    for name in bd_store_selectors.STORE_ENV:
+    for name in [*bd_store_selectors.STORE_ENV, *bd_store_selectors.ROUTING_ENV]:
         monkeypatch.setenv(name, "planted")
 
     result = _run("list")
 
     assert result.exit_code == 0, result.output
     assert set(spawned[0]["drop_env"]) == bd_store_selectors.STORE_ENV
+    assert spawned[0]["set_env"] == bd_store_selectors.ROUTING_ENV
     assert "planted" not in result.output
     assert not {"BEADS_DOLT_SERVER_HOST", "BEADS_DOLT_SERVER_PORT"} & bd_store_selectors.STORE_ENV
 
@@ -301,6 +289,25 @@ def test_the_child_does_not_inherit_a_database_variable(tmp_path, monkeypatch, n
 
     assert name not in environments[0]["env"]
     assert environments[0]["env"]["BEADS_DOLT_SERVER_HOST"] == "planted-host"
+
+
+def test_the_child_gets_the_fixed_routing_values(tmp_path, monkeypatch):
+    (tmp_path / ".beads").mkdir()
+    for name in bd_store_selectors.ROUTING_ENV:
+        monkeypatch.setenv(name, "planted")
+    environments: list[dict] = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(hub, "run_bounded", lambda _cmd, **kw: environments.append(kw) or Done())
+    monkeypatch.setattr(hub, "aggregate_slot_dir", lambda: tmp_path / "slots")
+
+    hub.bounded_bd(
+        tmp_path, ["list"], label="hq", missing_hint="", set_env=bd_store_selectors.ROUTING_ENV
+    )
+
+    assert bd_store_selectors.ROUTING_ENV.items() <= environments[0]["env"].items()
 
 
 def test_hq_intake_and_other_callers_of_query_are_unchanged(spawned, monkeypatch):

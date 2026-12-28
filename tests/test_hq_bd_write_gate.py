@@ -132,6 +132,7 @@ class Plane:
     """One host's view of HQ. It has no lease read: asking for one fails the test."""
 
     config_backend = "git"
+    session_liveness_reader = True
 
     def __init__(self, *, frame=None, unreachable=False, **desired):
         self.frame, self.unreachable = frame, unreachable
@@ -205,8 +206,26 @@ def _plant(monkeypatch, kind):
     monkeypatch.setattr(hq_control_plane, "control_plane", lambda *a, **k: plane)
 
 
-@pytest.mark.parametrize("line", [*ALWAYS, *WRITES], ids=" ".join)
-@pytest.mark.parametrize("kind", HOSTS)
+CAPABILITY = {
+    "author": ["close", "hq-1"],
+    "claim": ["update", "hq-1", "--claim"],
+    "publish": ["dolt", "push"],
+}
+#: One line per capability for every host kind, and every line for one refused kind.
+BY_KIND = [
+    (kind, line)
+    for kind in HOSTS
+    for line in (
+        [*ALWAYS, *WRITES]
+        if kind == "quarantined frame"
+        else (["list"], ["create", "x"], *CAPABILITY.values())
+    )
+]
+
+
+@pytest.mark.parametrize(
+    "kind, line", BY_KIND, ids=lambda v: v if isinstance(v, str) else " ".join(v)
+)
 def test_hq_writes_by_host_kind(spawned, monkeypatch, kind, line):
     _plant(monkeypatch, kind)
     allowed = line in ALWAYS or HOSTS[kind][1]
@@ -288,11 +307,6 @@ PROFILES = {
     "not set": (None, "signed", False),
     "trusted authority, no profile": (None, "trusted", False),
 }
-CAPABILITY = {
-    "author": ["close", "hq-1"],
-    "claim": ["update", "hq-1", "--claim"],
-    "publish": ["dolt", "push"],
-}
 SITUATIONS = {
     "good standing": lambda: Plane(frame=_frame()),
     "refused standing": lambda: Plane(frame=_frame(), state="quarantined"),
@@ -357,6 +371,41 @@ def _fails(error):
         raise error("planted")
 
     return respond
+
+
+class LoginRefused(Plane):
+    """The HQ login is refused, as a frame that lost its credential sees it."""
+
+    def load_host_manifest(self, _host_id):
+        error = SqlConfigUnavailable("planted: verified HQ config connection unavailable")
+        error.__context__ = _mysql(1045, "Access denied for user")
+        raise error
+
+
+@pytest.mark.parametrize("capability", CAPABILITY)
+@pytest.mark.parametrize("setting", ["open", "trusted"])
+@pytest.mark.parametrize(
+    "plane",
+    [lambda: LoginRefused(), lambda: Unreadable(frame=_frame())],
+    ids=["refused login", "unreadable authority"],
+)
+def test_a_read_that_is_no_outage_refuses_under_the_lenient_profiles(
+    spawned, monkeypatch, plane, setting, capability
+):
+    planted = plane()
+    monkeypatch.setattr(hq_control_plane, "control_plane", lambda *a, **k: planted)
+    _profile(monkeypatch, setting)
+
+    assert "refused:" in guard.hq_write_refusal(CAPABILITY[capability])
+
+
+def test_another_hosts_cached_refusal_is_not_this_frames(spawned, monkeypatch):
+    held = SimpleNamespace(host_id="other", capabilities={"author": (("not_cordoned", False),)})
+    monkeypatch.setattr(hq_tenure_cache, "_current", lambda *_: SimpleNamespace(hives={"bh": held}))
+    _plant(monkeypatch, "unreachable HQ service")
+    _profile(monkeypatch, "trusted")
+
+    assert guard.hq_write_refusal(["close", "hq-1"]) == ""
 
 
 # ---- what counts as unreachable ---------------------------------------------------------
