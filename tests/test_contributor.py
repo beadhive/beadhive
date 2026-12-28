@@ -387,3 +387,60 @@ def test_the_token_comes_from_the_intake_credential_chain_with_no_plugin_setting
     monkeypatch.setenv("GITHUB_TOKEN", "planted")
     token = contributor._token_source({})()
     assert (token.value, token.source) == ("planted", "env:GITHUB_TOKEN")
+
+
+# `bd dolt pull` as each version printed it over a store served by a Dolt server; paths shortened.
+_PULL = "Error: failed to pull from origin/main: "
+_PULL_1_3 = f"{_PULL}Error 1105 (HY000): "
+_PULL_1_4 = f"{_PULL}fetch from origin/main: Error 1105 (HY000): "
+_UNREACHABLE = (
+    "could not access dolt url 'http://127.0.0.1:1/x': rpc error: code = Unavailable desc = "
+    'connection error: desc = "transport: Error while dialing: dial tcp 127.0.0.1:1: connect: '
+    'connection refused"'
+)
+_EMPTY_PULLS = {
+    # empty directory and missing path; on 1.3.4 also a remote with another branch and no main
+    "1.3.4-empty": _PULL_1_3 + 'branch "main" not found on remote',
+    "1.4.0-empty": _PULL_1_4 + "fetch failed: no branches found in remote 'origin'",
+}
+_REFUSED_PULLS = {
+    "1.3.4-damaged": _PULL_1_3 + "failed to get remote db; /r/pq9d: invalid or corrupt table file",
+    "1.4.0-damaged": _PULL_1_4 + "/r/ltme: invalid or corrupt table file",
+    "1.3.4-unreachable": _PULL_1_3 + "failed to get remote db; " + _UNREACHABLE,
+    "1.4.0-unreachable": _PULL_1_4 + _UNREACHABLE,
+    "1.4.0-another-branch-no-main": _PULL_1_4 + "fetch failed: invalid ref spec: 'main'",
+    "another-branch-missing": _PULL_1_3 + 'branch "work" not found on remote',
+}
+
+
+_Result = namedtuple("_Result", "returncode stdout stderr")
+
+
+def _failing_state(monkeypatch, said: str) -> None:
+    result = _Result(1, "Pulling from Dolt remote...\n", said + "\n")
+
+    class Engine:
+        def list_remotes(self, _cwd):
+            return namedtuple("Listing", "ok remotes error")(True, ["origin"], "")
+
+        def pull_state(self, _cwd):
+            return result
+
+        def push_state(self, _cwd, **_kwargs):
+            return result
+
+    monkeypatch.setattr(contributor, "_state_engine", Engine)
+    monkeypatch.setattr(contributor, "_pushes_by_itself", lambda _cwd: True)
+
+
+@pytest.mark.parametrize("said", _EMPTY_PULLS.values(), ids=_EMPTY_PULLS)
+def test_a_pull_from_a_remote_with_no_main_is_no_failure(monkeypatch, said):
+    _failing_state(monkeypatch, said)
+    assert contributor._sync_state("/hive", "pull") == ""
+    assert contributor._sync_state("/hive", "push").startswith("the state push failed")
+
+
+@pytest.mark.parametrize("said", _REFUSED_PULLS.values(), ids=_REFUSED_PULLS)
+def test_any_other_failed_pull_refuses(monkeypatch, said):
+    _failing_state(monkeypatch, said)
+    assert contributor._sync_state("/hive", "pull").startswith("the state pull failed")
