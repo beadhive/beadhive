@@ -38,12 +38,12 @@
 //!   except output that is not UTF-8 (Python's decode raises; the payload's traceback
 //!   cannot be reproduced) or `bd` output the brief cannot read (`docs/NATIVE.md`,
 //!   residuals).
-//! - **On a verified entry hit** (`work brief`, `issue`, `list`; `work ready` delegates)
-//!   the port runs `bd` as above. The authority banner is written after `bd` has answered
-//!   and before any output, or when a signal ends the command, so a delegation after `bd`
-//!   ran prints nothing and the payload, which runs `bd` again, prints it once. The
-//!   interrupts are caught while `bd` runs ([`Interrupts`]): `bd` has a short grace, then
-//!   is killed, and reaped; `SIGINT` ends with 130 and any other signal is died of.
+//! - **On a verified entry hit** (`work brief`, `issue`, `list`, `ready`) the port runs
+//!   `bd` as above. The authority banner is written after `bd` has answered and before
+//!   any output, or when a signal ends the command, so a delegation after `bd` ran prints
+//!   nothing and the payload, which runs `bd` again, prints it once. The interrupts are
+//!   caught while `bd` runs ([`Interrupts`]): `bd` has a short grace, then is killed, and
+//!   reaped; `SIGINT` ends with 130 and any other signal is died of.
 //! - **The Beads API route** ([`read`], [`show_json`], [`super::beads_api`]): a `--json`
 //!   read of a hive that routes to the API is asked over it first, after the same
 //!   prelude. Its delegations (a forward marker included) are decided before anything is
@@ -135,10 +135,6 @@ pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConf
     setup_gate(&ctx.env, &host)?;
     Ok(host)
 }
-
-/// Why a port that reads `bd` delegates on a verified entry hit.
-pub(super) const BD_READ_ON_A_HIT: Refusal =
-    "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
 
 /// [`prelude`] for a port that reads `bd` (`work brief`, `issue`, `list`, `ready`), with
 /// the delegations that do not hang on what bd prints: a locale that is not UTF-8 (Python

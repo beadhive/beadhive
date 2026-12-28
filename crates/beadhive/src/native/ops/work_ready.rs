@@ -8,15 +8,18 @@
 //!   break-glass form) delegate: `guard.bd_write_refusal` judges them.
 //! - `--json` without `--gated` may be answered by the Beads API (`work.ready.list`) when
 //!   the flags translate to an unbounded read (`_api_ready_kwargs` with `limit` 0): that
-//!   shape delegates, as does any value whose `int()` this port cannot be sure of. A
-//!   release strategy would reorder the rows, but the native config subset admits no
-//!   `release` section, so it is always unset here.
+//!   shape delegates, as does any value whose `int()` this port cannot be sure of.
+//! - A `release.strategy` reorders `--gated` and replaces `--json` (the start gate), so
+//!   either one delegates when the config sets it. Only the fleet's section can reach
+//!   here: a hive's `release` is outside the native subset.
 //! - Otherwise `bd -C <hive> ready <args>` is forwarded verbatim, and a capped read whose
 //!   output says `Showing X of Y ready issues` with X != Y exits 3 under `--json`, or
 //!   adds the payload's one-line hint on stderr (`ready_truncated_exit`).
 //!
-//! What the prelude, the hive resolution and the `bd` run delegate on is in
-//! [`super::work_read`].
+//! It answers on a verified entry hit too, as `work list` does. What the prelude, the
+//! hive resolution and the `bd` run delegate on is in [`super::work_read`].
+
+use serde_json::Value;
 
 use super::work_read::{self, Stop};
 use crate::native::argv::Invocation;
@@ -76,10 +79,6 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
     let host = work_read::bd_read_prelude(invocation, ctx)?;
-    // `work ready` stays the payload's on a verified entry hit (bh-gpn7mz: NO-GO).
-    if host.from_entry {
-        return Err(Stop::Delegate(work_read::BD_READ_ON_A_HIT));
-    }
     let interpreter = work_read::forward_interpreter(ctx)?;
     let args = widen(&invocation.extras);
     if has_flag(&args, &["--claim", "--strategy"]) {
@@ -88,7 +87,13 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
         ));
     }
     let as_json = args.iter().any(|a| a == "--json");
-    if as_json && !args.iter().any(|a| a == "--gated") {
+    let gated = args.iter().any(|a| a == "--gated");
+    if (as_json || gated) && may_order(&host.doc) {
+        return Err(Stop::Delegate(
+            "a release.strategy that orders this read (--json or --gated)",
+        ));
+    }
+    if as_json && !gated {
         match api_route(&args) {
             Route::Cli => {}
             Route::Api => {
@@ -114,6 +119,19 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
         finished.stderr.extend(hint.into_bytes());
     }
     Ok(finished)
+}
+
+/// Whether the config may set `release.strategy`: anything but no `release` section, no
+/// key, `null` or empty text counts.
+fn may_order(doc: &Value) -> bool {
+    match doc.get("release") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(release)) => {
+            !matches!(release.get("strategy"), None | Some(Value::Null))
+                && release.get("strategy").and_then(Value::as_str) != Some("")
+        }
+        Some(_) => true,
+    }
 }
 
 /// `ready_arg_name`: a token up to its first `=`.
@@ -199,23 +217,30 @@ fn api_route(args: &[String]) -> Route {
 /// A truncation notice: its whole text, X and Y.
 type Notice<'a> = (&'a str, &'a str, &'a str);
 
-/// `READY_SHOWING_RE.search(text)`: the first `Showing X of Y ready issues`. `Err` when
-/// the text holds a digit outside ASCII (Python's `\d` matches those too).
-fn showing(text: &str) -> Result<Option<Notice<'_>>, &'static str> {
-    if text.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+/// The length of the number that starts `text`. `Err` when it holds a digit outside ASCII
+/// (Python's `\d` matches those too). Only the notice's two numbers are judged: a bead
+/// title with `²` or `½` elsewhere in the output never sends `bd` through a second run.
+fn digits(text: &str) -> Result<usize, &'static str> {
+    let end = text.find(|c: char| !c.is_numeric()).unwrap_or(text.len());
+    if !text.get(..end).unwrap_or_default().is_ascii() {
         return Err("a non-ASCII digit where the truncation notice is read");
     }
-    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    Ok(end)
+}
+
+/// `READY_SHOWING_RE.search(text)`: the first `Showing X of Y ready issues`. `Err` as
+/// [`digits`].
+fn showing(text: &str) -> Result<Option<Notice<'_>>, &'static str> {
     for (at, lead) in text.match_indices("Showing ") {
         let rest = text.get(at + lead.len()..).unwrap_or_default();
-        let shown = digits(rest);
+        let shown = digits(rest)?;
         let Some(after) = rest.get(shown..).filter(|_| shown > 0) else {
             continue;
         };
         let Some(after) = after.strip_prefix(" of ") else {
             continue;
         };
-        let total = digits(after);
+        let total = digits(after)?;
         let Some(tail) = after.get(total..).filter(|_| total > 0) else {
             continue;
         };
@@ -272,6 +297,27 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unset_release_strategy_leaves_the_order_to_bd() {
+        for doc in [
+            serde_json::json!({}),
+            serde_json::json!({"release": null}),
+            serde_json::json!({"release": {}}),
+            serde_json::json!({"release": {"fix_churn_budget": 2}}),
+            serde_json::json!({"release": {"strategy": null}}),
+            serde_json::json!({"release": {"strategy": ""}}),
+        ] {
+            assert!(!may_order(&doc), "{doc}");
+        }
+        for doc in [
+            serde_json::json!({"release": {"strategy": "stable-versioning"}}),
+            serde_json::json!({"release": {"strategy": 1}}),
+            serde_json::json!({"release": []}),
+        ] {
+            assert!(may_order(&doc), "{doc}");
+        }
+    }
+
+    #[test]
     fn narrowing_widens_to_an_unbounded_read() {
         assert_eq!(widen(&argv(&["--json"])), argv(&["--json"]));
         assert_eq!(
@@ -322,6 +368,13 @@ mod tests {
         );
         assert_eq!(showing("Showing 1 of 2 issues").unwrap(), None);
         assert!(showing("Showing \u{663} of 2 ready issues").is_err());
+        assert!(showing("Showing 1 of 2\u{663} ready issues").is_err());
+        // A numeric character outside the notice's numbers is a title, not a doubt.
+        assert_eq!(
+            showing("x\u{b2} \u{bd} \u{663}\nShowing 1 of 2 ready issues \u{b2}").unwrap(),
+            Some(("Showing 1 of 2 ready issues", "1", "2"))
+        );
+        assert_eq!(showing("add x\u{b2} and \u{ff11}").unwrap(), None);
     }
 
     #[test]

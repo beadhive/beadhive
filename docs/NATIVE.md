@@ -19,7 +19,7 @@ closed, and how to measure the factory's real hit rate.
 ## What users see {#users}
 
 On a trusted HQ host, these lookups can answer without starting Python: `bh bd show`,
-`comments`, `list` and `search`; `bh work issue`, `brief` and `list`; `bh config get`;
+`comments`, `list` and `search`; `bh work issue`, `brief`, `list` and `ready`; `bh config get`;
 `bh worktree path`; and `bh hive context`. They print what Python prints and exit with its
 status ([passthrough](#passthrough), [work lookups](#work-lookups) and their listed
 differences). The visible change is the time taken ([measured](#measured)).
@@ -119,7 +119,7 @@ same JSON Python's own load returns. The host document, which the ports read wit
 | `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`, `furnish`); git's top level under the [workspace root](#roots). | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. A `kind` the port does not name delegates ([fork checkouts](#fork-checkouts)). | `an effective config outside the native subset (its hq section aside)`; a hive kind the port does not interpret; a [root](#roots) the port cannot derive; a `GIT_*` variable or a git that may trace (before git runs). |
 | `work brief` (`work.brief`) | `managed_repos`, `work.validate_cmd` (hive, then host), `worktrees.bead_branch`, the [roots](#roots). | As Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). On a hit too ([the lookups](#work-lookups)). | `a worktrees.bead_branch other than the default`; a hive kind the port does not interpret; before git runs, a git that may trace; on a hit, the reasons under [the lookups](#work-lookups). |
 | `work issue`, `work list` (`work.issue`, `work.list`) | `managed_repos`, the [roots](#roots). | Written as Python's buffers write a forward ([below](#writing)). On a hit too ([the lookups](#work-lookups)). | A hive kind the port does not interpret; before git, a git that may trace; on a hit, the reasons under [the lookups](#work-lookups). |
-| `work ready` (`work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as a forward. | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit, before git: a git that may trace. |
+| `work ready` (`work.ready`) | `managed_repos`, the [roots](#roots); for `--json` and `--gated`, `release.strategy`. | Written as a forward, with the truncation hint and exit status. On a hit too ([the lookups](#work-lookups)). | Before `bd`: `--claim or --strategy (the writer fence judges it)`; `an unbounded --json read (the work.ready.list API route)`; `a flag value whose int() the port cannot be sure of`; `a release.strategy that orders this read (--json or --gated)`; a hive kind the port does not interpret; before git, a git that may trace; on a hit, the reasons under [the lookups](#work-lookups). |
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
 | `bh bd` passthrough (`bd`), routed or not | In the current directory: `passthrough.bd_enabled` and `log.level`, from the host layer, else from a verified entry without the strict subset ([audit](#passthrough)). Routed: the host layer only (also `managed_repos`), never an entry. | A host the native loader reads itself; in the current directory also a verified entry. | [The passthrough audit](#passthrough). Routed, on every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
 | `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. Before anything is read or written: the interpreter reason below. |
@@ -167,7 +167,7 @@ entry with any is a miss.
 | `dolt` | Server settings for stores and `bd` runs. | Not read by `config get`, `worktree path`, `hive context`. For the work lookups: `bd` must get Python's environment. Admitted. |
 | `host` | Frame identity; `host.forward` points a `bd` run at another primary. | Acts on a `bd` run only through a forward marker, which the passthrough delegates on. For the work lookups: the same check. Admitted. |
 | `intake` | `intake.external`, read by the triage and report verbs. | Not read by a lookup. Admitted. |
-| `release` | `release.strategy` (the fleet's, or a hive's) orders `work ready --json` and `work ready --gated`; the other keys are read by landing and release verbs. | Not read by these lookups. `work ready` delegates on a hit; a port of it must read the strategy. Admitted. |
+| `release` | `release.strategy` (the fleet's, or a hive's) orders `work ready --json` and `work ready --gated`; the other keys are read by landing and release verbs. | `work ready` reads `strategy` and delegates `--json` and `--gated` when it is set ([`work ready`](#work-ready)). Not read by the other lookups. Admitted. |
 | `plugins` | `bh plugin` mounts, loaded for no other verb. `config get plugins.*` with `--hive` merges a hive view. | Not read; the `--hive` form delegates. Admitted. |
 | `worktrees` | The worktree root when `BH_WORKTREES` is unset (`path`, `ephemeral`, `allow_tmpfs`, `macos_use_temp`, `macos_root`). `work brief` formats `bead_branch` into the branch name, and a template that does not format exits 1. The other keys are read when a worktree is made or reclaimed. | The [worktree root](#roots) reads `path`, `ephemeral` and `allow_tmpfs` (`macos_*`: off Linux only, where the port delegates); `worktree path` takes the directory name from the reference alone. `work brief` delegates on a `bead_branch` other than the default. Admitted. |
 | `hive.sync` (fleet) | The unpublished-state line; `auto_commit` on `bd` writes. | The line is the entry reader's rule ([above](#unpublished)): with the section, any unpublished state delegates, because the intervals are not resolved. `show` and `list` are exempt from `auto_commit`. Admitted when `sync` is the only key. |
@@ -252,8 +252,9 @@ The operator accepted all six on 2026-12-25.
 
 ## The `bh work` lookups on an HQ host {#work-lookups}
 
-`bh work issue`, `brief` and `list` answer from a verified entry (bh-unho8s). `work ready` and
-every write still delegate. The port runs `bd -C <hive> show|list ...` with the output captured
+`bh work issue`, `brief` and `list` answer from a verified entry (bh-unho8s), and so does
+`bh work ready` (bh-nimaua). Every write still delegates. The port runs
+`bd -C <hive> show|list|ready ...` with the output captured
 and `BD_DOLT_AUTO_PUSH=false`, never over the Beads API. The entry's startup lines (the
 authority banner) are written **after `bd` has answered and before any output**, or when a
 signal ends the command. So a delegation after `bd` ran has written nothing, and Python prints
@@ -278,7 +279,10 @@ Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such b
 
 ### Differences from Python, for the operator {#work-differences}
 
-The operator accepted all eighteen on 2026-12-26.
+The operator accepted all eighteen on 2026-12-26, before `work ready` answered on a hit. The
+rows about the banner, signals, streams and git apply to it as to `work list`. `ready` adds one
+case where `bd` runs twice: a non-ASCII digit in one of the two numbers of the truncation notice
+([residuals](#residuals)).
 
 | Case | Python | Native |
 |---|---|---|
@@ -300,6 +304,21 @@ The operator accepted all eighteen on 2026-12-26.
 | A write that fails on a hung-up terminal (`EIO`) or a non-blocking stream (`EAGAIN`) | Reports it in its own words. | Not tested; after a byte it may exit without the `✗` line or the exit's words. |
 | A `git` query running past 2 minutes | Waits for it: no limit. | Gives it up and delegates; Python runs it again and waits. |
 | Git tracing set in a git config file, and a delegation after a git query | Records the query once. | Records it twice. |
+
+#### `work ready` {#work-ready}
+
+The plain read and the options that only forward answer: what Python does with them is one
+`bd -C <hive> ready <args>`, a narrowing flag without a limit flag widened with `-n 0`, its
+output and status forwarded, and the truncation hint (or status 3 under `--json`). These are
+decided from the arguments and the config before `bd` runs, and go to Python:
+
+- `--claim` and `--strategy`: a claim is a write, and both are judged by the writer fence.
+- `--json` without `--gated` when the read is unbounded (`-n 0`, or a narrowing flag with no
+  limit): Python may answer it over the Beads API.
+- `--json` or `--gated` when the config sets `release.strategy`: Python reorders `--gated` and
+  adds the start gate's `deferred` field to `--json`. Only the fleet's `release` section can
+  be read here; a hive's is outside the native subset, so the whole lookup delegates. A plain
+  read is not ordered by the strategy and answers.
 
 ### Roots {#roots}
 
@@ -466,7 +485,7 @@ What is not closed, and why:
 |---|---|---|
 | `bd` output that is not UTF-8 | Native delegates after `bd` ran; the payload runs `bd` again, then its decode raises (a traceback). | The traceback names the payload's files and lines; it cannot be reproduced. bd writes Go strings from a utf8mb4 store, so this needs a corrupt store. |
 | A brief field that is a list or a mapping | Native delegates after `bd show --json` ran. | Python prints `repr()`. `--json` prints no tip, so the second run costs time only. |
-| A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
+| A non-ASCII digit in one of the two numbers of `work ready`'s truncation notice (elsewhere in bd's output, as in a title with `²`, it changes nothing) | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
 | Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice. | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
 | Accepted by the operator (2026-12-26) for the work lookups. `config get` behaves the same; its acceptance is still open. A write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
@@ -539,8 +558,12 @@ them at 1.5 to 1.7 s.
    the operator's setting, and a change made elsewhere is then seen later, by Python too.
 2. **`config get` of an unset key**: about 3 minutes a week. It needs Python's closest-key
    suggestion ported.
-3. **Not for speed**: comment writes, and `work ready` (about 34 calls a week). `work brief`
-   needs nothing of its own.
+3. **Not for speed**: comment writes. `work brief` needs nothing of its own. `work ready`
+   (about 34 calls a week) was ported since, for the wait on each call (bh-nimaua).
+
+`bh hive list` still starts Python (bh-nimaua looked at it). It reads `workspace-lock.toml`
+even to print the registered hives, and Python fails on some lock files; answering without a
+TOML reader would mean delegating wherever the file exists.
 
 ## Measuring the factory's hit cost and hit rate {#measure}
 
