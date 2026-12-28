@@ -8,9 +8,10 @@ call: it UNDERSTANDS the external repo and carries two duties.
 
 2. **OUTBOUND EDITOR** — consumes the external hive's ``outbound:pending`` report queue (staged by
    ``bh report``'s external terminal, bh-p1r4.1), dedupes/aggregates it into a curated, minimal set
-   of well-formed issues, and files each upstream via the gated single-item publish path behind a
-   hard, human-only publication gate. contributor : upstream issues :: specialized-reviewer :
-   upstream PRs — the editorial gate that keeps our outward footprint from reading as slop.
+   of well-formed issues, and files each upstream as a new issue, at most once, behind a hard,
+   human-only publication gate on its exact content. contributor : upstream issues ::
+   specialized-reviewer : upstream PRs — the editorial gate that keeps our outward footprint from
+   reading as slop.
 
 Read-only re: OUR code and reports (mirrors the analyst contract, but persistent + hive-scoped): it
 does not write code or resolve gates. Its ONE write is the gated external publish, and even that is

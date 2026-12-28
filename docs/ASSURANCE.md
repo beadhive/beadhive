@@ -12,7 +12,9 @@ never writes code.
 > (`contrib/`) — do **not** fold provenance into the warden. Acceptance / e2e / QA is a separate
 > concern kept as the **verifier lens** (below), not part of the warden's remit.
 
-The publish gate is the one `bh` itself writes for the bead. A human approves it with
+The publish gate is the one `bh` itself writes for the bead, for the exact content it shows
+there; an edit needs a new gate. `bh contrib publish` then sends that content once, and never
+retries a send whose result is unknown. A person approves the gate with
 `bd gate resolve <gate-id> --reason approved`. The reason must be `approved`, or
 `approved by <name>` with nothing after the name (case and outer spaces aside). `bh contrib
 publish` refuses every other reason and none, refuses while any other gate naming the bead is

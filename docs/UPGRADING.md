@@ -176,9 +176,21 @@ is still protected. Also new: `bd prune` keeps a closed bead that a live bead de
 ## `bh bd github push` is refused
 
 `bh bd github push` and `bh bd github sync` (and the same through `bh hq bd`) are refused for every
-seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`, which **cannot
-send yet** because of a separate bug. Only those two commands are guarded: `bd` run directly,
-`bh toolchain exec` and `bh checkpoint run` are not.
+seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`. Only those two
+commands are guarded: `bd` run directly, `bh toolchain exec` and `bh checkpoint run` are not.
+
+## `bh contrib publish` shows the issue, then sends it
+
+The first run shows the target repository, title, text and labels, opens an approval for exactly
+that content, and stops. After a person approves, run the same command again to send it. An edit
+needs a new approval. A gate you opened by hand (`bd gate create`) no longer counts as one.
+
+- bh creates the issue itself. It needs `beadhive[github]` installed and a GitHub token
+  (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`); no plugin has to be enabled.
+- The target is the store's `github.owner` and `github.repo`, on github.com only.
+- Only new issues: updating one isn't supported yet. `--external-ref` is now refused.
+- An issue is created at most once. If the result of a send is unknown, bh does not try again;
+  it says what to check by hand.
 
 ## Removals that now refuse: `--discard`
 
