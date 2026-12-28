@@ -392,7 +392,7 @@ def test_wire_remote_unset_skips_without_error(world, monkeypatch, capsys):
     hq_dir = _make_hq(world)
     monkeypatch.setattr(hq.config, "hq_remote", lambda cfg=None, cwd=None: "")
 
-    hq._wire_remote({})  # must not raise
+    hq._wire_remote({}, create=True)  # a remote was asked for, but there is no name to suggest
 
     assert not (hq_dir / "fleet.yaml").exists()
     assert "hq.remote is unset" in capsys.readouterr().out

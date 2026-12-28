@@ -7,6 +7,7 @@ never fail. With otel disabled (the test default) observaloop is N/A — no live
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -51,7 +52,7 @@ def _register(
         entry["furnish"] = furnish
     cfg.setdefault("managed_repos", []).append(entry)
     if hq:
-        # A registered escalation parent (kind=hq) is a required check (bh-ufne).
+        # A registered escalation parent (kind=hq); optional (bh-73dtoo).
         cfg["managed_repos"].append(
             {
                 "provider": "local",
@@ -175,23 +176,96 @@ def test_zero_footprint_hive_is_not_ready_when_the_plugin_is_not_installed(world
     assert "not ready" in out
 
 
-def test_missing_hq_escalation_parent_fails(world, capsys):
-    """No kind=hq hive registered → the required escalation-parent check fails the gate,
-    pointing at `bh hq init` (bh-ufne)."""
+def test_no_hq_leaves_the_hive_ready_and_says_none_is_needed(world, capsys):
+    """One machine needs no HQ (bh-73dtoo): the line is green and suggests no command."""
     _make_ready(world, hq=False)
 
-    assert _run(verbose=True) == 1
+    assert _run(verbose=True) == 0
     out = capsys.readouterr().out
-    assert "✗ escalation parent" in out
-    assert "hq init" in out
+    assert "✓ escalation parent" in out and "none is needed on one machine" in out
+    assert "hq init" not in out
+
+
+@pytest.mark.parametrize(
+    "hq",
+    [
+        {"remote": "acme/our-hq"},
+        {"sql": {"enabled": True}},
+        {"route": "api", "api": {"url": "https://hq.example.invalid"}},
+    ],
+    ids=["hq.remote", "sql", "api"],
+)
+def test_a_configured_hq_that_is_not_here_still_fails(world, hq):
+    """Green is only for a machine nothing points at an HQ (bh-73dtoo)."""
+    check = hive_ready._escalation_parent_check({"hq": hq, "managed_repos": []})
+
+    assert (check.required, check.state) == (True, "missing")
+    assert "hq clone" in check.detail and "docs/JOIN-HQ.md" in check.detail
+    assert "hq init" not in check.detail
+
+
+@pytest.mark.parametrize("cfg", [{}, {"hq": {}}, {"hq": {"mode": "git", "remote": ""}}])
+def test_an_unset_hq_needs_no_parent(world, cfg):
+    check = hive_ready._escalation_parent_check({**cfg, "managed_repos": []})
+
+    assert (check.required, check.state) == (False, "ok")
+    assert "none is needed" in check.detail
+
+
+@pytest.mark.parametrize(
+    "left, fix, not_fix",
+    [
+        ((".git", ".beads"), "hq init", "hq clone"),  # fleet.yaml and its kind=hq entry gone
+        (("fleet.yaml",), "hq init", "hq clone"),  # only the registration is left to redo
+        ((), "hq clone", "hq init"),  # the whole folder gone, its pre-push backups stayed
+    ],
+    ids=["fleet-yaml-gone", "entry-gone", "folder-gone"],
+)
+def test_a_lost_local_hq_still_fails(world, tmp_path, monkeypatch, left, fix, not_fix):
+    """An HQ that was here is not "no HQ", even with no hq.* setting (bh-73dtoo)."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "bh-home"))
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "lost-hq"))
+    for name in left:
+        (tmp_path / "lost-hq" / name).mkdir(parents=True)
+    if not left:
+        (tmp_path / "bh-home" / "backups" / "hq").mkdir(parents=True)
+
+    check = hive_ready._escalation_parent_check({"managed_repos": []})
+
+    assert (check.required, check.state) == (True, "missing")
+    assert fix in check.detail and not_fix not in check.detail
+
+
+def test_an_empty_hq_folder_is_no_hq(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "empty-hq"))
+    (tmp_path / "empty-hq").mkdir()
+
+    check = hive_ready._escalation_parent_check({"managed_repos": []})
+
+    assert (check.required, check.state) == (False, "ok")
+
+
+def test_an_hq_that_cannot_be_read_is_not_no_hq(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "locked-hq"))
+    real = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if "locked-hq" in str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _stat)
+
+    assert config.hq_configured({"managed_repos": []})
 
 
 def test_hq_escalation_parent_check_line_ok(world, capsys):
-    """With a registered HQ the escalation-parent line is green under # Required."""
+    """With a registered HQ the line is green and names it."""
     _make_ready(world)
 
     assert _run(verbose=True) == 0
-    assert "✓ escalation parent" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "✓ escalation parent" in out and "HQ registered" in out
 
 
 def test_prime_md_presence_warns_but_never_fails(world, capsys):

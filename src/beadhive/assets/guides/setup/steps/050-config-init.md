@@ -80,6 +80,6 @@ one.
 
 ## What it does not do
 
-`bh config init` scaffolds and nothing more. It does not wire MCP, initialise HQ, or onboard a
-repo — those are the next three steps, and each is separately declinable. Nothing here touches
+`bh config init` scaffolds and nothing more. It does not wire MCP, install the plugin, or onboard
+a repo — those are the next three steps, and each is separately declinable. Nothing here touches
 a git repository.

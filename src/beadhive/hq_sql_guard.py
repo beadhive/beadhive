@@ -141,8 +141,11 @@ def guard_sql_open(opener: str, *, host_only: bool = False, refuse_only: bool = 
     print(f"warning: {message}", file=sys.stderr)
 
 
-def doctor_data() -> dict[str, Any]:
-    """This host's HQ route and ``hq.sql`` status for ``bh doctor``."""
+def doctor_data() -> dict[str, Any] | None:
+    """This host's HQ route and ``hq.sql`` status for ``bh doctor``; ``None`` when no HQ is
+    configured, so there is no route to report or to advise about (bh-73dtoo)."""
+    if not _sibling("config").hq_settings_configured({"hq": _host_hq()}):
+        return None
     state = posture()
     lingering = state["sql_block"] and not state["service_host"]
     level = "ok"

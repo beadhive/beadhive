@@ -52,15 +52,13 @@ step:
       NEVER run `uv tool uninstall` on a host that has adopted the release
       pointer, even if the grep below is empty: uv deletes the pointer's
       links in ~/.local/bin (bh, bh-mcp, bh-host-daemon). It has adopted if
-      `ls -l ~/.local/bin/bh*` shows links into .beadhive (or BH_HOME), or
-      `bh host runtime status` names a `current` release.
+      `ls -l ~/.local/bin/bh*` shows links into .beadhive (or BH_HOME).
       Do NOT uninstall on any other host with a daemon, frame or beadhive
       unit while a unit, drop-in or link depends on the old copy:
         grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user
         (macOS: grep ~/Library/LaunchAgents the same way)
-      Such a host runs `bh host runtime adopt` (non-frame; possibly with
-      `--allow-unverified-launcher`), then `stage`, `switch`, `confirm`; a
-      frame follows docs/runbooks/adopt-release-pointer.md. Do not uninstall
+      Such a host is a long-running one: stop and follow docs/UPGRADING.md,
+      "Long-running hosts". Do not uninstall
       either while the user needs the `github` or `xtdb` extra or a `--with`
       plugin package (no replacement yet), and never for a `just install`
       source build. Otherwise offer the matching command, wait for approval,

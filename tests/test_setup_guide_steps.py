@@ -52,8 +52,8 @@ _RESCUE_REF = "guide:./guides/rescue"
 # `steps/NNN[a-z]?-<id>.md`, per the 0.1 step schema's own description of the layout.
 _STEP_FILENAME = re.compile(r"^(\d{3})([a-z]?)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$")
 
-# The install block ends at 040; configuration runs 050-080; everything from 090 is a rung
-# transition and is entered only on request (bh-0olv9.8).
+# The install block ends at 040; configuration runs 050-080; 085 (the optional local HQ) and
+# everything from 090 (a rung transition) are entered only on request (bh-0olv9.8, bh-73dtoo).
 _RUNG_TRANSITION_FLOOR = 90
 
 
@@ -476,7 +476,7 @@ def test_040_is_a_declared_successful_exit_for_a_user_who_stops_after_installing
 
 # --- 4. the configuration block: bh-0olv9.5 ---------------------------------------------------
 
-_CONFIGURE_BLOCK = (50, 60, 65, 70, 80)
+_CONFIGURE_BLOCK = (50, 60, 65, 80, 85)
 
 
 @pytest.mark.parametrize("number", _CONFIGURE_BLOCK)
@@ -494,7 +494,7 @@ def test_configure_steps_probe_before_acting(number: int) -> None:
     )
 
 
-@pytest.mark.parametrize("number", (50, 60, 65, 70))
+@pytest.mark.parametrize("number", (50, 60, 65, 85))
 def test_configure_steps_treat_already_done_as_satisfied(number: int) -> None:
     """The words matter: a silent skip leaves the user unsure anything happened."""
     assert "ALREADY SATISFIED" in _prompt(_by_number()[number])
@@ -550,9 +550,9 @@ def test_065_plugin_is_optional_approval_gated_and_skips_with_a_pointer() -> Non
 def test_065_never_blocks_a_step_that_follows_it() -> None:
     """Optional means declining it cannot strand the run.
 
-    070 DOES depend on 065 — that edge is what keeps the walk linear, and without it 065 is a
+    080 DOES depend on 065 — that edge is what keeps the walk linear, and without it 065 is a
     leaf whose implicit terminus is the first end state, so a run that stopped at the optional
-    plugin would be scored as having reached rung 1 with no HQ and no hive. The edge is made
+    plugin would be scored as having reached rung 1 with no hive. The edge is made
     safe by `accepts_skipped`, which every dependent must therefore carry.
     """
     dependents = [
@@ -560,7 +560,7 @@ def test_065_never_blocks_a_step_that_follows_it() -> None:
         for step_id, step in _steps().items()
         if "plugin" in step.get("requires", [])
     ]
-    assert dependents, "070 follows 065; losing that edge makes 065 a spurious rung-1 finish"
+    assert dependents, "080 follows 065; losing that edge makes 065 a spurious rung-1 finish"
     for step_id, step in dependents:
         assert step.get("accepts_skipped") is True, (
             f"{step_id} requires the optional plugin but does not accept it skipped"
@@ -592,13 +592,13 @@ def test_065_presents_both_plugin_commands_as_one_decision() -> None:
     assert prompt.index("marketplace add") < prompt.index("plugin install bh@beadhive")
 
 
-def test_070_states_rung_1_cost_inline_in_the_justfile_framing() -> None:
+def test_085_states_rung_1_cost_inline_in_the_justfile_framing() -> None:
     """ACCEPTANCE (.5): the cost note, verbatim, in the step — not in a footnote.
 
     The justfile's `local-install` `_step5_note` already says it exactly right. A user who does
     not know rung 1 is deliberately remote-less reads a local-only HQ as a broken install.
     """
-    step = _step(70)
+    step = _step(85)
     note_fragments = (
         "HQ is LOCAL with no remote — the posture, not an omission",
         "no backup, and no second machine until you wire one",
@@ -610,9 +610,29 @@ def test_070_states_rung_1_cost_inline_in_the_justfile_framing() -> None:
     assert ack["when"] == "after"
 
 
-def test_070_does_not_wire_a_remote() -> None:
+def test_085_is_entered_only_on_request_after_the_finish() -> None:
+    """A local HQ is level 1 (bh-73dtoo): off the main path, declinable, after the first hive."""
+    step = _step(85)
+    assert step["requires"] == ["first-hive"] and step["terminates_at"] == "rung-1-reached"
+    assert next(i for i in step["interactions"] if i["id"] == "want-level-1")["required"] is False
+    assert _prompt(step).startswith("OPT-IN ONLY")
+    assert "hq-init" not in _step(80)["requires"]
+
+
+@pytest.mark.parametrize(
+    ("number", "phrase"),
+    [
+        (90, "I'm setting up an HQ"),
+        (92, "I'm joining an existing HQ as a bead frame"),
+    ],
+)
+def test_shared_hq_steps_name_the_words_that_open_them(number: int, phrase: str) -> None:
+    assert phrase in _prompt(_step(number))
+
+
+def test_085_does_not_wire_a_remote() -> None:
     """Rung 2 is step 090 and is opt-in. `--create` here would take it by accident."""
-    prompt = _prompt(_step(70))
+    prompt = _prompt(_step(85))
     assert "--create" in prompt and "do not offer `--create`" in prompt
 
 

@@ -53,7 +53,7 @@ Every later step consumes this JSON rather than re-probing. The keys that carry 
 | `tools.bh` | 030, 040 | the version *before* the install, to compare against after |
 | `harness` | 060, 065 | not `claude-code` → those two steps skip, they do not fail |
 | `config.config_yaml` | 050 | already scaffolded is the normal case, not an error |
-| `config.hq` | 070 | ditto for Factory HQ |
+| `config.hq` | 085 | ditto for a local HQ (optional step) |
 
 Re-probing in a later step is the mistake to avoid: two probe implementations is exactly how
 this Guide and `bh setup check` start disagreeing about one machine. Collapsing them into a

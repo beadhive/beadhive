@@ -4,6 +4,9 @@ This guide walks you from a freshly imaged Mac (with Claude Code already running
 configured Beadflow workspace: `bh` installed, MCP server wired, config initialised, repos registered
 as hives, and a dispatcher ready to drive beads.
 
+**You do not need an HQ** for any of this. Do not set one up, join one or register with one unless
+you decided to. The last section, on a second machine, is the only part that uses one.
+
 The [`setup` skill][setup-skill] is the agent-native driver for this
 journey — it runs each step interactively, probes before acting, and is safe to re-run. This
 document is the reference narrative; the skill is the guided experience.
@@ -450,7 +453,7 @@ mkdir -p "${GIT_WORKSPACE:-$HOME/workspace}"
 cd "${GIT_WORKSPACE:-$HOME/workspace}"
 ```
 
-`$GIT_WORKSPACE` is the canonical HQ launch directory. The `setup` skill sets it to
+`$GIT_WORKSPACE` is the directory to start your sessions from. The `setup` skill sets it to
 `~/workspace` if unset. When you open a Claude session from this directory, the dispatcher
 and related roles discover your hives automatically.
 
@@ -752,6 +755,11 @@ If you use GitLab, Gitea, or local bare repos and have no GitHub account:
 ---
 
 ## Adding a second machine — the daily driver stays HQ
+
+**Optional and advanced.** Read on only if you are setting up an HQ of your own to add your own
+second machine. To join an HQ someone else runs, see [JOIN-HQ.md](JOIN-HQ.md). Provisioning a
+host also installs the Claude Code plugin when a `claude` CLI is on that host's `PATH`, so there
+the plugin is not optional.
 
 Everything above stands up **one** machine. This section is for the next question: *I have one
 working machine and I want to add another.* It is not "provision a fleet host from nothing" —

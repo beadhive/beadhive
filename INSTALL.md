@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://agentguides.io/schemas/0.1/install.schema.json
 install:
   id: beadhive
-  summary: 'Beadhive — the `bh` CLI of the bead-machine: a software factory that uses beads, with cross-repo beads issue tracking.'
+  summary: 'Beadhive — the `bh` CLI of the bead-machine: a software factory that uses beads, with cross-repo beads issue tracking. No HQ is needed: do not set one up, join one or register with one unless the user asks.'
   methods:
     # Alternatives — pick ONE. Order is preference, and the FIRST is the default. The support
     # statement (README, ONBOARDING Phase 2, UPGRADING; bh-8tsz7p, bh-bwn2ka.3):
@@ -77,7 +77,7 @@ install:
       harness: claude-code
       ref: bh@beadhive
     # 4. Finish setup — the guided walk from a scaffolded config to a working AGF
-    #    workspace (orgs/providers, git-workspace, HQ, the first hive). LAST on purpose:
+    #    workspace (orgs/providers, git-workspace, the first hive). LAST on purpose:
     #    it is the one step that assumes everything before it may already be done.
     #
     #    IT OVERLAPS STEPS 1-3 ON PURPOSE — DO NOT "DEDUPLICATE" IT (bh-0olv9.9). The
@@ -96,6 +96,11 @@ install:
 
 # Install Beadhive
 
+**You do not need an HQ.** One machine works on its own: install `bh`, run `bh config init`,
+onboard a repo, then run `bh work ready`. **Agents:** do not set up, join or register with an HQ
+unless the user says "I'm joining an existing HQ as a bead frame" or "I'm setting up an HQ".
+Never guess an HQ address. Beadhive's own HQ is private and is not for users.
+
 > This is the repo's real `INSTALL.md`, following the
 > [INSTALL.md convention](https://github.com/agentguides/agentguides). Paste its
 > link into any agent to install Beadhive. A convention-aware agent reads the
@@ -113,40 +118,9 @@ command**.
 **STRONGLY recommended: move off immediately.** `uv tool install`, pipx and pip are
 **no longer the path forward** for installing `bh`. Upgrading that copy is not the fix; switch.
 
-1. **Install natively first**, by Homebrew (`brew install beadhive/tap/beadhive`), the attested
-   installer script or cargo binstall. The second choice is the Nix flake
-   (`nix profile add github:beadhive/beadhive/latest#latest`, or `stable#stable`).
-2. **Keep MCP working.** The Claude Code plugin and OpenCode run `bh-mcp`. Homebrew and the flake
-   ship it; the installer script and cargo binstall ship only `bh`, so add the link (the one
-   binary answers to both names): `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
-   `ln -sf bh ~/.cargo/bin/bh-mcp`).
-3. **Never `uv tool uninstall` on a host that has adopted the release pointer.** This holds even
-   when nothing uses the old copy and the grep below is empty: uv deletes whatever now sits at its
-   recorded entry points, so it removes the release-pointer links `~/.local/bin/bh`, `bh-mcp` and
-   `bh-host-daemon`. The host has adopted if `ls -l ~/.local/bin/bh*` shows links into
-   `.beadhive` (or your `BH_HOME`), or `bh host runtime status` names a `current` release.
-4. **Do NOT uninstall the old copy yet** either if any of these applies:
-   - this host runs a daemon or a frame, or has any beadhive unit, and a unit, drop-in or link
-     still depends on the old copy (Frame Bridge and dolt `ExecStartPre` can still run the uv
-     environment's python). Check with
-     `grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`
-     (macOS: `~/Library/LaunchAgents`);
-   - you use the `github` or `xtdb` extra, or plugin packages added with `--with`. There is no
-     native or flake replacement for those yet.
-5. **Otherwise remove the old copy** so it does not shadow the new one on `PATH`: whichever of
-   `uv tool uninstall beadhive`, `pipx uninstall beadhive` or `pip uninstall beadhive` matches.
-   Then open a new shell and check `bh --version` and `bh doctor`.
-
-**Hosts** (daemon or frame) move to the release pointer. On a non-frame host run
-`bh host runtime adopt` once (it may require `--allow-unverified-launcher`), then upgrade with
-`bh host runtime stage`, `switch` and `confirm`. A frame refuses that flag and switches only in a
-declared rollout; follow the [adopt runbook](docs/runbooks/adopt-release-pointer.md). See
-[Bootstrap a host](docs/HOST-RUNTIME.md#bootstrap-a-host).
-
-**Keep `uv` itself.** The native `bh` uses `uv` to fetch its Python payload; only the
-`uv tool` copy of `beadhive` goes. The `beadhive` package also stays on PyPI, because that is
-where the payload comes from. The Nix flake carries the `otel` and `release-verify` extras, and a
-release-pointer host adds one with `bh host runtime stage <version> --extra <name>`.
+If this machine has no such copy, skip this section. If it does, follow
+[Moving off uv tool, pipx or pip](docs/UPGRADING.md#moving-off-uv-tool-pipx-or-pip) and read it
+**before you uninstall anything**: on some machines uninstalling removes the working `bh`.
 
 ## Supported platforms
 
@@ -253,8 +227,7 @@ installs 2.7.7, but nothing was run there. Dolt 2.3.5, the previous pin, is best
 still accepts it, but it is no longer the version Beadhive is qualified on. Other versions are
 not supported. Do not use Dolt 2.4.0 through 2.4.2.
 
-Keep an HQ server on Dolt 2.3.5 for now: hq-service does not accept 2.7.7 yet. What was tested
-on 2.7.7, and what best effort means, is in
+What was tested on 2.7.7, and what best effort means, is in
 [docs/DOLT.md](docs/DOLT.md#supported-dolt-version).
 
 ### Second path: the Nix flake (managed)
@@ -302,12 +275,6 @@ editing them here. Do not shorten either to `github:beadhive/beadhive#default` �
 repository's *default branch*, which is not a release. (`bh setup toolchain`, which runs on a
 machine that already **has** `bh`, deliberately uses the immutable `v{version}` tag matching the
 running `bh` instead; see [the ADR](docs/design/release-channel-branches-adr.md).)
-
-Pinning an exact source revision (for example a Fleet handoff's `<fleet-commit>`) is a source
-build, not a channel install: use `nix profile add github:beadhive/beadhive/<fleet-commit>#bh`,
-which provides `bh`, `bh-host-daemon` and `beadhive-frame-bridge` from the committed `uv.lock`
-with the `otel` extra, and runs on NixOS without `programs.nix-ld`. The later runtime catalog
-bead `bh-h441d.1` consumes this one package; it owns the broader catalog and deployment work.
 
 Measured cold on an Apple Silicon Mac, the toolchain download is **~130 seconds** and ~2–3 GB of
 disk, almost all of it download rather than compilation.
@@ -367,9 +334,8 @@ to run, on either route.
 The native routes are primary: the shell installer and `cargo binstall` (GitHub Release assets) and
 the Homebrew bottle install the Rust shim, which installs the Python payload with uv on the first
 run of each version and needs no preinstalled uv (see the next section). A copy left by
-`uv tool install`, pipx or pip should be removed. A long-running host (daemon, frame) does not
-upgrade by reinstalling: once adopted, it upgrades with the release pointer (`bh host runtime
-stage`, `switch`, `confirm`; see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md#bootstrap-a-host)).
+`uv tool install`, pipx or pip should be removed. A long-running server install upgrades
+differently: see [long-running hosts](docs/UPGRADING.md#long-running-hosts).
 
 Keep **one** `bh` on PATH, a native one. If you have several, PATH order decides which
 runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
@@ -378,7 +344,7 @@ install), and print the removal command for the copy to drop:
 
 | Copy to remove | Command |
 |---|---|
-| a uv tool env | `uv tool uninstall beadhive`, **never** on a host that has adopted the release pointer ([rule 3](#installed-with-uv-tool-install-pipx-or-pip-move-off-now)) |
+| a uv tool env | `uv tool uninstall beadhive`, **never** on a host that has adopted the release pointer ([rule 3](docs/UPGRADING.md#moving-off-uv-tool-pipx-or-pip)) |
 | Homebrew | `brew uninstall beadhive` |
 | a standalone archive | delete that file |
 | pipx | `pipx uninstall beadhive` |
@@ -451,7 +417,7 @@ bh config show
 reads it instead of probing each binary. If you find advice elsewhere to set
 `BH_SKIP_SETUP_CHECK=1`, it predates that and is no longer needed.
 
-`bh config init` is required before `bh config show`, `bh wt` or `bh hq` will
+`bh config init` is required before `bh config show` or `bh wt` will
 run — each errors with the exact command to fix it, but running the two above in
 order avoids meeting the errors at all.
 
@@ -531,19 +497,11 @@ Run these in order.
    claude plugin install bh@beadhive
    ```
 
-   **Optional here, not on a fleet host.** This step is the whole reason a role
-   skill exists for a seat to read at all — for a single machine you're
-   configuring by hand it's a real convenience you can decline, but
-   [`bh host provision`](docs/ONBOARDING.md#adding-a-second-machine--the-daily-driver-stays-hq)
-   (the verb that onboards an `executor`/`transient` fleet host) treats it as
-   part of what "provisioned" means and performs it itself whenever a `claude`
-   CLI is on that host's PATH — see its own module docs (`host_provision.py`)
-   for the full reconciliation against these three steps, including the
-   headless-host case where no `claude` CLI exists to install into.
+   This step is optional: decline it and everything else still works.
 
 4. **Finish setup** — the steps above leave you with a configured *binary*, not a
    working workspace. This is the walk from here to orgs/providers, a
-   git-workspace, HQ, and your first registered hive:
+   git-workspace and your first registered hive:
 
    ```sh
    bh setup guide
@@ -562,7 +520,30 @@ Run these in order.
    someone who only ran `brew install`. Don't delete either copy to
    "fix" the duplication.
 
-That's it. `bh` is installed, verified, and configured. Where to go next:
+5. **Check the result.** The guide ends with one repo onboarded. By hand, that is:
+
+   ```sh
+   bh hive onboard <provider>/<org>/<repo>   # for example github/<org>/<repo>
+   bh work ready                             # run inside that repo
+   ```
+
+   An empty list is success: a new hive has no beads yet.
+
+   **Where the repo must be:** `<workspace>/<provider>/<org>/<repo>`, for example
+   `<workspace>/github/<org>/<repo>`. `<workspace>` is `$GIT_WORKSPACE` if you set it, otherwise
+   `~/.beadhive/ws` (or `~/workspace` if you already keep repos there). If it is not there yet,
+   add `--clone-url <url>` and `bh` clones it.
+
+   **A GitHub repo:** `bh` asks `gh` whether you can push, and onboarding stops if it cannot tell.
+
+   - You can push to the repo: run `gh auth login` first.
+   - You cannot log in, or want this hive on this machine only: add
+     `--skip-check push-access-confirmed`. Its beads are then not published.
+
+   `bh hive ready` may also list optional plugin parts as missing. That does not stop
+   `bh work ready`.
+
+That's it. `bh` is installed, verified, and configured. No HQ is needed. Where to go next:
 
 - **Guided path (recommended):** `bh setup guide`, step 4 above. It is the
   primary next step because it ships with `bh` itself, works with no plugin

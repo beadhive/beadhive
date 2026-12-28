@@ -1,5 +1,9 @@
 # Factory HQ — the fleet's durable, authoritative store
 
+**Optional. One machine needs no HQ.** This page is for running your own shared HQ, an advanced
+operation: start it only if you mean to ("I'm setting up an HQ"). To join an HQ someone else
+runs, read [JOIN-HQ.md](JOIN-HQ.md) instead. Beadhive's own HQ is private and is not for users.
+
 **Factory HQ** is the fleet's authoritative home for HQ-origin Beads and HQ configuration
 (module: `hq.py`). The cross-hive read aggregate is a separate, disposable per-host [hub](HUB.md)
 built by `bh sync`. Fleet configuration uses explicit `hq.mode`: Git mode reads `fleet.yaml`;
@@ -51,21 +55,20 @@ else a placeholder a later host fills in.
 
 ## Naming pattern
 
-In Git mode, the distributable remote is `<owner>/beadhive-hq` on GitHub. `config.hq_remote()`
-resolves it: an explicit `hq.remote` config key wins; otherwise `<owner>` is derived from the
-resolved workspace identity's org. Set it explicitly with:
+An HQ has a remote only when you give it one. The usual name on GitHub is `<owner>/beadhive-hq`,
+and `bh hq init --create` suggests `<your gh login>/beadhive-hq`. Set one with:
 
 ```sh
 bh config set hq.remote <owner>/beadhive-hq
 ```
 
-`hq.remote` is host-scoped config (it derives from the identity resolved *on this host*), so
-it is not itself carried inside `fleet.yaml`.
+`hq.remote` is host-scoped config, so it is not itself carried inside `fleet.yaml`.
 
 ## `bh hq init` — initialize or attach HQ {#hq-init}
 
 ```sh
-bh hq init             # Git mode: stand up/scaffold/wire/push; SQL mode: report selected attachment
+bh hq init             # Git mode: a local store, plus wire/push if hq.remote is set
+bh hq init --create    # Git mode: also create the remote (private, empty), then wire and push
 bh hq init --dry-run   # Git mode: preview the pre-push backup plan; SQL mode: inspect attachment
 ```
 
@@ -75,10 +78,15 @@ not aggregate the fleet. `bh sync` builds the disposable per-host hub. If SQL co
 selected, `bh hq init` reports the committed central attachment and returns without wiring a
 Git remote.
 
-**Every call in Git mode** (including the first) then wires the remote, which is itself idempotent:
+**With no `hq.remote` and no `--create`, that is all it does.** The HQ is local to this machine:
+no `gh` call, no `git push`, no network. It says so, and how to add a remote on purpose.
+
+**With `hq.remote` set or `--create` passed** (on the first call or any later one) it wires the
+remote, which is itself idempotent:
 
 - Already has a `git remote origin`? Prints its URL and no-ops.
-- No `hq.remote` resolvable? Skips wiring with a hint to set one.
+- `--create` with no `hq.remote`: offers `<your gh login>/beadhive-hq` (taken without asking when
+  there is no terminal or `--auto` is passed). No name to offer? Skips wiring with a hint.
 - Otherwise: probes the remote (`git ls-remote --heads`) and refuses — **never force-pushes**
   — if it's unreachable or already carries content on `refs/heads/*`.
 - Takes and verifies a **three-level pre-push backup** under `~/.beadhive/hq-backups/<date>/`

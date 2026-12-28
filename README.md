@@ -48,40 +48,8 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
 **STRONGLY recommended: move off immediately.** `uv tool install`, pipx and pip are
 **no longer the path forward** for installing `bh`. Upgrading that copy is not the fix; switch.
 
-1. **Install natively first**, by Homebrew (`brew install beadhive/tap/beadhive`), the attested
-   installer script or cargo binstall. The second choice is the Nix flake
-   (`nix profile add github:beadhive/beadhive/latest#latest`, or `stable#stable`).
-2. **Keep MCP working.** The Claude Code plugin and OpenCode run `bh-mcp`. Homebrew and the flake
-   ship it; the installer script and cargo binstall ship only `bh`, so add the link (the one
-   binary answers to both names): `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
-   `ln -sf bh ~/.cargo/bin/bh-mcp`).
-3. **Never `uv tool uninstall` on a host that has adopted the release pointer.** This holds even
-   when nothing uses the old copy and the grep below is empty: uv deletes whatever now sits at its
-   recorded entry points, so it removes the release-pointer links `~/.local/bin/bh`, `bh-mcp` and
-   `bh-host-daemon`. The host has adopted if `ls -l ~/.local/bin/bh*` shows links into
-   `.beadhive` (or your `BH_HOME`), or `bh host runtime status` names a `current` release.
-4. **Do NOT uninstall the old copy yet** either if any of these applies:
-   - this host runs a daemon or a frame, or has any beadhive unit, and a unit, drop-in or link
-     still depends on the old copy (Frame Bridge and dolt `ExecStartPre` can still run the uv
-     environment's python). Check with
-     `grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`
-     (macOS: `~/Library/LaunchAgents`);
-   - you use the `github` or `xtdb` extra, or plugin packages added with `--with`. There is no
-     native or flake replacement for those yet.
-5. **Otherwise remove the old copy** so it does not shadow the new one on `PATH`: whichever of
-   `uv tool uninstall beadhive`, `pipx uninstall beadhive` or `pip uninstall beadhive` matches.
-   Then open a new shell and check `bh --version` and `bh doctor`.
-
-**Hosts** (daemon or frame) move to the release pointer. On a non-frame host run
-`bh host runtime adopt` once (it may require `--allow-unverified-launcher`), then upgrade with
-`bh host runtime stage`, `switch` and `confirm`. A frame refuses that flag and switches only in a
-declared rollout; follow the [adopt runbook](docs/runbooks/adopt-release-pointer.md). See
-[Bootstrap a host](docs/HOST-RUNTIME.md#bootstrap-a-host).
-
-**Keep `uv` itself.** The native `bh` uses `uv` to fetch its Python payload; only the
-`uv tool` copy of `beadhive` goes. The `beadhive` package also stays on PyPI, because that is
-where the payload comes from. The Nix flake carries the `otel` and `release-verify` extras, and a
-release-pointer host adds one with `bh host runtime stage <version> --extra <name>`.
+Follow [Moving off uv tool, pipx or pip](docs/UPGRADING.md#moving-off-uv-tool-pipx-or-pip) and
+read it **before you uninstall anything**: on some machines uninstalling removes the working `bh`.
 
 </details>
 
@@ -173,15 +141,20 @@ nix ≥ 2.30 that `nix profile add` needs.
 
 ### First run — rung 1
 
-One laptop, local-only. From a fresh install to a ready list:
+One machine, on its own. **You do not need an HQ**, and an agent should not set one up, join one
+or register with one unless you ask. From a fresh install to a ready list:
 
 ```sh
 bh config init                              # scaffold ~/.beadhive
 bh mcp install                              # Claude Code: claude mcp add bh --scope user
-bh hq init                                  # local-only HQ; no remote wired, deliberately
 bh hive onboard <provider>/<org>/<repo>     # zero-footprint by default
 bh work ready
 ```
+
+The repo must be at `<workspace>/<provider>/<org>/<repo>` (`<workspace>` is `$GIT_WORKSPACE`, else
+`~/.beadhive/ws`, or `~/workspace` if you already keep repos there), or pass `--clone-url <url>`.
+For a GitHub repo, run `gh auth login` first if you can push to it. If you cannot log in, or want
+the hive on this machine only, add `--skip-check push-access-confirmed`.
 
 Run `bh setup guide` to finish setup — a guided, probe-first walk from a bare install to a
 configured workspace. It covers the sequence above plus the parts that aren't one command
@@ -189,9 +162,9 @@ configured workspace. It covers the sequence above plus the parts that aren't on
 safe on a machine that is already half-configured. Reach for it if you installed via
 `brew` or a copy-pasted command and never saw [`INSTALL.md`](INSTALL.md).
 
-**What that costs:** HQ is local — no backup, and no second machine yet. That's the posture,
-not an omission; wiring a remote is rung 2. See [`docs/ADOPTION.md`](docs/ADOPTION.md) for the
-four rungs, what each buys, and what staying on this one costs.
+An empty list is success: a new hive has no beads yet. Everything stays on this machine and in
+your repo's own remote. See [`docs/ADOPTION.md`](docs/ADOPTION.md) for what you can add later,
+and only if you want it.
 
 ### Agent harnesses
 
@@ -213,14 +186,15 @@ One line each, and who it's for:
 - [`docs/MCP-PUBLISHING.md`](docs/MCP-PUBLISHING.md) — **MCP registry and directory upkeep.**
 - [Context7](https://context7.com/) — **library documentation for agents.**
 
-- [`docs/ADOPTION.md`](docs/ADOPTION.md) — **it works; what's the next rung?** The four rungs,
+- [`docs/ADOPTION.md`](docs/ADOPTION.md) — **it works; what can I add?** The levels and rungs,
   what each buys, and what staying on yours costs.
 - [`INSTALL.md`](INSTALL.md) — **picking a route.** Native, the Nix flake and Docker, and the
   tradeoffs between them.
 - [`docs/ONBOARDING.md`](docs/ONBOARDING.md) — **fresh machine, step by step.** Zero to a
   configured AGF workspace with registered hives.
 - [`docs/UPGRADING.md`](docs/UPGRADING.md) — **moving between versions, or between routes.**
-- [`docs/HQ.md`](docs/HQ.md) — **Factory HQ.** What it is and what it stores.
+- [`docs/HQ.md`](docs/HQ.md) — **optional, advanced: run your own shared HQ.** One machine needs
+  none. To join an HQ someone else runs, see [`docs/JOIN-HQ.md`](docs/JOIN-HQ.md).
 - [`docs/OPERATOR-UI.md`](docs/OPERATOR-UI.md) — **first local operator UI.** Start and
   troubleshoot the loopback-only, unauthenticated, read-only profile.
 - [`docs/COMPLEXITY-ROUTING.md`](docs/COMPLEXITY-ROUTING.md) — **capability-first dispatch.**

@@ -9,7 +9,13 @@ step:
   action:
     type: prompt
     prompt: |
-      OPT-IN ONLY, and this step EMITS a command rather than running one.
+      OPT-IN ONLY. Enter this step only when the user says "I'm joining an
+      existing HQ as a bead frame", or asks to add their own second machine
+      to an HQ they set up. If the user is ON the joining machine, ask for
+      the HQ address from whoever runs that HQ, never guess it, and follow
+      docs/JOIN-HQ.md instead of the walk below.
+
+      This step EMITS a command rather than running one.
       Rung 4 runs on a DIFFERENT machine. A step that pretended otherwise
       would either hang waiting for a host it cannot see, or claim a
       provision it never performed.

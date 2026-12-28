@@ -78,7 +78,7 @@ Two properties keep it that way, and both are load-bearing:
 
 - **It is approval-gated.** The `want-plugin` interaction is a `confirm` with
   `required: false`. "No thanks" is a complete answer and the run continues without it.
-- **Nothing downstream requires it.** `070` and `080` do not read it, and the `rung-1-reached`
+- **Nothing downstream requires it.** `080` does not read it, and the `rung-1-reached`
   end state does not mention it. A user who declines still finishes.
 
 ## It is Claude Code specific, so it must skip cleanly elsewhere

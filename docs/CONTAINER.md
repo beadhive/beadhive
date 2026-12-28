@@ -130,11 +130,11 @@ baked with.** Override one
 and not the other and compose mounts volumes at paths the image does not contain — Docker creates
 them root-owned and the container comes up healthy but inert.
 
-No single command prints all four; watch each where it is consumed:
+No single command prints them all; watch each where it is consumed (`BH_HQ` is used only if you
+set up an HQ, which one machine does not need):
 
 ```bash
 bh config show              # config path is under BH_HOME; workspace root IS GIT_WORKSPACE
-bh hq init                  # reports the store it stood up, at BH_HQ
 bh worktree add --dry-run   # prints the BH_WORKTREES-rooted path it would create
 docker system df -v         # per-area sizes — the point of splitting them
 ```
@@ -241,9 +241,10 @@ and `bh otel up` refuse in here and tell you to run them on the host.
 **Stage 0 — one repo on a laptop.** Bake, `compose up`, onboard one hive. No HQ: one repo does not
 need a fleet registry, and first run deliberately excludes it.
 
-**Stage 1 — HQ plus a remote.** Once a second repo exists, `bh hq init` stands up the Factory HQ
-store and `bh hq clone` brings it to another host. See [HQ](HQ.md). Run this from a host, not the
-container, until `bh-pc2a.30` lands.
+**Stage 1 — more repos.** Onboard each with `bh hive onboard`. Still no HQ.
+
+**Optional: a shared HQ.** Only when you decide to run one, for example to add a second machine.
+See [HQ](HQ.md). Run this from a host, not the container, until `bh-pc2a.30` lands.
 
 **Stage 2 — a factory host.** A second machine bakes its own image, clones HQ, and adopts hives
 from the laptop. `bh host provision` runs the whole adoption path idempotently, probing before

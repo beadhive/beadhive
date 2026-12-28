@@ -76,8 +76,20 @@ def test_neither_the_frontmatter_nor_the_prose_installs_from_pypi():
 
 
 @pytest.mark.parametrize("rel", ["README.md", "INSTALL.md"])
-def test_the_move_off_notice_says_everything_an_existing_user_needs(rel):
+def test_the_first_run_docs_point_at_the_move_off_notice(rel):
+    """The details are operator material and live in UPGRADING (bh-73dtoo)."""
     flat = " ".join((INSTALL_MD.parent / rel).read_text().split())
+    for phrase in (
+        "STRONGLY recommended: move off immediately",
+        "no longer the path forward",
+        "docs/UPGRADING.md#moving-off-uv-tool-pipx-or-pip",
+        "before you uninstall anything",
+    ):
+        assert phrase in flat, f"{rel}: {phrase}"
+
+
+def test_the_move_off_notice_says_everything_an_existing_user_needs():
+    flat = " ".join((INSTALL_MD.parent / "docs/UPGRADING.md").read_text().split())
     for phrase in (
         "STRONGLY recommended: move off immediately",
         "no longer the path forward",
@@ -88,7 +100,7 @@ def test_the_move_off_notice_says_everything_an_existing_user_needs(rel):
         "Never `uv tool uninstall` on a host that has adopted the release pointer",
         "~/Library/LaunchAgents",
     ):
-        assert phrase in flat, f"{rel}: {phrase}"
+        assert phrase in flat, f"UPGRADING.md: {phrase}"
     assert flat.index("Install natively first") < flat.index("Nix flake (`nix profile add")
 
 

@@ -1466,9 +1466,39 @@ def test_host_daemon_doctor_section_is_explicit_when_not_configured(monkeypatch)
 
 
 def test_doctor_payload_has_all_section_keys(hive, fakebd):  # noqa: F811
-    """doctor_payload() returns a structured dict keyed by every diagnostics section."""
+    """doctor_payload() returns a structured dict keyed by every diagnostics section. The two HQ
+    sections are there only when an HQ is configured (bh-73dtoo)."""
     payload = doctor.doctor_payload()
-    assert set(payload.keys()) == _DOCTOR_SECTIONS | _ENVELOPE
+    assert set(payload.keys()) == (_DOCTOR_SECTIONS - _HQ_SECTIONS) | _ENVELOPE
+
+
+_HQ_SECTIONS = {"hq_route", "trust_profile"}
+
+
+def test_doctor_payload_keeps_the_hq_sections_for_a_configured_hq(
+    hive,  # noqa: F811
+    fakebd,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setenv("BH_HQ_ROUTE", "sql")  # an explicit route configures an HQ
+
+    assert set(doctor.doctor_payload().keys()) == _DOCTOR_SECTIONS | _ENVELOPE
+
+
+@pytest.mark.parametrize(
+    "env", [{}, {"BH_HQ_AUTHORITY_ENFORCE": "false"}, {"BH_HQ_AUTHORITY_MODE": "trusted"}]
+)
+def test_a_registered_local_hq_keeps_its_trust_profile_without_route_advice(monkeypatch, env):
+    """A switched-off authority check is shown, and a purely local HQ is not told to move to an
+    HQ service (bh-73dtoo)."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cfg = {"managed_repos": [{"provider": "local", "org": "factory", "repo": "hq", "kind": "hq"}]}
+
+    profile = doctor._data_trust_profile(cfg)
+
+    assert profile is not None and profile["line"]
+    assert doctor._data_hq_route() is None
 
 
 def test_doctor_payload_sections_are_structured(hive, fakebd):  # noqa: F811
