@@ -26,6 +26,9 @@ import json
 import os
 import re
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -128,7 +131,37 @@ LEGACY_PRIVATE_PATHS: dict[str, LegacyPathMigration] = {
 }
 
 
+#: Answers already given inside :func:`one_answer_per_hive`; ``None`` outside one.
+_ASKED: ContextVar[dict[Path, tuple[Path, Path, Path] | None] | None] = ContextVar(
+    "beadhive_private_paths_asked", default=None
+)
+
+
+@contextmanager
+def one_answer_per_hive() -> Iterator[None]:
+    """Ask git where a hive's private roots are once for the length of this block (bh-d7nh7b).
+
+    For a read-only command that resolves several private paths of one hive. Nothing is kept
+    after the block, and it must not wrap anything that creates, moves or removes a checkout."""
+    token = _ASKED.set({})
+    try:
+        yield
+    finally:
+        _ASKED.reset(token)
+
+
 def _metadata(hive: Path) -> tuple[Path, Path, Path] | None:
+    """:func:`_probe_metadata`, answered once per hive inside :func:`one_answer_per_hive`."""
+    asked = _ASKED.get()
+    if asked is None:
+        return _probe_metadata(hive)
+    key = Path(hive).expanduser().absolute()
+    if key not in asked:
+        asked[key] = _probe_metadata(key)
+    return asked[key]
+
+
+def _probe_metadata(hive: Path) -> tuple[Path, Path, Path] | None:
     """Return absolute ``(common_dir, toplevel, primary_toplevel)`` for a worktree.
 
     A ``rev-parse`` probe resolves the common directory and current top level;

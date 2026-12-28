@@ -173,8 +173,9 @@ def prepare(argv: Sequence[str]) -> None:
     effective config cannot be loaded. A write therefore needs every config read the full tree
     would need before bd can run: the startup read here and the guard's own read later, since the
     hive-local reads inside the command do not reuse this one (bh-zlsng review). A bd read skips
-    this; a ``work`` leaf never does, read or write (bh-bpi6ws)."""
-    if not selects_work(argv) and (not selects_bd(argv) or bd_is_read(argv)):
+    this; a ``work`` leaf never does, read or write (bh-bpi6ws), nor does ``hive list``."""
+    reads_config = selects_work(argv) or selects_hive_list(argv)
+    if not reads_config and (not selects_bd(argv) or bd_is_read(argv)):
         return
     from . import cli_root, log
 
@@ -191,6 +192,34 @@ def build_bd_app() -> typer.Typer:
     app.callback()(cli_root._root)
     bd_passthrough_cli.register(app)
     project_cli_leaf(app, BD)
+    return app
+
+
+# ---- bh hive list ----------------------------------------------------------------------------
+
+HIVE = "hive"
+
+
+def selects_hive_list(argv: Sequence[str]) -> bool:
+    """Whether *argv* (without the program name) is ``hive list ...``, with no root option in
+    front. Help keeps the full tree."""
+    return tuple(argv[:2]) == (HIVE, "list") and not {"--help", "-h"} & set(argv)
+
+
+def build_hive_list_app() -> typer.Typer:
+    """The root Typer app holding only ``hive list``, bound as the full tree binds it."""
+    from . import cli_root, hive_list_cli
+    from .adapters.cli.tree import project_cli_leaf
+
+    app = typer.Typer(no_args_is_help=True, help="Workspace CLI.")
+    app.callback()(cli_root._root)
+    # no completion options: on its own the one-command group reads as a root command
+    hive_app = typer.Typer(
+        add_completion=False, no_args_is_help=True, help="Onboard repos as beads hives."
+    )
+    hive_list_cli.register(hive_app)
+    project_cli_leaf(hive_app, f"{HIVE} {hive_list_cli.NAME}")
+    app.add_typer(hive_app, name=HIVE)
     return app
 
 
@@ -250,4 +279,6 @@ def app_for(argv: Sequence[str]) -> typer.Typer | None:
         return build_app()
     if selects_work(argv):
         return build_work_app()
+    if selects_hive_list(argv):
+        return build_hive_list_app()
     return None

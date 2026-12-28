@@ -195,6 +195,7 @@ paths = [
   "src/beadhive/hive_forward_cli.py",
   "src/beadhive/hive_frames_cli.py",
   "src/beadhive/hive_identity.py",
+  "src/beadhive/hive_list_cli.py",
   "src/beadhive/hive_local_only.py",
   "src/beadhive/hive_migrate.py",
   "src/beadhive/hive_ready.py",

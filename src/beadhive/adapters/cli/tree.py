@@ -157,22 +157,25 @@ def project_cli_leaf(
     *,
     operation_specs: tuple[OperationSpec, ...] | None = None,
 ) -> CliCommandDeclaration:
-    """Rebind the one root leaf *path* of a partial tree from its catalog declaration, exactly as
+    """Rebind the one leaf *path* of a partial tree from its catalog declaration, exactly as
     :func:`project_cli_tree` rebinds it in the full tree, and check its handler signature.
+    *app* is the group that owns the leaf: the root app for ``bd``, the ``hive`` app for
+    ``hive list``.
 
-    For an import-lazy tree that carries a single root command (the ``bd`` fast path, bh-zlsng):
+    For an import-lazy tree that carries a single command (the ``bd`` fast path, bh-zlsng):
     :func:`project_cli_tree` would reject it for not holding the whole inventory."""
 
     declarations = {row.path: row for row in command_declarations(operation_specs)}
     declaration = declarations.get(path)
-    if declaration is None or " " in path:
-        raise CatalogProjectionError(f"{path!r} is not a catalog-declared root CLI leaf")
-    bound = [info for info in app.registered_commands if info.name == path]
+    if declaration is None:
+        raise CatalogProjectionError(f"{path!r} is not a catalog-declared CLI leaf")
+    name = path.rsplit(" ", 1)[-1]
+    bound = [info for info in app.registered_commands if info.name == name]
     if len(bound) != 1:
         raise CatalogProjectionError(f"expected one CLI handler binding for {path!r}")
     app.registered_commands.remove(bound[0])
     _register_command(app, bound[0], declaration)
-    _validate_live_parameters(app, {path: declaration})
+    _validate_live_parameters(app, {name: declaration})
     return declaration
 
 
@@ -211,11 +214,11 @@ def _rebind_parents(bindings: tuple[_ParentBinding, ...]) -> None:
 def _validate_live_parameters(
     app: typer.Typer, declarations: dict[str, CliCommandDeclaration]
 ) -> None:
-    def walk(command, path: tuple[str, ...] = ()) -> None:
-        for name, child in command.commands.items():
+    def walk(commands, path: tuple[str, ...] = ()) -> None:
+        for name, child in commands.items():
             child_path = (*path, name)
             if getattr(child, "commands", None) is not None:
-                walk(child, child_path)
+                walk(child.commands, child_path)
                 continue
             rendered = " ".join(child_path)
             if rendered not in declarations:
@@ -228,7 +231,9 @@ def _validate_live_parameters(
                     f"({actual!r} != {declaration.parameters!r})"
                 )
 
-    walk(get_command(app))
+    root = get_command(app)
+    # a group holding one command and no callback (a one-leaf partial tree) collapses to it
+    walk(getattr(root, "commands", None) or {root.name: root})
 
 
 def project_cli_tree(

@@ -5,14 +5,13 @@ module and :mod:`beadhive.work_intake` (bh-lwz8a): :mod:`beadhive.cli_fastpath` 
 groups from the operation catalog without the rest of the command tree. :mod:`beadhive.work`
 re-exports every handler, so the full tree, the catalog projection and the historical
 ``work.<name>_cmd`` surface are unchanged. Keep this module's imports to ``typer`` and
-``work_intake``; the import-structure test (``tests/test_cli_fastpath.py``) pins that.
+``work_intake``, the latter where used: :mod:`beadhive.work` imports this module for every
+``work`` verb (bh-d7nh7b). The import-structure test (``tests/test_cli_fastpath.py``) pins that.
 """
 
 from __future__ import annotations
 
 import typer
-
-from . import work_intake
 
 _HIVE = typer.Option("", "--hive", help="target hive (default: cwd's hive)")
 _BEAD = typer.Argument(..., metavar="<id>", help="bead id")
@@ -48,6 +47,8 @@ def outbox_approve_cmd(
 ):
     """Approve the digest of a dry-run render, minting one single-use grant (operator seats only;
     off unless `intake.external.outbox.enabled`). Approving sends nothing."""
+    from . import work_intake
+
     return work_intake.outbox_approve(outbox_id, op, publish, as_, hive, as_json)
 
 
@@ -68,6 +69,8 @@ def outbox_backfill_close_cmd(
     and the labels).
     Off unless `intake.external.outbox.enabled` and the tracker plugin's
     `write.issue_close.enabled`."""
+    from . import work_intake
+
     return work_intake.outbox_backfill_close(dry_run, as_, hive, as_json)
 
 
@@ -94,6 +97,8 @@ def outbox_reopen_cmd(
     reopen goes before its reply; only that batch guarantees the order across records). Refused
     when a reopen for the issue is already pending. Off unless `intake.external.outbox.enabled`
     and the tracker plugin's `write.issue_reopen.enabled`."""
+    from . import work_intake
+
     return work_intake.outbox_reopen(bead, text, reply_file, dry_run, as_, hive, as_json)
 
 
@@ -111,6 +116,8 @@ def outbox_discard_cmd(
     as_json: bool = _JSON,
 ):
     """Abandon an unsent operation of a record (an unknown one needs `--accept-unknown`)."""
+    from . import work_intake
+
     return work_intake.outbox_discard(outbox_id, reason, accept_unknown, kind, as_, hive, as_json)
 
 
@@ -123,6 +130,8 @@ def outbox_draft_cmd(
 ):
     """Draft an operator reply to a bound report's issue. Nothing is sent: review it with
     `outbox show`, then `outbox approve` and `outbox send`."""
+    from . import work_intake
+
     return work_intake.outbox_draft(bead, text, as_, hive, as_json)
 
 
@@ -134,6 +143,8 @@ def outbox_reconcile_cmd(
 ):
     """Settle operations whose outcome is unknown by reading the issue back (one record, or every
     report with an outbox). Never sends."""
+    from . import work_intake
+
     return work_intake.outbox_reconcile(outbox_id, as_, hive, as_json)
 
 
@@ -145,6 +156,8 @@ def outbox_retry_cmd(
     as_json: bool = _JSON,
 ):
     """Return a failed operation to drafted; it needs a new render, digest and approval."""
+    from . import work_intake
+
     return work_intake.outbox_retry(outbox_id, kind, as_, hive, as_json)
 
 
@@ -159,6 +172,8 @@ def outbox_send_cmd(
     unspent grant and a clean leak check on the exact bytes; off unless
     `intake.external.outbox.enabled`. `outbox send-approved` sends every approved operation in
     one process."""
+    from . import work_intake
+
     return work_intake.outbox_send(outbox_id, kind, as_, hive, as_json)
 
 
@@ -185,6 +200,8 @@ def outbox_send_approved_cmd(
     unknown one is reported and the rest still go (a close whose comment did not go out is
     refused). Exits non-zero unless every operation was sent. Off unless
     `intake.external.outbox.enabled`."""
+    from . import work_intake
+
     return work_intake.outbox_send_approved(kind, bead, as_, hive, as_json)
 
 
@@ -199,6 +216,8 @@ def outbox_show_cmd(
 ):
     """The dry-run render of one record exactly as it would be sent, with the digest to approve;
     without an id, the listing of the hive's records. Reads only; no tracker request."""
+    from . import work_intake
+
     return work_intake.outbox_show(outbox_id, bead, open_only, hive, as_json)
 
 
@@ -213,6 +232,8 @@ def thread_show_cmd(
     """Show a bound report's ingested issue thread: its seq, the comments that are new evidence
     since the last triage read, and anything flagged. Reads the stored thread only (no tracker
     request); off unless `intake.external.comments.enabled`."""
+    from . import work_intake
+
     return work_intake.thread_show(bead, hive, as_json)
 
 
@@ -225,6 +246,8 @@ def thread_ingest_cmd(
     """Read a bound report's issue comments since its checkpoint into its thread, then reconcile
     deletions. Reads the tracker only (needs the tracker plugin's `read.comments.enabled`); off
     unless `intake.external.comments.enabled`."""
+    from . import work_intake
+
     return work_intake.thread_ingest(bead, as_, hive, as_json)
 
 
@@ -239,6 +262,8 @@ def thread_considered_cmd(
 ):
     """Record that a triage pass read the thread as it stood at `--through`, so only comments
     that arrived later stay new evidence. Idempotent; never changes the report's intake state."""
+    from . import work_intake
+
     return work_intake.thread_considered(bead, through, as_, hive, as_json)
 
 
@@ -273,6 +298,8 @@ def labels_sync_cmd(
     `priority_field.map` (an unmapped value is skipped with a note), reported like drift. Off
     unless `intake.external.labels.enabled`; drafting also needs `outbox.enabled` and
     `outbox.labels_enabled`."""
+    from . import work_intake
+
     return work_intake.labels_sync(
         report, all_, include_closed, dry_run, prune_unmapped, as_, hive, as_json
     )
@@ -298,6 +325,8 @@ def labels_define_cmd(
     from an operator seat mints one single-use grant per tracker write and applies it; a converged
     repository needs none and a re-run is harmless. Off unless `intake.external.labels.enabled`;
     needs the tracker's `read.labels` (and `write.label_definitions` to apply)."""
+    from . import work_intake
+
     return work_intake.labels_define(dry_run, prune, approve, as_, hive, as_json)
 
 
@@ -305,6 +334,8 @@ def labels_review_cmd(hive: str = _HIVE, as_json: bool = _JSON):
     """Render the batch digest to approve and every drafted label, issue type or field change:
     what each adds and removes (or sets), and whether its issue moved since the draft (stale).
     Reads only. Off unless `intake.external.outbox.enabled`."""
+    from . import work_intake
+
     return work_intake.labels_review(hive, as_json)
 
 
@@ -323,6 +354,8 @@ def labels_approve_cmd(
     seats only), a type or field change approved as its own operation. A stale item is skipped
     and re-drafted by the next sync. Approving sends nothing: send each with `bh work outbox send
     <id> --kind labels` (or `--kind type` / `--kind fields`). Needs `outbox.labels_enabled`."""
+    from . import work_intake
+
     return work_intake.labels_approve(batch, as_, hive, as_json)
 
 

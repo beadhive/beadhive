@@ -20,6 +20,7 @@ import typer
 
 from . import (
     bd,
+    private_paths,
     registry,
     selective_validation,
     validation_ledger,
@@ -413,41 +414,46 @@ def show(
     gates section listing every gate touching the bead — so an agent can judge how noisy it is
     before submit/merge. With the advisory lane on, also lists each key's remote result and run
     URL. Read-only; always exits 0."""
-    cfg = config.load()
-    entry, main, _target, branch = worktree.locate(cfg, hive, bead)
-    if json_out:
-        typer.echo(json.dumps(show_payload(cfg, entry, bead, branch, main)))
-        return
-    integration = worktree.measuring_base(cfg, entry, bead)
-    base = worktree.base_of(entry, branch, integration)
-    rows = flag_rows(worktree.commit_rows(entry, base, branch)) if base else []
-    policy = (
-        work_logic.epic_history_policy(
-            entry,
-            main,
-            bead,
-            branch,
-            base,
-            config.max_commits(cfg, entry),
-            worktree.integration_base(entry, bead, config.integration_branch(cfg, entry)),
-        )
-        if base and branch.startswith(f"{worktree._BEAD_PREFIX}epic/")
-        else None
-    )
-    if not base:
-        typer.echo(f"✗ cannot compare {branch} against {integration} (present locally?)", err=True)
-    elif not rows:
-        typer.echo(f"no commits over {base[:7]}")
-    else:
-        _render_history_policy(policy)
-        for v in view:
-            limit = (
-                int(policy["effective_max_commits"]) if policy else config.max_commits(cfg, entry)
+    with private_paths.one_answer_per_hive():
+        cfg = config.load()
+        entry, main, _target, branch = worktree.locate(cfg, hive, bead)
+        if json_out:
+            typer.echo(json.dumps(show_payload(cfg, entry, bead, branch, main)))
+            return
+        integration = worktree.measuring_base(cfg, entry, bead)
+        base = worktree.base_of(entry, branch, integration)
+        rows = flag_rows(worktree.commit_rows(entry, base, branch)) if base else []
+        policy = (
+            work_logic.epic_history_policy(
+                entry,
+                main,
+                bead,
+                branch,
+                base,
+                config.max_commits(cfg, entry),
+                worktree.integration_base(entry, bead, config.integration_branch(cfg, entry)),
             )
-            _render_view(v, rows, base, limit, entry, branch)
-    _render_gates(bead, main)  # gates exist independent of local history — render either way
-    for line in advisory_show_lines(cfg, entry, main, bead, branch):
-        typer.echo(line)
+            if base and branch.startswith(f"{worktree._BEAD_PREFIX}epic/")
+            else None
+        )
+        if not base:
+            typer.echo(
+                f"✗ cannot compare {branch} against {integration} (present locally?)", err=True
+            )
+        elif not rows:
+            typer.echo(f"no commits over {base[:7]}")
+        else:
+            _render_history_policy(policy)
+            for v in view:
+                limit = (
+                    int(policy["effective_max_commits"])
+                    if policy
+                    else config.max_commits(cfg, entry)
+                )
+                _render_view(v, rows, base, limit, entry, branch)
+        _render_gates(bead, main)  # gates exist independent of local history — render either way
+        for line in advisory_show_lines(cfg, entry, main, bead, branch):
+            typer.echo(line)
 
 
 def _legacy_review(
