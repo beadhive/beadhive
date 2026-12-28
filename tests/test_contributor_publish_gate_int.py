@@ -136,6 +136,9 @@ def hive(tmp_path, tmp_path_factory, monkeypatch):
         store.pin_ambient_port(monkeypatch)
         for key, value in (("github.owner", "up"), ("github.repo", "widget")):
             bd("config", "set", key, value, cwd=store.path, capture=True)
+        # bd 1.3.4 refuses to pull over uncommitted settings; bd 1.4.0 does not.
+        committed = bd("dolt", "commit", "-m", "settings", cwd=store.path, capture=True)
+        assert committed.returncode == 0, committed.stderr
         yield Hive(store.path, github)
 
 
