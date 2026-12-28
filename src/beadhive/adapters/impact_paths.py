@@ -130,6 +130,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",
+        "tests/test_contributor_payload.py",  # the publication gate text's classification
         "tests/test_dispatch_state.py",
         "tests/test_gate_lookup.py",
         "tests/test_lease_api.py",  # DISPATCH_CAPABILITIES for the lease API seam
