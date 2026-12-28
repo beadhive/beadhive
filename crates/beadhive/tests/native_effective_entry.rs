@@ -1873,6 +1873,7 @@ case " $* " in
 *" list "*) printf 'list line\n'; printf 'bd-warn: list\n' >&2 ;;
 *" ready"*" --json "*) printf '[]\n'; printf 'Showing 2 of 5 ready issues\n' >&2 ;;
 *" ready"*" -n "*) printf 'ready line\n' ;;
+*" ready --assignee nobody "*) ;;
 *" ready "*) printf 'a\nShowing 2 of 5 ready issues\n' ;;
 esac
 exit 0
@@ -1881,7 +1882,7 @@ exit 0
 /// The forwards world's reads, with Python's exit status and whether Python prints
 /// anything on stdout, and on stderr after the banner: bd's output (with the `work
 /// ready` hint) on both streams, on one, or on neither.
-const FORWARDS: [(Case, i64, [bool; 2]); 10] = [
+const FORWARDS: [(Case, i64, [bool; 2]); 17] = [
     (
         case(&["work", "issue", "wd-1", "--hive", "wd"]),
         0,
@@ -1926,11 +1927,155 @@ const FORWARDS: [(Case, i64, [bool; 2]); 10] = [
         3,
         [true, true],
     ),
+    // No release strategy: `--gated` is bd's own answer, as is a capped `--json`.
+    (
+        case(&["work", "ready", "--hive", "wd", "--gated"]),
+        0,
+        [true, true],
+    ),
+    (
+        case(&["work", "ready", "--hive", "wd", "--json", "-n", "5"]),
+        0,
+        [true, true],
+    ),
+    // A narrowing flag widens to `-n 0`.
+    (
+        case(&["work", "ready", "--hive", "wd", "--label", "x"]),
+        0,
+        [true, false],
+    ),
+    (
+        case(&["work", "ready", "--hive", "wd", "--sort", "priority"]),
+        0,
+        [true, true],
+    ),
+    // The hive of the working directory, and no hive at all.
+    (
+        Case {
+            argv: &["work", "ready"],
+            cwd: REPO,
+        },
+        0,
+        [true, true],
+    ),
+    (case(&["work", "ready"]), 0, [true, true]),
+    (
+        case(&[
+            "work",
+            "ready",
+            "--hive",
+            "wd",
+            "--assignee",
+            "nobody",
+            "-n",
+            "5",
+        ]),
+        0,
+        [true, false],
+    ),
 ];
 
-/// The reason a port that reads `bd` delegates on a hit.
-const BD_READ_ON_A_HIT: &str =
-    "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+/// Why `work ready` hands a `--json` or `--gated` read to a config with a strategy.
+const ORDERED: &str = "a release.strategy that orders this read (--json or --gated)";
+
+/// `work ready` on a hit, with and without `release.strategy`: what stays the payload's,
+/// decided before `bd` runs, and what answers as Python does.
+#[test]
+fn work_ready_on_a_hit_delegates_what_python_orders_or_writes() {
+    const CLAIM: &str = "--claim or --strategy (the writer fence judges it)";
+    const API: &str = "an unbounded --json read (the work.ready.list API route)";
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let unset: [(Case, Verdict); 10] = [
+        (case(&["work", "ready", "--hive", "wd"]), Verdict::Answers),
+        (
+            case(&["work", "ready", "--hive", "wd", "--claim"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--strategy", "ours"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        // The `=` form and a flag taken as another flag's value are judged too.
+        (
+            case(&["work", "ready", "--hive", "wd", "--claim=true"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--claim=false"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--strategy=ours"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "-t", "--claim"]),
+            Verdict::Delegates(CLAIM),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--json", "-n", "0"]),
+            Verdict::Delegates(API),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--json", "--type", "task"]),
+            Verdict::Delegates(API),
+        ),
+        (
+            case(&["work", "ready", "--hive", "nope"]),
+            Verdict::Delegates("a --hive that resolves to no hive or to several"),
+        ),
+    ];
+    let set: [(Case, Verdict); 4] = [
+        (case(&["work", "ready", "--hive", "wd"]), Verdict::Answers),
+        (
+            case(&["work", "ready", "--hive", "wd", "-n", "5"]),
+            Verdict::Answers,
+        ),
+        (
+            case(&[
+                "work", "ready", "--hive", "wd", "--json", "--sort", "priority",
+            ]),
+            Verdict::Delegates(ORDERED),
+        ),
+        (
+            case(&["work", "ready", "--hive", "wd", "--gated"]),
+            Verdict::Delegates(ORDERED),
+        ),
+    ];
+    let ordered = format!("{FLEET}release:\n  strategy: stable-versioning\n");
+    for (name, fleet, expected) in [
+        ("ready-unset", FLEET, &unset[..]),
+        ("ready-ordered", ordered.as_str(), &set[..]),
+    ] {
+        let world = World::with_bd(name, "", FORWARDS_BD);
+        let cases: Vec<Case> = expected.iter().map(|(c, _)| *c).collect();
+        let ask = Ask {
+            streams: true,
+            writes: Writes::Once,
+            ..Ask::default()
+        };
+        let report = oracle_asking(&root, &world, fleet, &cases, &[], &ask);
+        python_wrote_an_answerable_entry(&report, &world.env(), &cases);
+        let python = at(&report, "served").as_array().unwrap().clone();
+        let native = native_in_a_planted_child(&world, &report, &cases);
+        for (((case, verdict), ours), theirs) in expected.iter().zip(&native).zip(&python) {
+            match verdict {
+                Verdict::Delegates(reason) => assert_eq!(
+                    ours.get("delegated"),
+                    Some(&json!(reason)),
+                    "{name} {case:?}: {ours}"
+                ),
+                Verdict::Answers => {
+                    for key in ["stdout", "stderr", "code"] {
+                        assert_eq!(at(ours, key), at(theirs, key), "{name} {case:?} {key}");
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// How many times each case's runs of `kind` started the planted `bd`, as the oracle
 /// counted them.
@@ -1943,15 +2088,10 @@ fn python_runs(report: &Value, kind: &str) -> Vec<i64> {
         .collect()
 }
 
-/// Whether `case` is the one lookup that still delegates on a hit.
-fn is_ready(case: &Case) -> bool {
-    case.argv.get(1) == Some(&"ready")
-}
-
 /// On a hit, native against Python for each of `cases`: the same bytes and status, split,
 /// merged and with stdout closed, after one `bd` on each side. With stderr closed both
 /// exit 1 with nothing on stdout; native has run `bd` once, Python never (accepted,
-/// `docs/NATIVE.md`). `work ready` delegates before anything is spawned.
+/// `docs/NATIVE.md`).
 fn lookups_answer_as_python(world: &World, cases: &[Case]) -> Vec<Value> {
     let Some(root) = checkout_root() else {
         skipped();
@@ -1978,15 +2118,6 @@ fn lookups_answer_as_python(world: &World, cases: &[Case]) -> Vec<Value> {
     let python_bd = python_runs(&report, "served");
     let no_err_runs = python_runs(&report, "closed_stderr");
     for (i, (case, ours)) in cases.iter().zip(&native).enumerate() {
-        if is_ready(case) {
-            assert_eq!(
-                ours,
-                &json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0, 0],
-                        "git_runs": [0, 0, 0, 0]}),
-                "{case:?}"
-            );
-            continue;
-        }
         assert!(ours.get("delegated").is_none(), "{case:?}: {ours}");
         let theirs = python.get(i).unwrap();
         for key in ["stdout", "stderr", "code"] {
@@ -3163,10 +3294,7 @@ const SHAPE_READS: [(Case, Verdict); 17] = [
         case(&["work", "brief", "wd-1", "--hive", "wd"]),
         Verdict::Answers,
     ),
-    (
-        case(&["work", "ready", "--hive", "wd"]),
-        Verdict::Delegates(BD_READ_ON_A_HIT),
-    ),
+    (case(&["work", "ready", "--hive", "wd"]), Verdict::Answers),
     (
         case(&["work", "show", "wd-1"]),
         Verdict::Delegates("not native-owned"),
@@ -4043,7 +4171,7 @@ fn the_audit_tables_in_the_docs_are_the_tested_ones() {
     }
     for reason in [
         subset::PAYLOAD_OUTSIDE,
-        BD_READ_ON_A_HIT,
+        ORDERED,
         NON_INTEGER,
         entry::WIDE_INTEGER,
         "not native-owned",
