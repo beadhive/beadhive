@@ -151,11 +151,13 @@ def test_the_rules_agree_with_bd_help(tmp_path):
     for flag in flags:
         refused = bd_store_selectors.store_selection([flag], []) == flag
         assert refused == (flag in selectors), flag
-    for command in ("connect", "init", "dolt set", "repo add", "config set", "config unset"):
-        usage(*command.split())
-    usage("config", "set-many")
-    for read in guard._HQ_READS:
-        usage(*read)
+    listed = set(re.findall(r"^  ([\w-]+) {2,}\S", usage(), re.M))
+    assert {"create", "dolt", "sql"} <= listed
+    absent = {"connect", "versions"} - listed  # new in bd 1.4.0
+    refused = ("connect", "init", "dolt set", "repo add", "config set", "config unset")
+    for command in (*map(str.split, refused), ["config", "set-many"], *guard._HQ_READS):
+        if command[0] not in absent:
+            usage(*command)
     commands = ("create", "update", "list", "close", "delete", "edit", "ready", "show")
     for text in [usage(*c.split()) for c in (*commands, "gate create", "dep add")]:
         for letter, value in re.findall(r"^\s+-(\w), --[\w-]+( \w+)?", text, re.M):
