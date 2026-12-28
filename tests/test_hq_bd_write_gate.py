@@ -408,6 +408,16 @@ def test_another_hosts_cached_refusal_is_not_this_frames(spawned, monkeypatch):
     assert guard.hq_write_refusal(["close", "hq-1"]) == ""
 
 
+@pytest.mark.parametrize("name", ["authority_available", "local_only_owner"])
+def test_a_cached_predicate_that_is_not_about_the_frame_is_no_refusal(spawned, monkeypatch, name):
+    held = SimpleNamespace(host_id="host", capabilities={"author": ((name, False),)})
+    monkeypatch.setattr(hq_tenure_cache, "_current", lambda *_: SimpleNamespace(hives={"bh": held}))
+    _plant(monkeypatch, "unreachable HQ service")
+    _profile(monkeypatch, "trusted")
+
+    assert guard.hq_write_refusal(["close", "hq-1"]) == ""
+
+
 # ---- what counts as unreachable ---------------------------------------------------------
 
 #: name -> (the exception a socket or ssl call raises, whether HQ was never reached)

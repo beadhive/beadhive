@@ -48,12 +48,11 @@ _VALUE_SHORTS = frozenset("bdlmost")
 _REPOINTING = ("connect", "init", "dolt", "repo", "config", "doctor", "sql")
 _GH_REPO = re.compile(r"(?:[\w-]+\.[\w.-]+/)?[A-Za-z0-9][\w-]*/\w[\w.-]*")
 
-# Read left to right, so a quote or comment marker inside one of these stays inside it. A
-# backslash is taken only where it cannot escape a quote; ``/*!`` and ``/*+`` run.
+# Read left to right, so a quote inside one of these stays inside it. A backslash is taken only
+# where it cannot escape a quote. Comments are not read: what opens one outside quotes refuses.
 _SQL_QUOTED = re.compile(
     r"""(?P<string>'(?:[^'\\]|''|\\[^'"])*'|"(?:[^"\\]|""|\\[^'"])*")"""
     r"""|(?P<name>`(?:[^`]|``)*`)"""
-    r"""|(?P<comment>(?:--[ \t]|\#)[^\n]*|/\*(?![!+])(?s:.*?)\*/)"""
 )
 _SQL_NUMBER = re.compile(r"(?<![\w$.])\d+\.\d+(?![\w$.])")
 _SQL_WRITES = re.compile(
@@ -131,17 +130,24 @@ def _repoints_config(words: list[str], tokens: list[str]) -> bool:
     return dolt and "unset" in words
 
 
+# The flags of ``doctor``, and bd's global ones, that take the next token as their value.
 _DOCTOR_VALUES = frozenset(
-    {"--check", "--migration", "--orchestrator-duplicates-threshold", "--output", "-o"}
+    {"--check", "--migration", "--orchestrator-duplicates-threshold", "--output"}
+    | {"--actor", "--dolt-auto-commit", "--mem-profile"}
 )
 
 
 def _doctor_path(rest: list[str], tokens: list[str]) -> bool:
     """Whether ``doctor`` names a workspace: a positional that is no flag's value."""
     rest = list(rest)
-    for flag, value in zip(tokens, tokens[1:], strict=False):
-        if flag in _DOCTOR_VALUES and value in rest:
-            rest.remove(value)
+    remaining = iter(tokens)
+    for token in remaining:
+        # ``-o``, also last in a bundle such as ``-vo``: after its first ``o`` nothing is left.
+        short = re.fullmatch(r"-[^-o=]*o", token)
+        if short or token in _DOCTOR_VALUES:
+            value = next(remaining, None)
+            if value in rest:
+                rest.remove(value)
     return bool(rest)
 
 
@@ -153,13 +159,12 @@ def sql_statements(words: Sequence[str], tokens: Sequence[str]) -> list[str]:
 
 
 def _sql_text(statement: str) -> str | None:
-    """`statement` lower-cased with strings emptied, backticked names made plain and comments
-    dropped, or ``None`` when it is not one simple statement."""
-    plain = {"string": "''", "name": " x ", "comment": " "}
-    text = _SQL_QUOTED.sub(lambda found: plain[found.lastgroup], statement)
-    text = text.strip().removesuffix(";").strip().lower()
-    unquoted = text.replace("''", "")
-    if re.search(r"--|#|//|/\*|;|\\|['\"`]", unquoted):
+    """`statement` lower-cased with strings emptied and backticked names made plain, or ``None``
+    when it is not one simple statement: a comment, a stray quote or a second statement."""
+    plain = {"string": "''", "name": " x "}
+    body = statement.strip().removesuffix(";")
+    text = _SQL_QUOTED.sub(lambda found: plain[found.lastgroup], body).strip().lower()
+    if re.search(r"--|#|//|/\*|;|\\|['\"`]", text.replace("''", "")):
         return None
     return text
 

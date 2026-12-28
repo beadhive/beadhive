@@ -253,9 +253,10 @@ it has no remote and is never published. See [HUB — the contract](HUB.md#contr
 - `bd connect`, `init`, `dolt set`, `repo add`, `doctor` with a path, and `config set` or
   `set-many` of `dolt.*`, `routing.*` or `repos.*` (`dolt.auto-*` is allowed);
 - a `bd sql` statement that could write elsewhere. Every statement is one statement, with no
-  backslash outside a comment or a backticked name except one that cannot escape a quote. A read
+  comment (`--`, `#`, `//` or `/*` outside quotes), and no backslash outside a backticked name
+  except one that cannot escape a quote. A read
   may name any database. A write is `INSERT`, `UPDATE`, `DELETE` or `REPLACE` (or
-  `CALL DOLT_ADD` / `DOLT_COMMIT`) with no dot outside a number, a string or a comment, so write
+  `CALL DOLT_ADD` / `DOLT_COMMIT`) with no dot outside a number or a string, so write
   columns without a table alias;
 - `--hive` and `--all` after the command, as `bh bd` does.
 

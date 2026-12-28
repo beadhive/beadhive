@@ -101,6 +101,12 @@ REVIEWED = [
     ["sql", "select 'a\\' ; delete from other.issues; -- '"],
     ["sql", "delete from\n-- '\nother.issues"],
     ["sql", "delete from other/* ' */.issues"],
+    ["sql", "select 1 //* x\n; update other.issues set title='CHANGED' -- */"],
+    ["sql", ";#update other.issues set title='VIA2'"],
+    ["repo", "--no-git", "--actor", "add", "dev/x", "/x/hive"],
+    ["doctor", "--output", "-o", "/other", "--fix"],
+    ["doctor", "--actor", "--output", "/other", "--fix"],
+    ["doctor", "-vo", "-o", "/other", "--fix"],
 ]
 
 
@@ -110,6 +116,18 @@ def test_the_reviewed_cases_are_refused(spawned, line):
 
     assert result.exit_code == 1, result.output
     assert spawned == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "select 1 //* x\n; update other.issues set title='CHANGED' -- */",
+        ";#update other.issues set title='VIA2'",
+        "select 1 -- a comment",
+    ],
+)
+def test_a_statement_with_a_comment_is_no_read(statement):
+    assert not guard._is_hq_read(["sql", statement])
 
 
 def test_a_refused_dash_text_says_how_to_write_it(spawned):
@@ -224,8 +242,9 @@ def test_commands_that_reach_another_store_are_refused(spawned, line):
         ["dolt", "push"],
         ["sql", "select `key`, `value` from config"],
         ["sql", "select * from issues where title like '%\\_%'"],
-        ["sql", "-- every issue\nselect * from issues /* all */ # of them"],
-        ["sql", "update `issues` set `title` = 'x' where id = 'hq-1' -- a.b"],
+        ["sql", "select '-- # /* //' from issues;"],
+        ["sql", "update `issues` set `title` = 'x' where id = 'hq-1'"],
+        ["doctor", "-vo", "f.json"],
         ["doctor", "--check", "artifacts"],
         ["doctor", "--output", "f.json"],
         ["doctor", "-o", "f.json"],

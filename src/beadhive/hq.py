@@ -1066,7 +1066,7 @@ def passthrough(args):
 
 def _selector_hint(selector: str) -> str:
     if selector == "sql":
-        return "\n  An HQ write is one statement with no dotted names and no `\\'`."
+        return "\n  An HQ write is one statement with no dotted names, comments or `\\'`."
     if selector.startswith("-") and not selector.startswith("--"):
         return "\n  For text that starts with a dash, write `--description=…`."
     return ""
