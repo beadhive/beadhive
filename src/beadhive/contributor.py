@@ -1117,6 +1117,11 @@ def _hive_name(cwd) -> str:
     return str((entry or {}).get("prefix") or "<hive>")
 
 
+#: Dolt's words for a pull from a remote it reached that has no ``main``: there is no shared state
+#: yet. bd 1.4 says the first; bd 1.3.4, against a store served by a Dolt server, the second.
+_NO_REMOTE_STATE = ("no branches found in remote", 'branch "main" not found on remote')
+
+
 def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
     """Pull the bead state when the store has a remote, and push it where the hive pushes by
     itself; why it failed, or ``""``."""
@@ -1134,9 +1139,10 @@ def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
         res = engine.push_state(cwd, actor=actor, message=f"contrib publish {bead}")
     if res.returncode == 0:
         return ""
-    # Dolt's words for a remote it reached that holds nothing: there is no shared state yet.
-    if verb == "pull" and "no branches found in remote" in f"{res.stdout or ''} {res.stderr or ''}":
-        return ""
+    if verb == "pull":
+        said = f"{res.stdout or ''} {res.stderr or ''}"
+        if any(words in said for words in _NO_REMOTE_STATE):
+            return ""
     return f"the state {verb} failed: {bd.err_line(res) or f'exit {res.returncode}'}"
 
 
