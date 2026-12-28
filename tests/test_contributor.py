@@ -324,17 +324,21 @@ def test_publish_refused_when_not_outbound_candidate(monkeypatch):
 
 
 def test_publish_gated_single_item_flips_state_and_stamps_ref(monkeypatch):
+    from beadhive.bootstrap import tracker
+    from beadhive_plugins.credentials import ResolvedToken
+
     fake = _FakeBd(bead=_outbound_bead(), gate_resolved=True)
     _install_fake(monkeypatch, fake)
-    code, error, message = contributor.publish(
-        "/tmp/hive", "fork-widget-1", "contrib/ann", external_ref="gh-42"
-    )
+    url = "https://github.com/up/widget/issues/7"
+    token = ResolvedToken("planted", "env:GITHUB_TOKEN")
+    monkeypatch.setattr(contributor, "_token_source", lambda cfg: lambda: token)
+    monkeypatch.setattr(tracker, "create_github_issue", lambda **request: url)
+    code, error, message = contributor.publish("/tmp/hive", "fork-widget-1", "contrib/ann")
     assert code == 0, error
-    # Filed via the gated single-item path (never a bare sync).
-    assert fake.did("github", "push", "--issues", "fork-widget-1")
-    assert not fake.did("github", "sync")
+    # bh creates the issue itself: bd is not asked to talk to GitHub.
+    assert not fake.did("github")
     # external_ref stamped for the resolution watch (bh-haak).
-    assert fake.did("update", "fork-widget-1", "--external-ref", "gh-42")
+    assert fake.did("update", "fork-widget-1", "--external-ref", url)
     # Flipped outbound:pending → publish:approved (event-sourced set-state).
     assert fake.did("set-state", "fork-widget-1", "publish=approved")
     assert PUBLISH_APPROVED in message
@@ -373,3 +377,10 @@ def test_guard_bd_raises_on_refusal():
         guard.guard_bd(["github", "sync"], "contrib/ann")
     # allowed path does not raise.
     guard.guard_bd(["github", "pull"], "contrib/ann")
+
+
+def test_the_token_comes_from_the_intake_credential_chain_with_no_plugin_settings(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "planted")
+    token = contributor._token_source({})()
+    assert (token.value, token.source) == ("planted", "env:GITHUB_TOKEN")

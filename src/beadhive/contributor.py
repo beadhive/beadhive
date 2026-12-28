@@ -34,13 +34,17 @@ sanctioned beads-native primitives with ``--actor`` provenance.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from . import bd, bd_cli, config, guard, registry
 from .state import OUTBOUND_PENDING, PUBLISH_APPROVED, is_outbound_candidate
@@ -574,22 +578,32 @@ def unshowable(payload: Payload) -> str:
     return ""
 
 
+def _place(text: str, offset: int) -> str:
+    before = text[:offset]
+    return f"line {before.count(chr(10)) + 1} column {offset - before.rfind(chr(10))}"
+
+
 def scan_payload(payload: Payload, policy, sanitizer) -> tuple[list[str], list[str]]:
-    """``(secret_fields, warnings)``: fields holding a real token shape, which refuses, and what
-    the approver should look at, by field. Neither repeats the matched text."""
+    """``(secrets, warnings)``. A real token shape refuses and is named by field and position,
+    never by its text. A warning names the field and the text the approver should look at."""
     from .modules.intake.domain import leaks
 
     secrets: list[str] = []
     warnings: list[str] = []
     for name, text in (("title", payload.title), ("body", payload.body)):
         found = leaks.check(text, policy, sanitizer=sanitizer)
-        if any(f.kind in (leaks.LeakKind.SECRET, leaks.LeakKind.NO_SANITIZER) for f in found):
-            secrets.append(name)
-        kinds = [_LEAK_NAMES[f.kind.value] for f in found if f.kind.value in _LEAK_NAMES]
-        kinds += ["email address"] * len(_EMAIL.findall(text))
-        kinds += ["private host"] * len(_PRIVATE_HOST.findall(text))
-        kinds += ["invisible character"] * sum(unicodedata.category(ch) == "Cf" for ch in text)
-        warnings += [f"{name}: {kind} ({kinds.count(kind)})" for kind in dict.fromkeys(kinds)]
+        for f in found:
+            if f.kind in (leaks.LeakKind.SECRET, leaks.LeakKind.NO_SANITIZER):
+                secrets.append(f"{name} {_place(text, max(f.start, 0))}")
+        seen = [(_LEAK_NAMES[f.kind.value], f.match) for f in found if f.kind.value in _LEAK_NAMES]
+        seen += [("email address", m.group(0)) for m in _EMAIL.finditer(text)]
+        seen += [("private host", m.group(0)) for m in _PRIVATE_HOST.finditer(text)]
+        seen += [
+            ("invisible character", f"U+{ord(ch):04X}")
+            for ch in text
+            if unicodedata.category(ch) == "Cf"
+        ]
+        warnings += [f"{name}: {kind} `{match[:120]}`" for kind, match in dict.fromkeys(seen)]
     return secrets, warnings
 
 
@@ -688,6 +702,18 @@ def publication_target(cwd) -> tuple[str, str]:
     return repo, ""
 
 
+def _ignored_variables(repo: str) -> list[str]:
+    """A note for each GITHUB_* variable that names another repository than the store does."""
+    owner, name = repo.split("/", 1)
+    wanted = {"GITHUB_OWNER": owner, "GITHUB_REPO": name, "GITHUB_REPOSITORY": repo}
+    return [
+        f"{variable} says `{os.environ[variable]}` and is ignored: the store's "
+        f"github.owner/repo counts ({repo})"
+        for variable, value in wanted.items()
+        if os.environ.get(variable) and os.environ[variable].lower() != value.lower()
+    ]
+
+
 def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
     """``(payload, warnings, refusal)`` for bead ``data`` as it is now."""
     bead = str(data.get("id"))
@@ -698,8 +724,8 @@ def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
             None,
             [],
             (
-                f"{bead} already points at {ref}: bh only creates a new issue, it does not "
-                "update one. Edit the issue upstream."
+                f"{bead} already points at {ref}: updating an issue isn't supported yet, bh only "
+                "creates a new one. Edit the issue upstream."
             ),
         )
     repo, error = publication_target(cwd)
@@ -712,12 +738,13 @@ def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
     from .intake_services import leak_policy
 
     secrets, warnings = scan_payload(payload, leak_policy(config.load()), ScrubSanitizer())
+    warnings += _ignored_variables(repo)
     if secrets:
         return (
             None,
             [],
             (
-                f"{bead} holds what looks like a token or key in: {', '.join(secrets)} — "
+                f"{bead} holds what looks like a token or key at: {', '.join(secrets)} — "
                 "take it out (and rotate it if it was real); nothing was opened or sent"
             ),
         )
@@ -729,12 +756,16 @@ def _resolve_command(cwd, gate_id, reason: str) -> str:
 
 
 def _waiting(cwd, bead: str, gate_id, lead: str, payload: Payload, warnings: list[str]) -> str:
-    warned = "".join(f"\n  Warning, read before approving: {warning}" for warning in warnings)
+    warned = "".join(f"\n    - {warning}" for warning in warnings)
+    if warned:
+        warned = f"\n  Warning, read before approving:{warned}"
     return (
-        f"{lead} What would be published:\n\n{payload.text()}\n{warned}\n"
+        f"{lead}{warned}\nWhat would be made public:\n\n{payload.text()}\n\n"
         f"  The same is on the gate: `bd -C {cwd} show {gate_id}`\n"
-        f"  A human approves it with {_resolve_command(cwd, gate_id, _APPROVE_REASON)}, then "
-        f"run `{config.BINARY_ALIAS} contrib publish` for {bead} again."
+        "  Approving makes this text public, and that cannot be taken back. Only a person may "
+        "approve it, not the agent that asked for the publication.\n"
+        f"  A person approves with {_resolve_command(cwd, gate_id, _APPROVE_REASON)}; then run "
+        f"`{config.BINARY_ALIAS} contrib publish` for {bead} again."
     )
 
 
@@ -878,23 +909,190 @@ def publication_refusal(bead: str, cwd, payload: Payload, warnings: list[str], a
     )
 
 
+# -- the send: at most one create (bh-09jscw) -------------------------------------------------
+# ``publication`` on the bead says how far a send got. "sending" is written before the call, so a
+# process that dies anywhere after it leaves a bead bh will not send again.
+
+_PUBLICATION_KEY = "publication"
+_SENDING, _SENT = "sending", "sent"
+
+
+def _token_source(cfg):
+    """The credential chain the intake outbox uses (``plugins.tracker-github.credential``)."""
+    from . import run
+    from .intake_services import _credential_source_names
+
+    return run.github_token_source(names=_credential_source_names(cfg))
+
+
+def _github_transport():
+    """The ``httpx`` transport to GitHub; None is the network. Tests put a fake here."""
+    return None
+
+
+@contextmanager
+def _publication_lock(cwd, bead: str):
+    """One send of a bead at a time on this host."""
+    path = config.cache_dir() / "publish" / f"{_sha([str(cwd), bead])[:24]}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _publication(data: dict) -> dict:
+    found = (data.get("metadata") or {}).get(_PUBLICATION_KEY)
+    return found if isinstance(found, dict) else {}
+
+
+def _record(cwd, bead: str, document: dict, actor: str) -> str:
+    res = bd_cli.routes(cwd).issue_set_metadata_document(
+        bead, _PUBLICATION_KEY, document, actor=actor
+    )
+    return bd.err_line(res) if res.returncode else ""
+
+
+def _forget(cwd, bead: str) -> str:
+    return f"`bd -C {cwd} update {bead} --unset-metadata {_PUBLICATION_KEY}`"
+
+
+def _unknown(cwd, bead: str, record: dict) -> str:
+    repo, title = record.get("repo", "?"), record.get("title", "?")
+    query = quote(f'is:issue in:title "{title}"')
+    search = f"https://github.com/{repo}/issues?q={query}"
+    return (
+        f"a publication of {bead} to {repo} was started and its result is unknown: the issue may "
+        "exist. bh will not create one again by itself. Check by hand, in this order.\n"
+        f"  1. Search {repo} for the title {title!r}: {search}\n"
+        "     (search can lag a few minutes: look at the newest issues too)\n"
+        f"  2. If it is there: `bd -C {cwd} update {bead} --external-ref <issue url>`, then "
+        f"`bd -C {cwd} set-state {bead} publish=approved --reason published`, then "
+        f"{_forget(cwd, bead)}\n"
+        f"  3. If it is not there: {_forget(cwd, bead)} and run publish again."
+    )
+
+
+def _finish(cwd, data: dict, url: str, actor: str) -> tuple[int, str, str]:
+    """The bookkeeping after an issue exists. Safe to repeat: it creates nothing."""
+    bead = str(data.get("id"))
+    again = "run publish again to finish; it will not create another issue"
+    if data.get("external_ref") != url:
+        upd = bd_cli.routes(cwd).issue_set_external_ref(bead, url, actor=actor, capture=True)
+        if upd.returncode:
+            return 1, f"created {url} but could not record it: {bd.err_line(upd)} — {again}", ""
+    flip = bd_cli.routes(cwd).issue_set_state(
+        bead,
+        _state_arg(PUBLISH_APPROVED),
+        reason=f"filed upstream via {config.BINARY_ALIAS} contrib publish",
+        actor=actor,
+        capture=True,
+    )
+    if flip.returncode:
+        msg = f"created {url} but could not set {PUBLISH_APPROVED}: {bd.err_line(flip)}"
+        return 1, f"{msg} — {again}", ""
+    return 0, "", f"✓ filed {bead} upstream ({url}) → {PUBLISH_APPROVED}"
+
+
+def _earlier_send(cwd, data: dict, actor: str) -> tuple[int, str, str] | None:
+    """What a record of an earlier send says to do instead of sending, or None for no record."""
+    record = _publication(data)
+    bead = str(data.get("id"))
+    if record.get("state") == _SENT and record.get("url"):
+        url = str(record["url"])
+        if PUBLISH_APPROVED in (data.get("labels") or []) and data.get("external_ref") == url:
+            return 1, f"{bead} is already published: {url}", ""
+        return _finish(cwd, data, url, actor)
+    if record:
+        return 1, _unknown(cwd, bead, record), ""
+    return None
+
+
+def _send(cwd, bead: str, payload: Payload, actor: str) -> tuple[int, str, str]:
+    """Create the approved issue, once. Called under the bead's lock."""
+    from beadhive_plugins.credentials import scrub
+
+    from .bootstrap import tracker as tracker_root
+    from .modules.tracker.contracts import (
+        TrackerError,
+        TransientFailure,
+        WriteOutcomeUnknown,
+    )
+
+    if missing := tracker_root.github_create_missing():
+        return 1, f"publishing needs `beadhive[github]` installed ({missing} is missing)", ""
+    try:
+        token = _token_source(config.load())()
+    except Exception:  # noqa: BLE001 - its text may hold a credential; never repeated
+        token = None
+    if token is None:
+        return (
+            1,
+            (
+                "no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or log in with `gh auth login` "
+                "(plugins.tracker-github.credential.sources says which are read). Nothing was sent."
+            ),
+            "",
+        )
+    record = {
+        "state": _SENDING,
+        "repo": payload.repo,
+        "title": payload.title,
+        "digest": payload.digest,
+    }
+    if error := _record(cwd, bead, record, actor):
+        return 1, f"could not record the send on {bead}, so nothing was sent: {error}", ""
+    try:
+        url = tracker_root.create_github_issue(
+            token_source=lambda: token,
+            repo=payload.repo,
+            title=payload.title,
+            body=payload.body,
+            labels=payload.labels,
+            transport=_github_transport(),
+        )
+    except Exception as exc:  # noqa: BLE001 - anything unproven leaves the record in place
+        said = scrub(f"{type(exc).__name__}: {exc}", [token.value])
+        proven = isinstance(exc, TrackerError) and not isinstance(
+            exc, WriteOutcomeUnknown | TransientFailure
+        )
+        if not proven:
+            return 1, f"{said}\n{_unknown(cwd, bead, record)}", ""
+        undone = bd_cli.routes(cwd).issue_unset_metadata(bead, [_PUBLICATION_KEY], actor=actor)
+        if undone.returncode:
+            return 1, f"GitHub refused ({said}); clear {_forget(cwd, bead)}, then run again", ""
+        return 1, f"GitHub refused, nothing was created: {said}", ""
+    if error := _record(cwd, bead, {**record, "state": _SENT, "url": url}, actor):
+        return (
+            1,
+            f"created {url} but could not record it: {error}\n{_unknown(cwd, bead, record)}",
+            "",
+        )
+    data = bd.show(bead, cwd) or {"id": bead}
+    return _finish(cwd, data, url, actor)
+
+
 def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     """File ONE curated outbound bead upstream, behind every gate. The contributor's single write.
 
     Refuses, in order: a non-contributor seat (``guard.publisher_refusal``; the passthrough lets
-    nobody push to GitHub, so this is the one door); an already-published, closed or
-    already-linked bead; content that cannot be shown or holds a token; content no human has
-    approved (:func:`publication_refusal`, which opens the approval and stops). Only then files
-    it, flips ``outbound:pending`` → ``publish:approved``, and stamps ``external_ref`` (gh-#)
-    for the resolution watch (bh-haak). Returns ``(exit, error, message)``."""
+    nobody push to GitHub, so this is the one door); ``external_ref`` (bh sets it itself); an
+    already-published, closed or already-linked bead; content that cannot be shown or holds a
+    token; content no human has approved (:func:`publication_refusal`, which opens the approval
+    and stops). Only then creates the issue, at most once, sets the bead's ``external_ref`` for
+    the resolution watch (bh-haak) and flips ``outbound:pending`` → ``publish:approved``.
+    Returns ``(exit, error, message)``."""
     refusal = guard.publisher_refusal(actor)
     if refusal is not None:
         return 1, refusal, ""
+    if external_ref:
+        return 1, "--external-ref is not taken: bh creates the issue and sets the reference", ""
 
     data = bd.show(bead, cwd)
     if data is None:
         return 1, f"{bead} not found", ""
     bead = str(data.get("id") or bead)  # bd resolves a partial id; the gates name the whole one
+    if done := _earlier_send(cwd, data, actor):
+        return done
     if not is_outbound_candidate(data.get("labels")):
         return (
             1,
@@ -911,36 +1109,16 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     if refusal := publication_refusal(bead, cwd, payload, warnings, actor):
         return 1, refusal, ""
 
-    # Read last: what is sent is read again, and must still be what was approved.
-    latest = bd.show(bead, cwd)
-    final = _sendable(cwd, latest)[0] if latest is not None else None
-    if final is None or final.digest != payload.digest:
-        return 1, f"{bead} changed while it was being published — nothing was sent; run again", ""
-
-    res = bd_cli.routes(cwd).github_push_issue(bead, actor=actor)
-    if res.returncode:
-        return res.returncode, f"upstream push failed: {bd.err_line(res)}", ""
-
-    # Stamp the external_ref (gh-#) so the resolution watch (bh-haak) can follow the filed issue.
-    if external_ref:
-        upd = bd_cli.routes(cwd).issue_set_external_ref(
-            bead, external_ref, actor=actor, capture=True
-        )
-        if upd.returncode:
-            msg = f"filed {bead} but could not stamp external_ref: {bd.err_line(upd)}"
-            return upd.returncode, msg, ""
-
-    # Flip outbound:pending → publish:approved (event-sourced, shared state vocabulary).
-    reason = f"filed upstream via {config.BINARY_ALIAS} contrib publish"
-    flip = bd_cli.routes(cwd).issue_set_state(
-        bead, _state_arg(PUBLISH_APPROVED), reason=reason, actor=actor, capture=True
-    )
-    if flip.returncode:
-        msg = f"filed {bead} but could not flip to {PUBLISH_APPROVED}: {bd.err_line(flip)}"
-        return flip.returncode, msg, ""
-
-    ref = f" ({external_ref})" if external_ref else ""
-    return 0, "", f"✓ filed {bead} upstream{ref} → {PUBLISH_APPROVED}"
+    with _publication_lock(cwd, bead):
+        # Read last: the bead and target again, and they must still be what was approved.
+        latest = bd.show(bead, cwd)
+        if latest is not None and (done := _earlier_send(cwd, latest, actor)):
+            return done
+        final = _sendable(cwd, latest)[0] if latest is not None else None
+        if final is None or final.digest != payload.digest:
+            message = f"{bead} changed while it was being published — nothing was sent; run again"
+            return 1, message, ""
+        return _send(cwd, bead, payload, actor)
 
 
 def _state_arg(label: str) -> str:

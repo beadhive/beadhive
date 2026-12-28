@@ -452,11 +452,6 @@ class CliRoutes:
             text_input=payload,
         )
 
-    def github_push_issue(self, bead: str, *, actor: str = "") -> Any:
-        return self._bd.run(
-            ["github", "push", "--issues", bead], self._cwd, actor=actor, capture=True
-        )
-
     def create_report(
         self,
         title: str,

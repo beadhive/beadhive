@@ -73,7 +73,7 @@ def test_a_token_shape_refuses_by_field_name_and_is_not_repeated():
     secrets, warnings = contributor.scan_payload(
         _payload(description=f"token {planted}"), POLICY, ScrubSanitizer()
     )
-    assert secrets == ["body"]
+    assert secrets == ["body line 1 column 7"]
     assert planted not in str((secrets, warnings))
 
 
@@ -93,7 +93,9 @@ def test_what_the_approver_should_look_at_is_named_by_field():
         "seat name",
         "internal label",
         "email address",
-        "private host (2)",
+        "private host `build.lan`",
+        "private host `192.168.1.9`",
+        "host path `/home/someone/x`",
         "work branch",
         "invisible character",
         "closes an issue",

@@ -280,7 +280,6 @@ def test_named_filing_contributor_and_presentation_routes() -> None:
     routes.comments("bh-1")
     routes.comment_add("bh-1", "body", actor="ops/a")
     routes.import_records("records", actor="plan/a")
-    routes.github_push_issue("bh-1", actor="contrib/a")
     routes.create_report("Title", "bug", "org:o", description="Details", actor="dev/a")
     routes.presentation_show("bh-1", ["--long"])
     routes.presentation_list(["--all"])
@@ -289,7 +288,6 @@ def test_named_filing_contributor_and_presentation_routes() -> None:
         ["comments", "bh-1"],
         ["comments", "add", "bh-1", "body"],
         ["import", "-", "--json"],
-        ["github", "push", "--issues", "bh-1"],
         ["--json", "create", "Title", "--type", "bug", "-l", "org:o", "-d", "Details"],
         ["show", "bh-1", "--long"],
         ["list", "--all"],
@@ -313,22 +311,14 @@ def test_named_filing_contributor_and_presentation_routes() -> None:
     )
     assert bd.calls[3] == (
         "run",
-        ["github", "push", "--issues", "bh-1"],
-        "/hive",
-        "contrib/a",
-        True,
-        None,
-    )
-    assert bd.calls[4] == (
-        "run",
         ["--json", "create", "Title", "--type", "bug", "-l", "org:o", "-d", "Details"],
         "/hive",
         "dev/a",
         True,
         None,
     )
-    assert bd.calls[5] == ("run", ["show", "bh-1", "--long"], "/hive", "", True, None)
-    assert bd.calls[6] == ("run", ["list", "--all"], "/hive", "", True, None)
+    assert bd.calls[4] == ("run", ["show", "bh-1", "--long"], "/hive", "", True, None)
+    assert bd.calls[5] == ("run", ["list", "--all"], "/hive", "", True, None)
 
 
 def test_public_snapshot_route_is_narrow_and_shared_with_the_root_contract() -> None:

@@ -263,6 +263,18 @@ def _github_adapter(request: TrackerAdapterRequest) -> object:
     )
 
 
+def github_create_missing() -> str:
+    """The third-party module ``bh contrib publish`` still needs installed, or ``""``."""
+    return "githubkit" if _module_missing("githubkit") else ""
+
+
+def create_github_issue(**request: Any) -> str:
+    """Create one public GitHub issue and return its URL (``bh contrib publish``; the plugin
+    package is imported only here, when something is actually sent)."""
+    module = import_module("beadhive_tracker_github.adapter.issue_create")
+    return module.create_issue(**request)
+
+
 def _pacing(request: TrackerAdapterRequest) -> dict[str, Any]:
     """The pacer's two seams, passed only when the host wired them (a factory built before
     ``bh-eqtxv`` takes neither)."""

@@ -1,7 +1,7 @@
-"""The publication gate of ``contributor.publish`` on a real bd store (bh-zy6drl).
+"""The publication gate of ``contributor.publish`` on a real bd store (bh-zy6drl, bh-09jscw).
 
-The push is the one thing replaced: every ``bd github`` call is recorded here and never
-reaches bd, and no tracker token is in the environment."""
+GitHub is the one thing replaced: a fake behind the adapter's HTTP seam records every request,
+the token is a planted one, and any ``bd github`` call is a failure."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import json
 import shutil
 from collections import namedtuple
 
+import httpx
 import pytest
 
 from beadhive import contributor
 from beadhive.state import OUTBOUND_PENDING
+from beadhive_plugins.credentials import ResolvedToken
 from harness.beads import bd
 from harness.server_store import store_template, stores
 
@@ -26,10 +28,36 @@ Completed = namedtuple("Completed", "returncode stdout stderr")
 SEAT = "contrib/ann"
 
 
+TOKEN = "ghp_" + "P" * 36  # planted
+
+
+class Killed(BaseException):
+    """The process dies here: nothing catches it and nothing is tidied up."""
+
+
+class FakeGitHub:
+    """github.com behind the adapter's ``httpx`` seam."""
+
+    def __init__(self):
+        self.requests: list[httpx.Request] = []
+        self.answer = None  # a callable for the next request only, else a new issue
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        answer, self.answer = self.answer, None
+        if answer is not None:
+            return answer(request)
+        url = f"https://github.com/up/widget/issues/{len(self.requests)}"
+        return httpx.Response(201, json={"html_url": url})
+
+    def sent(self) -> list[dict]:
+        return [json.loads(request.content) for request in self.requests]
+
+
 class Hive:
-    def __init__(self, path, pushed):
+    def __init__(self, path, github):
         self.path = path
-        self.pushed = pushed
+        self.github = github
 
     def _new(self, *args: str) -> str:
         out = bd(*args, "--json", cwd=self.path, capture=True).stdout
@@ -67,6 +95,10 @@ class Hive:
     def show(self, issue: str) -> str:
         return bd("show", issue, cwd=self.path, capture=True).stdout
 
+    def data(self, bead: str) -> dict:
+        (row,) = json.loads(bd("show", bead, "--json", cwd=self.path, capture=True).stdout)
+        return row
+
     def publish(self, bead: str) -> tuple[int, str]:
         code, error, _message = contributor.publish(self.path, bead, SEAT)
         return code, error
@@ -74,15 +106,24 @@ class Hive:
 
 @pytest.fixture
 def hive(tmp_path, tmp_path_factory, monkeypatch):
-    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+    for name in (
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_OWNER",
+        "GITHUB_REPO",
+        "GITHUB_REPOSITORY",
+    ):
         monkeypatch.delenv(name, raising=False)
-    pushed: list[list[str]] = []
+    github = FakeGitHub()
+    token = ResolvedToken(TOKEN, "env:GITHUB_TOKEN")
+    monkeypatch.setattr(contributor, "_token_source", lambda cfg: lambda: token)
+    monkeypatch.setattr(
+        contributor, "_github_transport", lambda: httpx.MockTransport(github.handle)
+    )
     real = contributor.bd.run
 
     def run(args, cwd, **kwargs):
-        if args[:1] == ["github"]:
-            pushed.append(list(args))
-            return Completed(0, "", "")
+        assert args[:1] != ["github"], args
         return real(args, cwd, **kwargs)
 
     monkeypatch.setattr(contributor.bd, "run", run)
@@ -91,20 +132,36 @@ def hive(tmp_path, tmp_path_factory, monkeypatch):
         store.pin_ambient_port(monkeypatch)
         for key, value in (("github.owner", "up"), ("github.repo", "widget")):
             bd("config", "set", key, value, cwd=store.path, capture=True)
-        yield Hive(store.path, pushed)
+        yield Hive(store.path, github)
 
 
 def _refused(hive: Hive, bead: str) -> str:
     code, error = hive.publish(bead)
-    assert (code, hive.pushed) == (1, []), error
+    assert (code, hive.github.requests) == (1, []), error
     return error
 
 
-def test_an_approved_gate_pushes_exactly_this_bead(hive):
+def test_an_approved_gate_creates_exactly_the_approved_issue(hive):
     bead = hive.bead()
     hive.resolve(hive.bh_gate(bead), "approved")
     assert hive.publish(bead) == (0, "")
-    assert hive.pushed == [["github", "push", "--issues", bead]]
+    (request,) = hive.github.requests
+    assert (request.method, str(request.url)) == (
+        "POST",
+        "https://api.github.com/repos/up/widget/issues",
+    )
+    assert request.headers["authorization"].endswith(TOKEN)
+    assert hive.github.sent() == [
+        {
+            "title": "upstream crash",
+            "body": "It crashes.",
+            "labels": ["type::task", "priority::medium"],
+        }
+    ]
+    data = hive.data(bead)
+    assert data["external_ref"] == "https://github.com/up/widget/issues/1"
+    assert "publish:approved" in data["labels"]
+    assert data["metadata"]["publication"]["state"] == "sent"
 
 
 @pytest.mark.parametrize("reason", ["approved by releaser/bo", "  APPROVED ", "Approved by ann"])
@@ -229,13 +286,13 @@ def test_a_token_opens_no_approval(hive):
 def test_warnings_reach_the_approver(hive):
     bead = hive.bead(body="see /home/someone/x")
     _title, warnings = hive.comments(hive.bh_gate(bead))
-    assert "body: host path (1)" in warnings
+    assert "body: host path `/home/someone/x`" in warnings
 
 
 def test_a_bead_already_linked_upstream_is_not_updated(hive):
     bead = hive.bead()
     hive.edit(bead, "--external-ref", "https://github.com/up/widget/issues/3")
-    assert "does not update one" in _refused(hive, bead)
+    assert "isn't supported yet" in _refused(hive, bead)
 
 
 def test_an_approval_is_withdrawn_by_reopening_not_by_closing_again(hive):
@@ -366,7 +423,7 @@ def test_the_newest_publication_gate_decides(hive, monkeypatch, older, newer, pu
     hive.resolve(second, newer)
     _at(monkeypatch, {first: "2026-01-01T00:00:00Z", second: "2026-01-02T00:00:00Z"})
     assert (hive.publish(bead)[0] == 0) is pushes
-    assert bool(hive.pushed) is pushes
+    assert bool(hive.github.requests) is pushes
 
 
 @pytest.mark.parametrize("stamp", ["2026-01-01T00:00:00Z", "", "soon", None])
@@ -415,10 +472,10 @@ def test_after_the_gates_only_the_content_is_read_again_before_the_push(hive, mo
 
     monkeypatch.setattr(contributor.bd, "run", recorded)
     assert hive.publish(bead) == (0, "")
-    push = calls.index(["github", "push", "--issues", bead])
-    last_gates = max(i for i, call in enumerate(calls[:push]) if call[:2] == ["gate", "list"])
-    # what the gate showed, the bead again, the target again: nothing else
-    assert [call[0] for call in calls[last_gates + 1 : push]] == ["comments", "show", "config"]
+    last_gates = max(i for i, call in enumerate(calls) if call[:2] == ["gate", "list"])
+    # what the gate showed, the bead again, the target again, then the record of the send
+    after = [call[0] for call in calls[last_gates + 1 :]]
+    assert after[:4] == ["comments", "show", "config", "update"]
 
 
 def test_an_edit_between_the_approval_check_and_the_push_sends_nothing(hive, monkeypatch):
@@ -439,4 +496,178 @@ def test_a_partial_id_is_checked_and_pushed_as_the_bead_it_names(hive):
     bead = hive.bead()
     hive.resolve(hive.bh_gate(bead), "approved")
     assert hive.publish(bead.split("-", 1)[1]) == (0, "")
-    assert hive.pushed == [["github", "push", "--issues", bead]]
+    assert hive.data(bead)["external_ref"] == "https://github.com/up/widget/issues/1"
+
+
+# ---- the send: at most one create ---------------------------------------------------------
+
+
+def _approved(hive: Hive) -> str:
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    return bead
+
+
+def _die(*_args, **_kwargs):
+    raise Killed
+
+
+def _die_at(monkeypatch, *head: str) -> None:
+    run = contributor.bd.run
+
+    def dying(args, cwd, **kwargs):
+        if list(args[: len(head)]) == list(head) or (head[0] in args and head[0].startswith("-")):
+            raise Killed
+        return run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", dying)
+
+
+def _killed(hive: Hive, bead: str) -> None:
+    with pytest.raises(Killed):
+        hive.publish(bead)
+
+
+def test_killed_before_the_call_a_rerun_creates_nothing(hive):
+    bead = _approved(hive)
+    hive.github.answer = _die  # "sending" is written, the request never gets there
+    _killed(hive, bead)
+    assert hive.data(bead)["metadata"]["publication"]["state"] == "sending"
+    code, error = hive.publish(bead)
+    assert (code, len(hive.github.requests)) == (1, 1), error
+    assert "result is unknown" in error and "Search up/widget" in error
+
+
+def test_killed_before_the_result_is_recorded_a_rerun_creates_nothing(hive, monkeypatch):
+    bead = _approved(hive)
+    record = contributor._record
+
+    def dies_on_sent(cwd, name, document, actor):
+        if document["state"] == "sent":
+            raise Killed
+        return record(cwd, name, document, actor)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(contributor, "_record", dies_on_sent)
+        _killed(hive, bead)
+    code, error = hive.publish(bead)
+    assert (code, len(hive.github.requests)) == (1, 1), error
+    assert "result is unknown" in error
+
+
+@pytest.mark.parametrize("dies_on", ["--external-ref", "set-state"])
+def test_killed_after_the_result_is_recorded_a_rerun_only_finishes(hive, monkeypatch, dies_on):
+    bead = _approved(hive)
+    with monkeypatch.context() as patched:
+        _die_at(patched, dies_on)
+        _killed(hive, bead)
+    assert hive.publish(bead) == (0, "")
+    assert len(hive.github.requests) == 1
+    data = hive.data(bead)
+    assert data["external_ref"] == "https://github.com/up/widget/issues/1"
+    assert "publish:approved" in data["labels"]
+    code, error = hive.publish(bead)
+    assert (code, len(hive.github.requests)) == (1, 1)
+    assert "already published: https://github.com/up/widget/issues/1" in error
+
+
+def _status(code: int, **headers):
+    return lambda _request: httpx.Response(code, json={"message": f"no {TOKEN}"}, headers=headers)
+
+
+def _drop(request):
+    raise httpx.ReadTimeout("gone", request=request)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _status(500),
+        _status(502),
+        _drop,
+        _status(301, location="https://api.github.com/elsewhere"),
+        lambda _request: httpx.Response(201, json={"number": 3}),
+        lambda _request: httpx.Response(201, content=b"<html>"),
+    ],
+    ids=["500", "502", "timeout", "redirect", "no-url", "unreadable"],
+)
+def test_an_unknown_result_is_never_retried(hive, answer):
+    bead = _approved(hive)
+    hive.github.answer = answer
+    for _run in range(2):
+        code, error = hive.publish(bead)
+        assert (code, len(hive.github.requests)) == (1, 1), error
+        assert "result is unknown" in error and TOKEN not in error
+    # the last hand step, when the search finds nothing
+    bd("update", bead, "--unset-metadata", "publication", cwd=hive.path, capture=True)
+    assert hive.publish(bead) == (0, "")
+    assert len(hive.github.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_status(401), _status(403), _status(404), _status(422), _status(429, **{"retry-after": "1"})],
+    ids=["401", "403", "404", "422", "rate-limit"],
+)
+def test_a_refusal_by_github_leaves_the_bead_sendable(hive, answer):
+    bead = _approved(hive)
+    hive.github.answer = answer
+    code, error = hive.publish(bead)
+    assert (code, len(hive.github.requests)) == (1, 1), error  # one request, no resend
+    assert "nothing was created" in error and TOKEN not in error
+    assert "publication" not in (hive.data(bead).get("metadata") or {})
+    assert hive.publish(bead) == (0, "")
+
+
+@pytest.mark.parametrize("source", [lambda: None, _die], ids=["none", "fails"])
+def test_without_a_token_nothing_is_recorded(hive, monkeypatch, source):
+    bead = _approved(hive)
+
+    def failing():
+        if source is _die:
+            raise RuntimeError(f"helper said {TOKEN}")
+        return None
+
+    monkeypatch.setattr(contributor, "_token_source", lambda cfg: failing)
+    error = _refused(hive, bead)
+    assert "no GitHub token" in error and TOKEN not in error
+    assert "publication" not in (hive.data(bead).get("metadata") or {})
+
+
+def test_without_githubkit_nothing_is_recorded(hive, monkeypatch):
+    from beadhive.bootstrap import tracker
+
+    bead = _approved(hive)
+    monkeypatch.setattr(tracker, "github_create_missing", lambda: "githubkit")
+    assert "beadhive[github]" in _refused(hive, bead)
+    assert "publication" not in (hive.data(bead).get("metadata") or {})
+
+
+def test_a_send_started_meanwhile_is_not_repeated(hive, monkeypatch):
+    bead = _approved(hive)
+    real = contributor.publication_refusal
+
+    def sent_meanwhile(*args):
+        refusal = real(*args)
+        record = {"state": "sending", "repo": "up/widget", "title": "upstream crash"}
+        assert contributor._record(hive.path, bead, record, SEAT) == ""
+        return refusal
+
+    monkeypatch.setattr(contributor, "publication_refusal", sent_meanwhile)
+    assert "result is unknown" in _refused(hive, bead)
+
+
+def test_an_external_ref_is_not_taken(hive):
+    bead = _approved(hive)
+    code, error, _message = contributor.publish(hive.path, bead, SEAT, external_ref="gh-42")
+    assert (code, hive.github.requests) == (1, [])
+    assert "bh creates the issue and sets the reference" in error
+
+
+def test_a_variable_naming_another_repository_is_said_to_be_ignored(hive, monkeypatch):
+    monkeypatch.setenv("GITHUB_OWNER", "someone-else")
+    bead = hive.bead()
+    error = _refused(hive, bead)
+    assert "GITHUB_OWNER says `someone-else` and is ignored" in error
+    assert error.index("Warning") < error.index("What would be made public")
+    assert "cannot be taken back" in error and "Only a person may approve" in error
