@@ -72,15 +72,21 @@ SECURITY_GATE_MARKER = "security:"
 RELEASE_HOLD_GATE_MARKER = "release-hold:"
 
 
+def _gate_is(gate, kind: str) -> bool:
+    """Ask the one gate classifier (:mod:`beadhive_core.gates`). The holds are tested in order,
+    security first, so a gate carrying two markers is only the stricter one."""
+    if not isinstance(gate, dict):
+        return False
+    return kind == importlib.import_module("beadhive_core.gates").classify_gate(
+        str(gate.get("description") or ""), reason=str(gate.get("reason") or "")
+    )
+
+
 def is_release_hold_gate(gate) -> bool:
     """True when a bd gate dict is a `release-hold:` gate — matched on the `release-hold:` marker in
     its reason/description (parallel to `is_security_gate`). Tolerant of the two bd shapes: a
     top-level `reason` field and the `reason: …` tail in `description`."""
-    if not isinstance(gate, dict):
-        return False
-    reason = str(gate.get("reason") or "").lower()
-    desc = str(gate.get("description") or "").lower()
-    return RELEASE_HOLD_GATE_MARKER in reason or f"reason: {RELEASE_HOLD_GATE_MARKER}" in desc
+    return _gate_is(gate, "release-hold")
 
 
 # Intake plane (external-intake-module-adr.md section 7): an `intake-hold:` gate holds a bound
@@ -94,22 +100,14 @@ def is_intake_hold_gate(gate) -> bool:
     """True when a bd gate dict is an `intake-hold:` gate — matched on the `intake-hold:` marker in
     its reason/description (parallel to `is_release_hold_gate`). Tolerant of the two bd shapes: a
     top-level `reason` field and the `reason: …` tail in `description`."""
-    if not isinstance(gate, dict):
-        return False
-    reason = str(gate.get("reason") or "").lower()
-    desc = str(gate.get("description") or "").lower()
-    return INTAKE_HOLD_GATE_MARKER in reason or f"reason: {INTAKE_HOLD_GATE_MARKER}" in desc
+    return _gate_is(gate, "intake-hold")
 
 
 def is_security_gate(gate) -> bool:
     """True when a bd gate dict is an Assurance `security:*` gate — matched on the `security:`
     marker in its reason/description (parallel to the review gate's `reason: review`). Tolerant of
     the two bd shapes: a top-level `reason` field and the `reason: …` tail in `description`."""
-    if not isinstance(gate, dict):
-        return False
-    reason = str(gate.get("reason") or "").lower()
-    desc = str(gate.get("description") or "").lower()
-    return SECURITY_GATE_MARKER in reason or f"reason: {SECURITY_GATE_MARKER}" in desc
+    return _gate_is(gate, "security")
 
 
 # Control-plane HQ-registry write partitioning (roles/RBAC matrix §2.1, bead .36). The Head Office

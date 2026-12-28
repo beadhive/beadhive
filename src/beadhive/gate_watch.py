@@ -18,6 +18,7 @@ or flood the loop.
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -30,9 +31,6 @@ _LOG = log.get_logger(__name__)
 #: A raising hook is retried on this many passes in total before the resolution is dropped.
 MAX_ATTEMPTS = 3
 
-# A convention review gate's reason marker (`bh:review <sha>`, legacy bare `review <sha>`); the
-# same shape `work_logic.is_review_gate_desc` selects, kept local so this module stays a leaf.
-_REVIEW_REASON = re.compile(r"reason: (?:bh:)?review [0-9a-f]{7,40}\b")
 _BLOCKING = re.compile(r"blocking ([A-Za-z0-9][A-Za-z0-9._-]*)")
 _BATCH = re.compile(r"batch \S+: ([^\n]+)")
 _BEAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -87,10 +85,17 @@ class GateWatcher:
     def pending(self) -> list[GateResolution]:
         """Every resolved review gate (one per guarded bead) not yet delivered or dropped."""
         out: list[GateResolution] = []
+        classify = importlib.import_module("beadhive_core.gates").classify_gate
         for row in self._read_gates():
             description = str(row.get("description") or "")
-            if str(row.get("status") or "") != "closed" or not _REVIEW_REASON.search(
-                description.lower()
+            if (
+                str(row.get("status") or "") != "closed"
+                or classify(
+                    description,
+                    reason=str(row.get("reason") or ""),
+                    await_type=str(row.get("await_type") or ""),
+                )
+                != "review"
             ):
                 continue
             if str(row.get("closed_at") or "") < self._since:

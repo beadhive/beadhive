@@ -545,6 +545,7 @@ def submit_group(cfg, hive, group_arg, as_, after_gate=None):
         typer.echo(f"✗ {msg} — self-refine before submitting the batch", err=True)
         raise typer.Exit(1)
 
+    work_logic.refuse_unsubmittable(members[0], head_sha, main, config.review_gate(cfg, entry))
     rc = _validate_group_checkout(
         entry,
         cfg,
@@ -594,7 +595,10 @@ def submit_group(cfg, hive, group_arg, as_, after_gate=None):
     # regex classifies it as review) and every member id is named in the reason (so the one gate is
     # description-visible to review_gates(m) for each member — approve on any member resolves it).
     reason = f"bh:review {sha} batch {group}: {', '.join(members)}"
-    work_logic.ensure_review_gate(main, members[0], sha, gate, reason=reason)
+    done = "validation ran and any backup push and member commit linkage stand"
+    if gate.startswith("gh:"):
+        done += f", and {branch} was pushed"
+    work_logic.ensure_review_gate(main, members[0], sha, gate, reason=reason, done=done)
     for m in members:
         sres = bd_cli.routes(main).issue_set_state(
             m, "review=pending", reason=f"submitted {sha} (batch {group})"

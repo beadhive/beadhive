@@ -373,6 +373,9 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     actor, data = api._resolve_submit_actor(cfg, entry, target, bead, main, as_, hive)
     api._guard_claim_fence(cfg, entry, target, hive)
     base = api._guard_submit_ready(entry, target, branch, bead, cfg, data)
+    api.work_logic.refuse_unsubmittable(
+        bead, api.worktree.head_sha(target), main, api.config.review_gate(cfg, entry)
+    )
     api._warn_submit_release_hint(bead, main, entry, branch, base, data)
     override = None
     if override_validation:
@@ -757,20 +760,28 @@ def impl__open_submit_gate(api, cfg, entry, bead, branch, main, sha, actor="", h
     opens_pr = _submit_opens_pr(entry, gate)
     if opens_pr:
         impl__guard_submit_pr_capable(api, entry)
+    done = "validation ran and any backup push stands"
     if gate.startswith("gh:") or str(entry.get("kind", "")) == "external":
         remote = api.config.push_remote(cfg, entry)
         api._guard_fork_remote(entry, remote)
         if api.worktree.push_branch(entry, branch, remote) != 0:
             api.typer.echo("✗ failed to push branch for review — nothing submitted", err=True)
             raise api.typer.Exit(1)
+        done += f", and {branch} was pushed to {remote}"
     if not opens_pr:
-        reuse = api.work_logic.ensure_review_gate(main, bead, sha, gate)
+        reuse = api.work_logic.ensure_review_gate(main, bead, sha, gate, done=done)
         _mark_submitted(api, cfg, hive, entry, main, bead, sha, actor, reuse)
         return (gate, reuse)
     pr = impl__open_submit_pr(api, cfg, entry, main, bead, branch)
     ref = api._pr_ref(pr)
     reuse = api.work_logic.ensure_review_gate(
-        main, bead, sha, gate, reason=f"bh:review {sha} {ref}", await_id=str(pr["number"])
+        main,
+        bead,
+        sha,
+        gate,
+        reason=f"bh:review {sha} {ref}",
+        await_id=str(pr["number"]),
+        done=f"{done}, and {ref} is open (a resubmit adopts it)",
     )
     # The PR is now the bead's landing vehicle: record the same `landing=pr-pending` condition
     # the merge/finish PR path records, so `work land` completes it once GitHub merges the PR.

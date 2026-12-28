@@ -677,3 +677,9 @@ def test_real_workstream_verifies_and_starts_without_parent_gate_on_child_epic(w
         ).exit_code
         == 0
     )
+
+
+def test_a_hold_that_mentions_a_kickoff_is_not_the_kickoff_gate():
+    head = "Ad-hoc gate blocking epic-1\n\nReason: "
+    assert plan._names_kickoff_for(f"{head}kickoff epic-1", "epic-1")
+    assert not plan._names_kickoff_for(f"{head}security: kickoff epic-1 leaks", "epic-1")

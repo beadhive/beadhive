@@ -32,6 +32,7 @@ from . import (
     registry,
     state,
     validate,
+    work_logic,
 )
 from .identity import resolve_actor, workspace_identity
 
@@ -644,7 +645,8 @@ def _check_kickoff_state(epic_id: str, kickoff_states: dict[str, str]) -> list[s
 
 
 def _names_kickoff_for(desc, epic_id: str) -> bool:
-    """True iff `desc` is a kickoff-gate description for THIS epic, not for a nested one.
+    """True iff `desc` is a kickoff-gate description for THIS epic, not for a nested one. A hold
+    that mentions a kickoff is not one (`work_logic.gate_class`): approval never resolves it.
 
     The description contract is `kickoff <epic>` (see
     `beadhive_bd_cli.CliPlanningGates.create_kickoff_gate`), and the marker was
@@ -660,7 +662,13 @@ def _names_kickoff_for(desc, epic_id: str) -> bool:
     a kickoff gate) and anchors the id through `bd.names_bead`, the same selector the other three
     mirrors use, so the id matches as a whole token rather than a prefix."""
     text = str(desc or "")
-    return "kickoff " in text and bd.names_bead(text, epic_id)
+    if "kickoff " not in text or not bd.names_bead(text, epic_id):
+        return False
+    lowered = text.lower()
+    # `work start` reads kickoff gates: only one that could be a hold pays for the classifier.
+    if "security:" not in lowered and "-hold:" not in lowered:
+        return True
+    return work_logic.gate_class({"description": text}) == "kickoff"
 
 
 def _ungated_roots(epic_id: str, issues: list[dict], cwd) -> list[str] | None:

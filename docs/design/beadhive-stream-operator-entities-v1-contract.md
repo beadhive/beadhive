@@ -172,10 +172,12 @@ unlinked aggregate gate is omitted and marked partial, not serialized with a gue
 The provider calls the shared `work_logic._gate_kind` classifier with the complete gate row;
 it does not reimplement marker recognition. Its result maps to the public enum as follows:
 
-1. `review` remains `review`. The current marker is exactly `bh:review <sha>` after a
-   case-insensitive
-   `Reason:` prefix, where `<sha>` is 7–40 hexadecimal characters. The legacy bare
-   `review <sha>` marker remains recognized for existing gates.
+1. `review` remains `review`. The current marker is exactly `bh:review <sha>` (7–40 lowercase
+   hexadecimal characters) as the whole reason of a `human`, `timer`, `gh:run` or `gh:pr` gate; the
+   classifier is `beadhive_core.gates`, and the match is case-sensitive. The legacy bare
+   `review <sha>` marker is still recognized. `work submit` also writes `bh:review <sha> batch
+   <group>: <members>` (on a gate blocking a member) and `bh:review <sha> PR #<n> [<url>]` (on a
+   `gh:pr` gate). No other wording is a review gate, and the hold markers are tested first.
 2. `security` remains `security`.
 3. `kickoff` remains `kickoff`.
 4. `release-hold` maps explicitly to `other` in v1.

@@ -65,8 +65,8 @@ review**: the merge path already refuses to land while **any** gate naming the b
 change lands only when **both** the review gate **and** the security gate have cleared.
 
 - **Distinguishable from review/kickoff.** A security gate is identified by a `security:` marker in
-  its bd-gate reason (parallel to the review gate being matched on `reason: review`), so it is never
-  confused with the review or kickoff gates.
+  its bd-gate reason and tested before every other kind, so it is never taken for a review or kickoff
+  gate, even when its reason also quotes a `bh:review <sha>`.
 - **Warden-only to resolve.** Only a `warden/<name>` seat may **resolve** a `security:*` gate. The
   security + policy verdict cannot be self-cleared by the change's author or reviewer — a non-warden
   actor targeting a security gate is refused, and the merge stays blocked until a warden signs off.
