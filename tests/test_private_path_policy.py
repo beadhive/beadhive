@@ -583,6 +583,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # User/workspace config paths, never repository-private state.
     | _owned("config.py", "env_file", ".env")
     | _owned("config_services.py", "archive_dir", ".archived")
+    # Read-only presence check of the HQ folder (bh-73dtoo): an HQ that lost its registration
+    # is told from a host that never had one by the Git and bd stores in it.
+    | _owned("config_services.py", "hq_folder_present", ".beads", ".git")
     | _owned("daemon_platform.py", "_systemd_user_dir", ".config")
     | _owned("identity.py", "_legacy_workspace_populated", ".git")
     | _owned("dispatch_supervisor.py", "_systemd_user_dir", ".config")
