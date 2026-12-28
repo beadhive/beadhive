@@ -464,31 +464,53 @@ def _hq_address(*, stated: str, auto: bool, dry_run: bool) -> str:
     ``--dry-run``, when a terminal would be asked. Raises :class:`HqAddressRefused` otherwise."""
     cfg = _cfg_or_none()
     if _central_hq(cfg):
+        if stated:
+            typer.echo("the answers file's hq.remote is not used: this host uses a central HQ")
         return ""
     saved = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
     if saved and stated and saved != stated:
-        raise HqAddressRefused(
-            f"two different HQ addresses: config hq.remote is {saved!r} and the answers file "
-            f"says {stated!r}. Make them agree; nothing was changed or contacted.",
-            code=2,
-        )
+        raise _conflict(f"config hq.remote is {hq.shown_address(saved)!r}", stated)
     address = saved or stated
-    if not address:
-        if hq.hq_origin():
-            return ""
-        if auto or not sys.stdin.isatty():
-            raise HqAddressRefused(hq.no_address_message())
-        if dry_run:
-            return ""
-        address = hq.ask_remote()
-        if not address:
-            raise HqAddressRefused(hq.no_address_message())
-    if address != saved:
+    origin = ""
+    if stated or not address:
+        if stated:
+            _require_valid(stated)
         try:
-            hq._remote_urls(address)
-        except ValueError as exc:
-            raise HqAddressRefused(f"{exc}; nothing was changed or contacted.", code=2) from None
+            origin = hq.hq_origin()
+        except hq.HqOriginUnreadable as exc:
+            raise HqAddressRefused(
+                f"an HQ is at {config.hq_dir()} but its origin cannot be read: {exc}\n"
+                "  Nothing was changed or contacted."
+            ) from None
+    if stated and origin and not hq.same_repository(stated, origin):
+        raise _conflict(f"the HQ already here has origin {hq.shown_address(origin)!r}", stated)
+    if address or origin:
+        return address
+    if auto or not sys.stdin.isatty():
+        raise HqAddressRefused(hq.no_address_message())
+    if dry_run:
+        return ""
+    address = hq.ask_remote()
+    if not address:
+        raise HqAddressRefused(hq.no_address_message())
+    _require_valid(address)
     return address
+
+
+def _conflict(here: str, stated: str) -> HqAddressRefused:
+    return HqAddressRefused(
+        f"two different HQ addresses: {here} and the answers file says "
+        f"{hq.shown_address(stated)!r}. Make them agree; nothing was changed or contacted.",
+        code=2,
+    )
+
+
+def _require_valid(address: str) -> None:
+    """Refuse what `hq clone` could not use, so it is never saved (credentials included)."""
+    try:
+        hq._remote_urls(address)
+    except ValueError as exc:
+        raise HqAddressRefused(f"{exc}; nothing was changed or contacted.", code=2) from None
 
 
 # ---- step 3: hq.remote (persist the stated address) ---------------------------
@@ -500,9 +522,14 @@ def _step_hq_remote(*, dry_run: bool, address: str = "") -> StepResult:
         return StepResult("hq.remote", "skipped", "central config binding selected")
     explicit = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
     if explicit:
-        return StepResult("hq.remote", "skipped", f"already set: {explicit}")
-    if origin := hq.hq_origin():
-        return StepResult("hq.remote", "skipped", f"HQ already here, origin {origin}")
+        return StepResult("hq.remote", "skipped", f"already set: {hq.shown_address(explicit)}")
+    try:
+        origin = hq.hq_origin()
+    except hq.HqOriginUnreadable:
+        origin = ""
+    if origin:
+        shown = hq.shown_address(origin)
+        return StepResult("hq.remote", "skipped", f"HQ already here, origin {shown}")
     if dry_run:
         detail = f"would set hq.remote = {address}" if address else "would ask for the HQ address"
         return StepResult("hq.remote", "would", detail)
@@ -554,16 +581,17 @@ def _step_hq_clone(*, dry_run: bool, address: str = "") -> StepResult:
         remote = remote or address
     if not remote:
         return StepResult("hq clone", "skipped", "no hq.remote set yet — see the step above")
+    shown = hq.shown_address(remote)
     if dry_run:
-        return StepResult("hq clone", "would", f"would clone HQ from {remote} → {hq_dir}")
+        return StepResult("hq clone", "would", f"would clone HQ from {shown} → {hq_dir}")
 
     try:
         hq.clone(auto=True)  # remote is already resolved+persisted above — never re-prompt
     except typer.Exit:
-        return StepResult("hq clone", "failed", f"clone from {remote} failed — see output above")
+        return StepResult("hq clone", "failed", f"clone from {shown} failed — see output above")
 
     dropped = _reconcile_host_config_after_clone()
-    detail = f"cloned HQ from {remote} → {hq_dir}"
+    detail = f"cloned HQ from {shown} → {hq_dir}"
     if dropped:
         detail += f"; reconciled stale fleet-shaped host key(s): {', '.join(dropped)}"
     return StepResult("hq clone", "done", detail)

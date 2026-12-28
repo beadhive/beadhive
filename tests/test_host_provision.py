@@ -2462,3 +2462,100 @@ def test_cli_hands_the_answers_file_address_to_provision(monkeypatch, tmp_path):
 
     assert result.exit_code == 0, result.output
     assert seen["hq_remote"] == "acme/our-hq"
+
+
+_CREDENTIALED = "https://bot:PLANTED@example.invalid/acme/two"
+
+
+def _files_holding(text: str) -> list:
+    root = config.home()
+    return [p for p in root.rglob("*") if p.is_file() and text.encode() in p.read_bytes()]
+
+
+@pytest.mark.parametrize("saved", ["", "acme/one-hq"])
+def test_a_credentialed_answers_address_is_refused_unprinted_and_unsaved(tmp_path, caplog, saved):
+    if saved:
+        _save_address(saved)
+    answers = tmp_path / "answers.yaml"
+    answers.write_text(f"role: viewer\nhq.remote: {_CREDENTIALED}\n")
+
+    result = runner.invoke(app, ["host", "provision", "--answers", str(answers)])
+
+    assert result.exit_code == 2, result.output
+    assert "PLANTED" not in result.output + caplog.text
+    assert _files_holding("PLANTED") == []
+
+
+def test_a_credentialed_typed_address_is_refused_and_unsaved(monkeypatch):
+    _terminal(monkeypatch, _CREDENTIALED)
+    ran = _record_steps(monkeypatch)
+
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer")
+
+    assert exc.value.code == 2 and ran == [] and "PLANTED" not in str(exc.value)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_no_line_about_a_saved_credentialed_address_prints_it(monkeypatch, dry_run):
+    _save_address(_CREDENTIALED)
+
+    def fake_clone(**_k):
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(host_provision.hq, "clone", fake_clone)
+
+    steps = [
+        host_provision._step_hq_remote(dry_run=dry_run),
+        host_provision._step_hq_clone(dry_run=dry_run),
+    ]
+
+    said = " ".join(step.detail for step in steps)
+    assert "example.invalid/acme/two" in said and "PLANTED" not in said
+
+
+@pytest.mark.parametrize(
+    "origin, stated, same",
+    [
+        ("git@github.com:acme/our-hq.git", "acme/our-hq", True),
+        ("https://github.com/Acme/Our-HQ", "acme/our-hq", True),
+        ("git@github.com:acme/old-hq.git", "acme/our-hq", False),
+        ("https://bot:PLANTED@example.invalid/acme/old.git", "acme/our-hq", False),
+    ],
+)
+def test_the_answers_address_must_match_an_hq_already_here(monkeypatch, origin, stated, same):
+    _local_hq(origin)
+    ran = _record_steps(monkeypatch)
+
+    if same:
+        host_provision.provision(role="viewer", auto=True, hq_remote=stated)
+        assert len(ran) == len(host_provision.PLAN)
+        return
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer", auto=True, hq_remote=stated)
+
+    assert exc.value.code == 2 and ran == []
+    assert stated in str(exc.value) and "-hq" in str(exc.value)
+    assert "PLANTED" not in str(exc.value)
+
+
+def test_a_central_host_says_the_stated_address_is_not_used(monkeypatch, capsys):
+    monkeypatch.setattr(host_provision, "_cfg_or_none", lambda: {"hq": {"mode": "dolt-server"}})
+    _record_steps(monkeypatch)
+
+    host_provision.provision(role="viewer", auto=True, hq_remote="acme/our-hq")
+
+    assert "hq.remote is not used" in capsys.readouterr().out
+
+
+def test_an_hq_whose_origin_cannot_be_read_is_named_as_the_cause(monkeypatch):
+    _local_hq("git@github.com:acme/our-hq.git")
+    (config.hq_dir() / ".git" / "HEAD").unlink()  # git refuses the repository, as for another owner
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(config.hq_dir().parent))
+    ran = _record_steps(monkeypatch)
+
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer", auto=True)
+
+    assert ran == [] and "origin cannot be read" in str(exc.value)
+    assert "no HQ address is set" not in str(exc.value)

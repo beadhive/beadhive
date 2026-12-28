@@ -58,8 +58,10 @@ step:
            bh config set hq.remote <owner>/<repo>
            bh host provision --role executor
 
-         Use the address this machine's `hq.remote` shows: provision never
-         guesses it. Substitute the chosen role. It clones HQ from the wired remote and
+         Use the address this machine's `hq.remote` shows. An older host may
+         have none saved: then use the origin of its HQ folder
+         (`git -C ~/.beadhive/hq remote get-url origin`), as <owner>/<repo>.
+         Provision never guesses it. Substitute the chosen role. It clones HQ from the wired remote and
          then adopts the host — setup check, config init, git-workspace
          update, hq.remote, hq clone, host init, per-hive bead sync,
          permission fix, verify, each probing before it acts.

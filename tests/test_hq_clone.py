@@ -367,3 +367,22 @@ def test_clone_accepts_an_empty_hq_folder(world, monkeypatch):
     hq.clone()
 
     assert (config.hq_dir() / "fleet.yaml").exists()
+
+
+@pytest.mark.parametrize("address", ["not an address", "https://bot:PLANTED@example.invalid/a/b"])
+@pytest.mark.parametrize("terminal", [False, True])
+def test_clone_with_an_invalid_address_says_so_plainly(
+    world, monkeypatch, capsys, address, terminal
+):
+    _stub_hq_remote(monkeypatch, address)
+    asked = _terminal(monkeypatch, address) if terminal else []
+    _no_network(monkeypatch)
+
+    with pytest.raises(typer.Exit) as exc:
+        hq.clone()
+
+    assert exc.value.exit_code == 1
+    out = capsys.readouterr()
+    assert "unsupported HQ remote" in out.err
+    assert "PLANTED" not in out.out + out.err + str(asked)
+    assert not config.hq_dir().exists()
