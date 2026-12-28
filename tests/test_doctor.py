@@ -1485,6 +1485,22 @@ def test_doctor_payload_keeps_the_hq_sections_for_a_configured_hq(
     assert set(doctor.doctor_payload().keys()) == _DOCTOR_SECTIONS | _ENVELOPE
 
 
+@pytest.mark.parametrize(
+    "env", [{}, {"BH_HQ_AUTHORITY_ENFORCE": "false"}, {"BH_HQ_AUTHORITY_MODE": "trusted"}]
+)
+def test_a_registered_local_hq_keeps_its_trust_profile_without_route_advice(monkeypatch, env):
+    """A switched-off authority check is shown, and a purely local HQ is not told to move to an
+    HQ service (bh-73dtoo)."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cfg = {"managed_repos": [{"provider": "local", "org": "factory", "repo": "hq", "kind": "hq"}]}
+
+    profile = doctor._data_trust_profile(cfg)
+
+    assert profile is not None and profile["line"]
+    assert doctor._data_hq_route() is None
+
+
 def test_doctor_payload_sections_are_structured(hive, fakebd):  # noqa: F811
     """Section fragments carry structured shapes, not rendered strings."""
     payload = doctor.doctor_payload()

@@ -106,6 +106,7 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     first = _bh(env, repo, "config", "init")
     first += _bh(env, repo, "setup", "check", exits=(0, 1))  # this bare host may lack a tool
     onboarded = _bh(env, repo, "hive", "onboard", "github/acme/widget", "--prefix", "widget")
+    synced = _bh(env, repo, "sync")
     listed = _bh(env, repo, "work", "ready")
     # exit 1 allowed: this bare machine has no plugin and no git-workspace; only the HQ line matters
     verbose = _bh(env, repo, "hive", "ready", "-v", exits=(0, 1))
@@ -113,8 +114,8 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     report = _bh(env, repo, "doctor", exits=(0, 1))
     as_json = _bh(env, repo, "doctor", "--json", exits=(0, 1))
 
-    assert (found := _hq_advice(first + onboarded + listed + verbose + report)) == [], "\n".join(
-        found
+    assert (found := _hq_advice(first + onboarded + synced + listed + verbose + report)) == [], (
+        "\n".join(found)
     )
     assert "# HQ route" not in report and "# HQ trust profile" not in report
     # no section in JSON either (its build time is still listed under timings)
@@ -125,6 +126,7 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     assert "none is needed on one machine" in verbose
     assert (repo / ".beads").is_dir()  # a real store, on this machine
     assert not (bh_home / "hq").exists()  # nothing made an HQ along the way
+    assert not (bh_home / "backups" / "hq").exists()  # nor anything that reads as a lost one
     assert not git("remote", cwd=repo).stdout.strip()
     asked = gh_calls.read_text().splitlines()
     # read-only questions about this repo and gh itself; nothing is created, and no HQ is looked up

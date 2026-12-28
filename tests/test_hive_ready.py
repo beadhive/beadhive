@@ -7,6 +7,7 @@ never fail. With otel disabled (the test default) observaloop is N/A — no live
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -209,6 +210,53 @@ def test_an_unset_hq_needs_no_parent(world, cfg):
 
     assert (check.required, check.state) == (False, "ok")
     assert "none is needed" in check.detail
+
+
+@pytest.mark.parametrize(
+    "left, fix, not_fix",
+    [
+        ((".git", ".beads"), "hq init", "hq clone"),  # fleet.yaml and its kind=hq entry gone
+        (("fleet.yaml",), "hq init", "hq clone"),  # only the registration is left to redo
+        ((), "hq clone", "hq init"),  # the whole folder gone, its pre-push backups stayed
+    ],
+    ids=["fleet-yaml-gone", "entry-gone", "folder-gone"],
+)
+def test_a_lost_local_hq_still_fails(world, tmp_path, monkeypatch, left, fix, not_fix):
+    """An HQ that was here is not "no HQ", even with no hq.* setting (bh-73dtoo)."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "bh-home"))
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "lost-hq"))
+    for name in left:
+        (tmp_path / "lost-hq" / name).mkdir(parents=True)
+    if not left:
+        (tmp_path / "bh-home" / "backups" / "hq").mkdir(parents=True)
+
+    check = hive_ready._escalation_parent_check({"managed_repos": []})
+
+    assert (check.required, check.state) == (True, "missing")
+    assert fix in check.detail and not_fix not in check.detail
+
+
+def test_an_empty_hq_folder_is_no_hq(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "empty-hq"))
+    (tmp_path / "empty-hq").mkdir()
+
+    check = hive_ready._escalation_parent_check({"managed_repos": []})
+
+    assert (check.required, check.state) == (False, "ok")
+
+
+def test_an_hq_that_cannot_be_read_is_not_no_hq(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HQ", str(tmp_path / "locked-hq"))
+    real = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if "locked-hq" in str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _stat)
+
+    assert config.hq_configured({"managed_repos": []})
 
 
 def test_hq_escalation_parent_check_line_ok(world, capsys):

@@ -109,8 +109,8 @@ def _offer_hq_init(cfg) -> bool:
     needs an HQ, and the store is local). On consent, calls the ``hq init`` core
     (``hq.init_store``) directly — never a subprocess. ``hub.sync`` failures inside ``init_store``
     do not block filing: the durable store exists locally once it returns."""
-    if not _is_interactive() or config.hq_configured(cfg):
-        return False  # a configured HQ is joined, not replaced by a new local one
+    if not _is_interactive() or (config.hq_configured(cfg) and not config.hq_folder_present()):
+        return False  # an HQ that is elsewhere or lost is joined, not replaced by a new one
     if not typer.confirm("no HQ store is registered — initialize one now?", default=True):
         return False
     from . import hq as hq_mod  # lazy: hq imports hub (bd-touching); escalate stays light
@@ -120,9 +120,9 @@ def _offer_hq_init(cfg) -> bool:
 
 
 def _how_to_get_an_hq(cfg) -> str:
-    """The next step after nothing was filed: join the configured HQ, else make a local one."""
+    """The next step after nothing was filed: recover the HQ there is, else make a local one."""
     if config.hq_configured(cfg):
-        return f"run '{config.BINARY_ALIAS} hq clone' (see docs/JOIN-HQ.md)"
+        return f"run {config.hq_recovery(cfg)[1]}"
     return f"run '{config.BINARY_ALIAS} hq init'"
 
 

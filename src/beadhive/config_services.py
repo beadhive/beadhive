@@ -115,13 +115,10 @@ def hq_cfg(cfg=None):
     return cfg.get("hq", {}) or {}
 
 
-def hq_configured(cfg=None) -> bool:
-    """Whether anything here configures an HQ, present on this machine or not (bh-73dtoo).
-
-    The one decision behind what a missing HQ means: nothing configured is the normal one-machine
-    setup and is never advised about; a configured HQ that is absent is a fault. Configured is
-    ``hq.remote``, a non-Git ``hq.mode``, an explicit ``hq.route`` (or ``BH_HQ_ROUTE``), an
-    ``hq.sql`` block, ``hq.service_host``, or a selected central HQ."""
+def hq_settings_configured(cfg=None) -> bool:
+    """Whether a setting points this host at an HQ: ``hq.remote``, a non-Git ``hq.mode``, an
+    explicit ``hq.route`` (or ``BH_HQ_ROUTE``), an ``hq.sql`` block, ``hq.service_host``, or a
+    selected central HQ. A purely local HQ sets none of these."""
     hq = hq_cfg(cfg)
     return bool(
         hq.get("remote")
@@ -132,6 +129,48 @@ def hq_configured(cfg=None) -> bool:
         or hq.get("service_host")
         or _config.fleet_sql_selected()
     )
+
+
+def _present(path: Path) -> bool:
+    """Whether *path* is there. One that cannot be checked counts as there."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def hq_folder_present() -> bool:
+    """Whether the HQ folder holds a store or a fleet config, registered or not."""
+    hq_dir = _config.hq_dir()
+    return any(_present(hq_dir / name) for name in (".git", ".beads", "fleet.yaml"))
+
+
+def hq_configured(cfg=None) -> bool:
+    """Whether this host has or had an HQ, or is pointed at one (bh-73dtoo).
+
+    The one decision behind what a missing HQ means: none of these is the normal one-machine
+    setup and is never advised about; otherwise an absent HQ is a fault. True for a setting
+    (:func:`hq_settings_configured`), a registered ``kind=hq`` entry, an HQ folder with content,
+    or HQ pre-push backups left behind."""
+    cfg = cfg if cfg is not None else load()
+    return (
+        hq_settings_configured(cfg)
+        or any(str(e.get("kind", "")) == "hq" for e in cfg.get("managed_repos") or [])
+        or hq_folder_present()
+        or _present(_config.hq_home() / "backups" / "hq")
+    )
+
+
+def hq_recovery(cfg=None) -> tuple[str, str]:
+    """``(what is wrong, what to run)`` for a configured HQ that is not registered here."""
+    bh = _config.BINARY_ALIAS
+    if hq_folder_present() and not _config.fleet_sql_selected():
+        # `hq clone` refuses a folder with content; `hq init` re-registers it, keeping its remote
+        return "an HQ folder is here but not registered", f"`{bh} hq init`"
+    return "an HQ is configured but not on this machine", f"`{bh} hq clone` (see docs/JOIN-HQ.md)"
 
 
 def gh_login(cwd=None) -> str:
@@ -917,6 +956,9 @@ __all__ = [
     "managed_repo_path",
     "hq_cfg",
     "hq_configured",
+    "hq_folder_present",
+    "hq_recovery",
+    "hq_settings_configured",
     "gh_login",
     "hq_remote",
     "host_cfg",

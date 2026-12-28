@@ -21,7 +21,10 @@ _GUIDE = _ROOT / "src" / "beadhive" / "assets" / "guides" / "setup"
 _FORBIDDEN = re.compile(r"\bbh\s+hq\b|\bbh\s+host\b|hq-service|gateway", re.I)
 
 # The same advice in plain words: `hq init` without `bh`, or a verb of doing near "HQ".
-_VERB = r"\b(?:set(?:s|ting)?[ -]up|initiali[sz]\w*|stand(?:s|ing)?[ -]up|regist\w+|join\w*)\b"
+_VERB = (
+    r"\b(?:set(?:s|ting)?[ -]up|initiali[sz]\w*|stand(?:s|ing)?[ -]up|regist\w+|join\w*"
+    r"|connect\w*|creat\w*)\b"
+)
 _NEAR = r"[^.!?]{0,60}?"
 _PLAIN_ADVICE = re.compile(rf"\bhq\s+init\b|{_VERB}{_NEAR}\bHQ\b|\bHQ\b{_NEAR}{_VERB}", re.I)
 
@@ -109,8 +112,10 @@ def test_no_first_run_text_says_in_plain_words_to_get_an_hq(path):
         "onboard a\nrepo — those are the next three steps, and each is separately declinable.",
         "Now set up your HQ: run `hq init`",
         "stand up Factory HQ and register with it",
+        "Next, connect this machine to Factory HQ.",
+        "Create an HQ for your fleet.",
     ],
-    ids=["the old step 050", "set up and hq init", "stand up and register"],
+    ids=["the old step 050", "set up and hq init", "stand up and register", "connect", "create"],
 )
 def test_the_plain_words_check_catches(sentence):
     assert _plain_advice(sentence)

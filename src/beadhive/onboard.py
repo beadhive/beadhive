@@ -2384,10 +2384,8 @@ def _act_hq_parent(ctx: Ctx) -> None:
     if not config.hq_configured(ctx.cfg):
         typer.echo("• escalation parent: no HQ — none is needed on one machine")
         return
-    warning = (
-        "an HQ is configured but not on this machine; "
-        f"run `{config.BINARY_ALIAS} hq clone` (see docs/JOIN-HQ.md)"
-    )
+    what, run = config.hq_recovery(ctx.cfg)
+    warning = f"{what}; run {run}"
     typer.echo(f"{_GLYPH_WARN} {warning} — onboarding continues.", err=True)
     if ctx.plan is not None:
         ctx.plan.warnings.append(warning)

@@ -119,13 +119,8 @@ def _escalation_parent_check(cfg) -> Check:
         return Check(label, False, "ok", f"HQ registered (kind={registry.HQ_KIND})")
     if not config.hq_configured(cfg):
         return Check(label, False, "ok", "no HQ — none is needed on one machine")
-    return Check(
-        label,
-        True,
-        "missing",
-        f"an HQ is configured but not on this machine — `{config.BINARY_ALIAS} hq clone` "
-        "(see docs/JOIN-HQ.md)",
-    )
+    what, run = config.hq_recovery(cfg)
+    return Check(label, True, "missing", f"{what} — {run}")
 
 
 def _seat_program_check(cfg, entry) -> Check | None:
