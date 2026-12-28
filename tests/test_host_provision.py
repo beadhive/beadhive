@@ -4,8 +4,8 @@ Covers the acceptance bar directly:
   * each step PROBES before acting, so a re-run against any partial state is safe and reports
     done/skipped/would/failed rather than mutating blindly;
   * `host.yaml` is never clobbered/reminted (config.scaffold_home's contract, reused here);
-  * `hq.remote` is resolved via the SAME `hq._confirm_remote` prompt `bh hq init`/`clone` use
-    (bh-mw97), never a parallel implementation;
+  * `hq.remote` is stated (config or answers file) or asked for with the SAME prompt `bh hq
+    clone` uses, never derived (bh-m9qdh8);
   * `--dry-run` never mutates (no writes, no subprocess calls, no prompts);
   * the verifying gate (`status`/`_step_verify`) fails when the host isn't actually usable;
   * the `.beads` 0700 permission fix runs as part of the flow;
@@ -24,8 +24,10 @@ never the operator's real `~/.beadhive`. Tests needing `$GIT_WORKSPACE` / real h
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -33,8 +35,21 @@ from typer.testing import CliRunner
 
 from beadhive import config, host, host_provision, hosts, registry
 from beadhive.cli import app
+from harness.world import git
 
 runner = CliRunner()
+
+
+@pytest.fixture
+def gh_calls(tmp_path, monkeypatch):
+    """A ``gh`` on PATH that only records that it was asked."""
+    bin_dir, log = tmp_path / "gh-bin", tmp_path / "gh-calls"
+    bin_dir.mkdir()
+    log.write_text("")
+    (bin_dir / "gh").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\necho someone\n')
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return log
 
 
 class _Res:
@@ -252,7 +267,7 @@ def test_hq_remote_skips_when_already_explicitly_set():
     cfg["hq"] = {"remote": "acme/beadhive-hq"}
     config.save(cfg)
 
-    result = host_provision._step_hq_remote(auto=True, dry_run=False)
+    result = host_provision._step_hq_remote(dry_run=False)
 
     assert result.status == "skipped"
     assert "acme/beadhive-hq" in result.detail
@@ -263,31 +278,25 @@ def test_hq_remote_dry_run_never_prompts_or_persists(monkeypatch):
         raise AssertionError("must not prompt under --dry-run")
 
     monkeypatch.setattr(host_provision.hq.typer, "prompt", boom)
-    monkeypatch.setattr(
-        host_provision.config, "hq_remote", lambda cfg=None, cwd=None: "acme/beadhive-hq"
-    )
 
-    result = host_provision._step_hq_remote(auto=False, dry_run=True)
-
-    assert result.status == "would"
+    for address, text in (("acme/our-hq", "acme/our-hq"), ("", "would ask")):
+        result = host_provision._step_hq_remote(dry_run=True, address=address)
+        assert result.status == "would" and text in result.detail
     assert host_provision.config.hq_cfg(config.load()).get("remote") in (None, "")
 
 
-def test_hq_remote_auto_resolves_and_persists(monkeypatch):
-    monkeypatch.setattr(host_provision.hq, "_confirm_remote", lambda cfg, auto: "acme/beadhive-hq")
-
-    result = host_provision._step_hq_remote(auto=True, dry_run=False)
+def test_hq_remote_persists_the_stated_address():
+    result = host_provision._step_hq_remote(dry_run=False, address="acme/our-hq")
 
     assert result.status == "done"
-    assert config.hq_cfg(config.load())["remote"] == "acme/beadhive-hq"
+    assert config.hq_cfg(config.load())["remote"] == "acme/our-hq"
 
 
-def test_hq_remote_failed_when_unresolvable(monkeypatch):
-    monkeypatch.setattr(host_provision.hq, "_confirm_remote", lambda cfg, auto: "")
+def test_hq_remote_failed_without_an_address(gh_calls):
+    result = host_provision._step_hq_remote(dry_run=False)
 
-    result = host_provision._step_hq_remote(auto=True, dry_run=False)
-
-    assert result.status == "failed"
+    assert result.status == "failed" and "config set hq.remote" in result.detail
+    assert gh_calls.read_text() == ""
 
 
 # ---- reconciliation: the fleet/host config-partition collision -----------------
@@ -389,15 +398,12 @@ def test_hq_clone_skips_and_reconciles_when_hq_already_present(monkeypatch):
     config.load()  # reconciled -> loads cleanly
 
 
-def test_hq_clone_skips_when_remote_unresolved(monkeypatch):
-    # Force an unresolvable derivation regardless of the real machine's `gh` login state —
-    # otherwise this would silently attempt a REAL clone on any dev box with `gh` authenticated.
-    monkeypatch.setattr(host_provision.config, "hq_remote", lambda cfg=None, cwd=None: "")
-
+def test_hq_clone_skips_when_no_address_is_set(gh_calls):
     result = host_provision._step_hq_clone(dry_run=False)
 
     assert result.status == "skipped"
     assert "hq.remote" in result.detail
+    assert gh_calls.read_text() == ""
 
 
 def test_hq_clone_dry_run_makes_no_clone_call(monkeypatch):
@@ -1262,6 +1268,7 @@ def test_a_failing_verify_after_a_held_update_still_names_it(monkeypatch):
 
 
 def test_provision_threads_a_held_update_into_bead_sync_and_verify(monkeypatch):
+    _save_address()
     """End to end through :func:`provision`: the real bead sync and verify run after a held
     update and both say why the hives are missing."""
     held = _held_update_result()
@@ -1338,6 +1345,12 @@ def test_the_fail_closed_guard_on_a_prior_FAILURE_is_unchanged(world):
 # ---- orchestration: provision() -----------------------------------------------------
 
 
+def _save_address(address="acme/our-hq"):
+    cfg = config.load()
+    cfg["hq"] = {"remote": address}
+    config.save(cfg)
+
+
 _STEP_FUNCS = (
     "_step_setup_check",
     "_step_config_init",
@@ -1357,6 +1370,7 @@ _STEP_FUNCS = (
 
 
 def test_provision_runs_every_step_in_plan_order(monkeypatch):
+    _save_address()
     order = []
     for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
 
@@ -1373,6 +1387,7 @@ def test_provision_runs_every_step_in_plan_order(monkeypatch):
 
 
 def test_provision_survives_one_step_raising(monkeypatch):
+    _save_address()
     from beadhive import setup as setup_mod
 
     # Build a complete host using this file's existing local fakes. The orchestration run below
@@ -1405,6 +1420,7 @@ def test_cli_rejects_an_unknown_role():
 
 
 def test_cli_dry_run_prints_the_ordered_plan_and_exits_zero():
+    _save_address()
     result = runner.invoke(app, ["host", "provision", "--role", "viewer", "--dry-run", "--auto"])
 
     assert result.exit_code == 0, result.output
@@ -1479,6 +1495,7 @@ def test_push_help_says_it_adds_a_step_and_names_the_standalone_verb():
 
 
 def test_provision_threads_allow_archive_into_the_workspace_step(monkeypatch):
+    _save_address()
     seen = {}
     for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
 
@@ -2306,3 +2323,142 @@ def test_a_bootstrap_that_leaves_the_store_unusable_is_reported_not_synced(world
     assert result.status == "failed"
     assert "app (bootstrap: still unbootstrapped" in result.detail
     assert [e for e in events if e[0] in ("bootstrap", "sync")] == [("bootstrap", "app")]
+
+
+# ---- no address is ever guessed (bh-m9qdh8) ----------------------------------
+
+
+def _record_steps(monkeypatch, *, keep=()) -> list:
+    ran = []
+    for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
+        if func_name in keep:
+            continue
+
+        def fake_step(*_a, _name=plan_name, **_k):
+            ran.append(_name)
+            return host_provision.StepResult(_name, "skipped")
+
+        monkeypatch.setattr(host_provision, func_name, fake_step)
+    return ran
+
+
+def _terminal(monkeypatch, answer: str) -> list:
+    asked = []
+
+    def prompt(text, **kwargs):
+        asked.append(kwargs.get("default"))
+        return answer
+
+    monkeypatch.setattr(host_provision.hq.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(host_provision.hq.typer, "prompt", prompt)
+    return asked
+
+
+def _local_hq(origin: str = "") -> None:
+    hq_dir = config.hq_dir()
+    hq_dir.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", cwd=hq_dir)
+    if origin:
+        git("remote", "add", "origin", origin, cwd=hq_dir)
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"auto": True}, {}, {"dry_run": True}, {"local": True, "auto": True}]
+)
+def test_provision_without_an_address_refuses_before_any_step(monkeypatch, gh_calls, kwargs):
+    if kwargs.pop("local", False):
+        _local_hq()  # an HQ with no origin states no address either
+    ran = _record_steps(monkeypatch)
+
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer", **kwargs)
+
+    assert exc.value.code == 1 and ran == []
+    assert "config set hq.remote <owner>/<repo>" in str(exc.value)
+    assert "answers file" in str(exc.value) and "someone" not in str(exc.value)
+    assert gh_calls.read_text() == ""
+
+
+def test_provision_on_a_terminal_asks_first_and_saves_the_answer(monkeypatch, gh_calls):
+    asked = _terminal(monkeypatch, "acme/our-hq")
+    ran = _record_steps(monkeypatch, keep=("_step_hq_remote",))
+
+    host_provision.provision(role="viewer")
+
+    assert asked == [""] and ran[0] == "setup check"
+    assert config.hq_cfg(config.load())["remote"] == "acme/our-hq"
+    assert gh_calls.read_text() == ""
+
+
+def test_provision_uses_and_saves_the_answers_file_address(monkeypatch):
+    _record_steps(monkeypatch, keep=("_step_hq_remote",))
+
+    host_provision.provision(role="viewer", auto=True, hq_remote="acme/our-hq")
+
+    assert config.hq_cfg(config.load())["remote"] == "acme/our-hq"
+
+
+def test_provision_refuses_two_different_addresses(monkeypatch):
+    _save_address("acme/one-hq")
+    ran = _record_steps(monkeypatch)
+
+    with pytest.raises(host_provision.HqAddressRefused) as exc:
+        host_provision.provision(role="viewer", auto=True, hq_remote="acme/two-hq")
+
+    assert exc.value.code == 2 and ran == []
+    assert "acme/one-hq" in str(exc.value) and "acme/two-hq" in str(exc.value)
+
+
+def test_provision_recognises_an_hq_already_here_with_an_origin(monkeypatch, gh_calls):
+    _local_hq("https://bot:planted@example.invalid/acme/hq.git")
+    _record_steps(monkeypatch, keep=("_step_hq_remote",))
+
+    results = host_provision.provision(role="viewer", auto=True)
+
+    step = next(r for r in results if r.name == "hq.remote")
+    assert step.status == "skipped" and "example.invalid/acme/hq.git" in step.detail
+    assert "planted" not in step.detail and gh_calls.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    "hq_cfg",
+    [{"route": "api", "api": {"url": "https://hq.example.invalid"}}, {"sql": {"enabled": True}}],
+    ids=["api", "sql"],
+)
+def test_provision_never_asks_a_central_hq_host_for_an_address(monkeypatch, gh_calls, hq_cfg):
+    monkeypatch.setattr(host_provision, "_cfg_or_none", lambda: {"hq": hq_cfg})
+    monkeypatch.setenv("BH_HQ_ROUTE", "api")
+    ran = _record_steps(monkeypatch)
+
+    host_provision.provision(role="viewer", auto=True)
+
+    assert len(ran) == len(host_provision.PLAN) and gh_calls.read_text() == ""
+
+
+def test_cli_refusal_writes_nothing_and_says_how_to_set_the_address(gh_calls):
+    before = config.config_path().read_bytes()
+
+    result = runner.invoke(app, ["host", "provision", "--role", "viewer", "--auto"])
+
+    assert result.exit_code == 1, result.output
+    assert "config set hq.remote <owner>/<repo>" in result.output
+    assert config.config_path().read_bytes() == before
+    assert not host.path().exists() and not config.hq_dir().exists()
+    assert gh_calls.read_text() == ""
+
+
+def test_cli_hands_the_answers_file_address_to_provision(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_provision(**kwargs):
+        seen.update(kwargs)
+        return [host_provision.StepResult("verify", "done")]
+
+    monkeypatch.setattr(host_provision, "provision", fake_provision)
+    answers = tmp_path / "answers.yaml"
+    answers.write_text("role: viewer\nhq.remote: acme/our-hq\n")
+
+    result = runner.invoke(app, ["host", "provision", "--answers", str(answers)])
+
+    assert result.exit_code == 0, result.output
+    assert seen["hq_remote"] == "acme/our-hq"

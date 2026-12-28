@@ -234,6 +234,8 @@ def test_a_lost_local_hq_still_fails(world, tmp_path, monkeypatch, left, fix, no
 
     assert (check.required, check.state) == (True, "missing")
     assert fix in check.detail and not_fix not in check.detail
+    if not left:  # nothing saved an address, so the advice has to give the way to set one
+        assert "config set hq.remote" in check.detail
 
 
 def test_an_empty_hq_folder_is_no_hq(world, tmp_path, monkeypatch):

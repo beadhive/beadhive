@@ -21,8 +21,10 @@ GitHub-shaped remote `hq.clone` would otherwise derive to a local bare repo unde
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -110,7 +112,36 @@ def _stub_engine(monkeypatch, engine_stub):
 
 
 def _stub_hq_remote(monkeypatch, remote: str):
-    monkeypatch.setattr(hq.config, "hq_remote", lambda cfg=None, cwd=None: remote)
+    """What the user set as ``hq.remote`` (the only address `clone` takes)."""
+    monkeypatch.setattr(hq, "_set_remote", lambda cfg: remote)
+
+
+def _terminal(monkeypatch, answer: str) -> list:
+    asked = []
+
+    def prompt(text, **kwargs):
+        asked.append(kwargs.get("default"))
+        return answer
+
+    monkeypatch.setattr(hq.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(hq.typer, "prompt", prompt)
+    return asked
+
+
+def _no_network(monkeypatch):
+    monkeypatch.setattr(hq, "run", lambda cmd, **k: pytest.fail(f"must not run {cmd}"))
+
+
+@pytest.fixture
+def gh_calls(tmp_path, monkeypatch):
+    """A ``gh`` on PATH that only records that it was asked."""
+    bin_dir, log = tmp_path / "gh-bin", tmp_path / "gh-calls"
+    bin_dir.mkdir()
+    log.write_text("")
+    (bin_dir / "gh").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\necho someone\n')
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return log
 
 
 # ---- clean-clone path: produces a working HQ ---------------------------------
@@ -260,3 +291,79 @@ def test_clone_refuses_when_remote_unresolvable(world, monkeypatch):
 
     assert exc.value.exit_code == 1
     assert not config.hq_dir().exists()
+
+
+# ---- no address is ever guessed (bh-m9qdh8) ----------------------------------
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_clone_without_an_address_refuses_and_touches_nothing(
+    world, monkeypatch, capsys, gh_calls, auto
+):
+    _no_network(monkeypatch)
+    before = world.cfg_path.read_bytes()
+
+    with pytest.raises(typer.Exit) as exc:
+        hq.clone(auto=auto)  # under pytest there is no terminal either way
+
+    assert exc.value.exit_code == 1
+    err = capsys.readouterr().err
+    assert "config set hq.remote <owner>/<repo>" in err and "answers file" in err
+    assert "someone" not in err and "beadhive-hq" not in err
+    assert gh_calls.read_text() == ""
+    assert not config.hq_dir().exists()
+    assert world.cfg_path.read_bytes() == before
+
+
+def test_clone_on_a_terminal_asks_for_the_address_and_suggests_none(
+    world, monkeypatch, capsys, gh_calls
+):
+    asked = _terminal(monkeypatch, "")
+    _no_network(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        hq.clone()
+
+    assert asked == [""]
+    assert "no HQ address" in capsys.readouterr().err
+    assert gh_calls.read_text() == ""
+
+
+def test_clone_on_a_terminal_takes_the_typed_address(world, monkeypatch, gh_calls):
+    remote = _make_remote_hq(world)
+    _patch_remote_urls(monkeypatch, remote)
+    _terminal(monkeypatch, "acme/our-hq")
+    _stub_engine(monkeypatch, _StubEngine())
+
+    hq.clone()
+
+    assert (config.hq_dir() / "fleet.yaml").exists()
+    assert gh_calls.read_text() == ""
+
+
+def test_clone_names_the_origin_of_an_hq_already_here_without_its_credentials(
+    world, monkeypatch, capsys
+):
+    hq_dir = config.hq_dir()
+    hq_dir.mkdir(parents=True)
+    git("init", "-q", cwd=hq_dir)
+    git("remote", "add", "origin", "https://bot:planted@example.invalid/acme/hq.git", cwd=hq_dir)
+
+    with pytest.raises(typer.Exit) as exc:
+        hq.clone()
+
+    assert exc.value.exit_code == 1
+    err = capsys.readouterr().err
+    assert "example.invalid/acme/hq.git" in err and "planted" not in err
+
+
+def test_clone_accepts_an_empty_hq_folder(world, monkeypatch):
+    remote = _make_remote_hq(world)
+    _patch_remote_urls(monkeypatch, remote)
+    _stub_hq_remote(monkeypatch, "acme/our-hq")
+    _stub_engine(monkeypatch, _StubEngine())
+    config.hq_dir().mkdir(parents=True)
+
+    hq.clone()
+
+    assert (config.hq_dir() / "fleet.yaml").exists()

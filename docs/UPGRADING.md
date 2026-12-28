@@ -105,6 +105,25 @@ One machine needs no HQ, so nothing sets one up or points you at one on its own.
 - With no HQ configured, `bh hive ready` and `bh hive onboard` no longer ask for one, and
   `bh doctor` leaves out its HQ route and trust profile sections.
 
+## `bh hq clone` and `bh host provision` no longer guess the HQ address
+
+Without `hq.remote`, both used to take `<your gh login>/beadhive-hq` when there was no terminal or
+`--auto` was passed, and `host provision` saved it. Now they stop before changing or contacting
+anything, and never call `gh` to make up a name.
+
+- **A script or image that relied on the derived name** must state the address. Ask the HQ's
+  operator for it, then run `bh config set hq.remote <owner>/<repo>` before `bh hq clone` or
+  `bh host provision`, or put `hq.remote: <owner>/<repo>` in the `--answers` file. The answers
+  file's value is now used and saved; until now it was read and ignored. If it differs from the
+  configured `hq.remote`, provision exits 2.
+- **On a terminal** you are asked for the address. No name is suggested.
+- **No change** for a host with `hq.remote` set, with an HQ already cloned that has an origin, or
+  attached to a central HQ (SQL or API).
+- **An HQ here without an origin** states no address: `bh host provision` refuses until
+  `hq.remote` is set.
+- `--dry-run` refuses the same way when the real run would.
+- `bh hq init --create` is unchanged.
+
 ## bd 1.4.0 → 1.4.2 — a binary swap
 
 **Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
@@ -4219,10 +4238,10 @@ bh host provision --role executor --auto   # finishes registration; earlier step
                                                     # and report `skipped`, not repeated
 ```
 
-**Path B — this host JOINS a fleet another host already founded** (`hq.remote` resolves to
-someone else's HQ):
+**Path B — this host JOINS a fleet another host already founded** (someone else's HQ):
 
 ```sh
+bh config set hq.remote <owner>/<repo>   # the address its operator gave you; never guessed
 bh host provision --role executor --auto   # or --role transient for an intermittently-used
                                           # laptop; no manual `bh config split` needed (§3) —
                                           # `hq clone`'s own reconciliation handles it and

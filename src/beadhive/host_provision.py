@@ -28,9 +28,9 @@ Hard requirements this module holds itself to:
   (:func:`beadhive.host.mint_if_needed`) and never regenerated — reused via
   :func:`beadhive.config.scaffold_home` here, the SAME no-clobber mechanics ``bh config init``
   drives (extracted there so this module and the CLI command share one code path).
-* **Resolve ``hq.remote`` explicitly and confirm it interactively unless ``--auto``** — reuses
-  :func:`beadhive.hq._confirm_remote`, the exact prompt ``bh hq init``/``bh hq clone`` already
-  use (bh-mw97), rather than a parallel implementation.
+* **The HQ address is stated, never derived** (bh-m9qdh8) — ``hq.remote`` or the answers file's,
+  settled before any step (:func:`_hq_address`); a terminal is asked through
+  :func:`beadhive.hq.ask_remote`, the prompt ``bh hq clone`` uses, and anything else refuses.
 * **``--dry-run`` prints the ordered plan with zero mutation** — every step probes first and,
   under ``dry_run=True``, reports what it WOULD do without writing/prompting/subprocess-ing.
   One read-only exception: ``git workspace update`` resolves the provider list with
@@ -82,6 +82,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -442,36 +443,77 @@ def _step_git_workspace_update(*, dry_run: bool, allow_archive: bool = False) ->
 # ---- step 3: hq.remote (resolve + confirm + persist) --------------------------
 
 
-def _step_hq_remote(*, auto: bool, dry_run: bool) -> StepResult:
-    if config.fleet_sql_selected():
-        return StepResult("hq.remote", "skipped", "central config binding selected")
+class HqAddressRefused(Exception):
+    """Provision stopped before any step: it has no HQ address to use (bh-m9qdh8)."""
+
+    def __init__(self, message: str, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
+def _central_hq(cfg) -> bool:
+    """An HQ reached over SQL or its API has no Git address."""
+    return config.fleet_sql_selected() or config.hq_cfg(cfg or {}).get("mode") == "dolt-server"
+
+
+def _hq_address(*, stated: str, auto: bool, dry_run: bool) -> str:
+    """The HQ address this run will use, settled before anything is changed or contacted.
+
+    ``hq.remote`` or the answers file's ``hq.remote``; a terminal is asked. "" when none is
+    needed (a central HQ, or an HQ checkout that already has an origin) or, under
+    ``--dry-run``, when a terminal would be asked. Raises :class:`HqAddressRefused` otherwise."""
     cfg = _cfg_or_none()
-    if cfg is None:
-        return StepResult("hq.remote", "skipped", "no config.yaml yet — see config init above")
-    explicit = str(config.hq_cfg(cfg).get("remote", "") or "")
+    if _central_hq(cfg):
+        return ""
+    saved = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
+    if saved and stated and saved != stated:
+        raise HqAddressRefused(
+            f"two different HQ addresses: config hq.remote is {saved!r} and the answers file "
+            f"says {stated!r}. Make them agree; nothing was changed or contacted.",
+            code=2,
+        )
+    address = saved or stated
+    if not address:
+        if hq.hq_origin():
+            return ""
+        if auto or not sys.stdin.isatty():
+            raise HqAddressRefused(hq.no_address_message())
+        if dry_run:
+            return ""
+        address = hq.ask_remote()
+        if not address:
+            raise HqAddressRefused(hq.no_address_message())
+    if address != saved:
+        try:
+            hq._remote_urls(address)
+        except ValueError as exc:
+            raise HqAddressRefused(f"{exc}; nothing was changed or contacted.", code=2) from None
+    return address
+
+
+# ---- step 3: hq.remote (persist the stated address) ---------------------------
+
+
+def _step_hq_remote(*, dry_run: bool, address: str = "") -> StepResult:
+    cfg = _cfg_or_none()
+    if _central_hq(cfg):
+        return StepResult("hq.remote", "skipped", "central config binding selected")
+    explicit = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
     if explicit:
         return StepResult("hq.remote", "skipped", f"already set: {explicit}")
-
+    if origin := hq.hq_origin():
+        return StepResult("hq.remote", "skipped", f"HQ already here, origin {origin}")
     if dry_run:
-        derived = config.hq_remote(cfg)
-        detail = (
-            f"would resolve + confirm (derives to {derived!r})"
-            if derived
-            else "would prompt — no derivable default (no `gh` login); needs --auto or a TTY"
-        )
+        detail = f"would set hq.remote = {address}" if address else "would ask for the HQ address"
         return StepResult("hq.remote", "would", detail)
-
-    remote = hq._confirm_remote(cfg, auto=auto)
-    if not remote:
-        return StepResult(
-            "hq.remote",
-            "failed",
-            "unresolvable — set explicitly with `bh config set hq.remote <owner>/beadhive-hq`",
-        )
-    res = config.set_value("hq.remote", remote)
+    if cfg is None:
+        return StepResult("hq.remote", "skipped", "no config.yaml yet — see config init above")
+    if not address:
+        return StepResult("hq.remote", "failed", hq.no_address_message())
+    res = config.set_value("hq.remote", address)
     if not res["ok"]:
         return StepResult("hq.remote", "failed", "; ".join(p["message"] for p in res["problems"]))
-    return StepResult("hq.remote", "done", f"hq.remote = {remote}")
+    return StepResult("hq.remote", "done", f"hq.remote = {address}")
 
 
 # ---- step 4: hq clone (never clobbers an existing hq_dir) ---------------------
@@ -488,7 +530,7 @@ def _reconcile_host_config_after_clone() -> list[str]:
     return config.reconcile_host_after_fleet()
 
 
-def _step_hq_clone(*, dry_run: bool) -> StepResult:
+def _step_hq_clone(*, dry_run: bool, address: str = "") -> StepResult:
     if config.fleet_sql_selected():
         if dry_run:
             return StepResult("hq clone", "would", "would verify central config attachment")
@@ -499,7 +541,7 @@ def _step_hq_clone(*, dry_run: bool) -> StepResult:
             detail += f"; reconciled host keys: {', '.join(dropped)}"
         return StepResult("hq clone", "done", detail)
     hq_dir = config.hq_dir()
-    if hq_dir.exists():
+    if not hq.hq_dir_free(hq_dir):
         dropped = [] if dry_run else _reconcile_host_config_after_clone()
         detail = f"HQ already present at {hq_dir}"
         if dropped:
@@ -507,9 +549,11 @@ def _step_hq_clone(*, dry_run: bool) -> StepResult:
         return StepResult("hq clone", "skipped", detail)
 
     cfg = _cfg_or_none()
-    remote = config.hq_remote(cfg) if cfg is not None else ""
+    remote = str(config.hq_cfg(cfg or {}).get("remote", "") or "")
+    if dry_run:
+        remote = remote or address
     if not remote:
-        return StepResult("hq clone", "skipped", "no hq.remote resolved yet — see the step above")
+        return StepResult("hq clone", "skipped", "no hq.remote set yet — see the step above")
     if dry_run:
         return StepResult("hq clone", "would", f"would clone HQ from {remote} → {hq_dir}")
 
@@ -1418,6 +1462,7 @@ def provision(
     adopt: list[str] | None = None,
     hives: list[str] | None = None,
     allow_archive: bool = False,
+    hq_remote: str = "",
 ) -> list[StepResult]:
     """Run every step of the new-host adoption path, in :data:`PLAN` order, probing before each
     so a partial prior run (or an already-fully-provisioned host) resumes/re-verifies cleanly.
@@ -1426,12 +1471,16 @@ def provision(
     :data:`PLAN`, in the same order). One step raising is caught here and turned into a
     ``failed`` result rather than aborting the run: a single misbehaving step must never stop
     the LATER steps (especially the verifying gate) from reporting honestly. Callers decide the
-    process exit code from the results (the CLI command: non-zero if any is ``failed``)."""
+    process exit code from the results (the CLI command: non-zero if any is ``failed``).
+
+    The HQ address is settled first (:func:`_hq_address`): without one this raises
+    :class:`HqAddressRefused` and no step runs."""
+    address = _hq_address(stated=hq_remote, auto=auto, dry_run=dry_run)
     steps = (
         lambda: _step_setup_check(dry_run=dry_run),
         lambda: _step_config_init(dry_run=dry_run),
-        lambda: _step_hq_remote(auto=auto, dry_run=dry_run),
-        lambda: _step_hq_clone(dry_run=dry_run),
+        lambda: _step_hq_remote(dry_run=dry_run, address=address),
+        lambda: _step_hq_clone(dry_run=dry_run, address=address),
         lambda: _step_git_identity(dry_run=dry_run),
         lambda: _step_git_workspace_update(dry_run=dry_run, allow_archive=allow_archive),
         lambda: _step_host_init(role=role, force=force_manifest, dry_run=dry_run),

@@ -1264,12 +1264,12 @@ def _render_beadyard(result, *, as_json: bool) -> None:
 @hq_app.command(
     "clone",
     help="bootstrap a host with no local HQ: clone main + hydrate bead state from the "
-    "configured hq.remote, so `hq bd ready` works afterward. Refuses if the local HQ already "
-    "exists.",
+    "configured hq.remote, so `hq bd ready` works afterward. A terminal is asked when it is "
+    "unset; no address is ever guessed. Refuses if the local HQ already exists.",
 )
 def hq_clone(
     auto: bool = typer.Option(
-        False, "--auto", help="take the derived hq.remote without prompting (CI/headless)"
+        False, "--auto", help="never prompt (CI/headless); hq.remote must already be set"
     ),
 ):
     from . import hq

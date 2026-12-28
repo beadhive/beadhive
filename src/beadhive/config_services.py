@@ -170,7 +170,14 @@ def hq_recovery(cfg=None) -> tuple[str, str]:
     if hq_folder_present() and not _config.fleet_sql_selected():
         # `hq clone` refuses a folder with content; `hq init` re-registers it, keeping its remote
         return "an HQ folder is here but not registered", f"`{bh} hq init`"
-    return "an HQ is configured but not on this machine", f"`{bh} hq clone` (see docs/JOIN-HQ.md)"
+    run = f"`{bh} hq clone` (see docs/JOIN-HQ.md)"
+    if not (hq_cfg(cfg).get("remote") or _config.fleet_sql_selected()):
+        # clone never guesses an address (bh-m9qdh8), so say how to set it first
+        run = f"`{bh} config set hq.remote <owner>/<repo>` (its operator has it), then {run}"
+    hq_dir = _config.hq_dir()
+    if hq_dir.is_dir() and any(hq_dir.iterdir()) and not hq_folder_present():
+        run = f"move {hq_dir} aside, then {run}"
+    return "an HQ is configured but not on this machine", run
 
 
 def gh_login(cwd=None) -> str:
