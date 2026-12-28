@@ -13,9 +13,12 @@ import pytest
 import typer
 from pydantic import ValidationError
 
-from beadhive import config, guard, heartbeat_report, host, host_lease, registry
+from beadhive import config, guard, heartbeat_report, host, host_lease, identity, registry, work
 from beadhive import frame_eligibility as policy
 from beadhive.modules.config.contracts import BeadhiveConfig, ManagedRepoEntry
+from test_work import CONFIG_YAML, fakebd, hive
+
+__all__ = ["fakebd", "hive"]  # the shared fixtures, re-exported for pytest
 
 OWNER = "6f1c0000-0000-4000-8000-000000000001"
 OTHER = "6f1c0000-0000-4000-8000-000000000002"
@@ -358,6 +361,29 @@ def test_rollout_evidence_carrier_wins_over_the_receipt():
     state, _ = _frames("0.38.0")
     evidence = {("frame-0", "active"): rollout.MIN_LOCAL_ONLY_READER}
     assert rollout.refusal(reader=lambda: (state, evidence)) is None
+
+
+def test_claim_from_a_deleted_folder_is_still_refused(hive, fakebd, tmp_path, monkeypatch, capsys):
+    """The guard reads "cannot resolve the hive" as nothing to check, so resolving a hive named
+    by ``--hive`` must not depend on the current folder, which a shell can outlive."""
+    marker = f'local_only: {{owner_host: "{OWNER}", reason: "push-denied"}}'
+    config.config_path().write_text(
+        CONFIG_YAML.replace("kind: personal}", f"kind: personal, {marker}}}")
+    )
+    host.mint_if_needed()
+    fakebd.seed("mr-1", title="t")
+    identity.workspace_identity.cache_clear()
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    with pytest.raises(typer.Exit):
+        work.claim(bead="mr-1", as_="", hive="myrepo")
+
+    assert "local-only on host" in capsys.readouterr().err
+    assert fakebd.beads["mr-1"]["status"] == "open"
+    assert not fakebd.did("update", "mr-1", "--claim")
 
 
 # ---- onboard (R2, R6, R7) ------------------------------------------------------------------
