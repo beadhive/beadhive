@@ -1592,6 +1592,18 @@ def _pull_only_sync(tracker: str, flags: list[str]) -> bool:
     return pull in flags and set(flags) <= _PULL_SYNC_SWITCHES | {pull}
 
 
+def _is_tracker_help(args) -> bool:
+    """Exactly `<tracker> push|sync --help|-h`, which only prints. Nothing looser: a value flag
+    takes `--help` as its value (`github sync --parent --help` syncs)."""
+    tokens = [str(token) for token in args or []]
+    return (
+        len(tokens) == 3
+        and tokens[0] in _GATED_TRACKERS
+        and tokens[1] in ("push", "sync")
+        and tokens[2] in ("--help", "-h")
+    )
+
+
 def publish_refusal(args, actor: str) -> str | None:
     """The refusal MESSAGE for a passthrough bd invocation that can send something to a gated
     tracker (:data:`_GATED_TRACKERS`), or ``None`` (also for everything else).
@@ -1600,9 +1612,13 @@ def publish_refusal(args, actor: str) -> str | None:
     ``bh contrib publish`` (the publication gate is checked there, bh-iumi37). Fails closed:
     after a gated tracker's name only the subcommands known to send no bead upstream, or a
     pull-only ``sync``, get through."""
+    if _is_tracker_help(args):
+        return None
     positionals = _positionals(args)
     if bd_verb(args) == UNPARSED_VERB:
-        if not any(word in _GATED_TRACKERS for word in positionals):
+        # every raw token: bd pairs flags with values its own way, so one this module reads as
+        # a flag's value can be bd's subcommand (`--push-only --actor github sync`)
+        if not any(str(token) in _GATED_TRACKERS for token in args):
             return None
         return (
             "a bd tracker command with a flag before the verb that is not one of bd's global "
@@ -1686,10 +1702,10 @@ def public_store_github_refusal(args) -> str | None:
 
 
 def guard_bd(args, actor: str) -> None:
-    """Gate a raw bd invocation forwarded through `ws bd`. Only the gated trackers' commands are
-    guarded here (`create`/`import` are handled + allowed upstream; reads are harmless) — every
-    other verb passes through untouched. Raises `typer.Exit(1)` on refusal (the decision is
-    :func:`publish_refusal`).
+    """Gate a raw bd invocation forwarded through `bh bd` or `bh hq bd`. Only the gated trackers'
+    commands are guarded here (`create`/`import` are handled + allowed upstream; reads are
+    harmless) — every other verb passes through untouched. Raises `typer.Exit(1)` on refusal
+    (the decision is :func:`publish_refusal`).
 
     The OTHER passthrough gate — "may this host write this hive at all?" — is
     :func:`guard_bd_write`, applied per target rather than once, since `-a`/`-r` fan out across

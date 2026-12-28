@@ -173,6 +173,12 @@ from its own hive.
 is still protected. Also new: `bd prune` keeps a closed bead that a live bead depends on, and
 `bd close` records `CLAUDE_CODE_SESSION_ID` as `closed_by_session`.
 
+## `bh bd github push` is refused
+
+`bh bd github push` and `bh bd github sync` (and the same through `bh hq bd`) are refused for every
+seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`, which **cannot
+send yet** because of a separate bug.
+
 ## Removals that now refuse: `--discard`
 
 Scripts that run `bh work abandon <id> --rm` can now be refused, with a non-zero exit and nothing

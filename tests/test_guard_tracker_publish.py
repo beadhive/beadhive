@@ -7,10 +7,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 
+import click
 import pytest
 import typer
+from typer.testing import CliRunner
 
-from beadhive import bd, guard
+from beadhive import bd, bd_cli, guard, hq, hub
+from beadhive.cli import app
 
 #: The trackers the guard leaves alone.
 OTHERS = ("gitlab", "jira", "linear", "ado", "notion")
@@ -43,6 +46,17 @@ REFUSED = [
     ["--bogus", "x", "github", "push", "tt-1"],
     ["--", "github", "push"],
     ["", "github", "sync"],
+    # an unknown flag first: bd then pairs what follows its own way, and runs push or sync
+    ["--push-only", "--actor", "github", "sync", "dev/x"],
+    ["--dry-run", "--actor", "github", "push", "dev/x", "bh-1"],
+    ["--dry-run", "--mem-profile", "github", "push", "/tmp/none", "bh-1"],
+    ["--parent", "--db", "github", "sync", "x"],
+    ["--issues", "-C", "github", "sync", "."],
+    # --help beside anything else is not the help form: a value flag takes it as its value
+    ["github", "sync", "--parent", "--help"],
+    ["github", "push", "tt-1", "--help"],
+    ["github", "push", "--help=false"],
+    ["--actor", "x", "github", "push", "--help"],
 ]
 
 #: Other trackers, every spelling: not gated, as before.
@@ -66,6 +80,9 @@ ALLOWED = [
     ["github", "repos"],
     ["github"],
     ["github", "--help"],
+    *[["github", sub, h] for sub in ("push", "sync") for h in ("--help", "-h")],
+    # bd reads `--flag=github` as one unknown flag, so `push` is no command to it
+    ["--flag=github", "push"],
     # not tracker commands at all
     ["list"],
     ["create", "github"],
@@ -143,3 +160,91 @@ def test_bd_runs_sync_behind_a_flag_and_its_value(tmp_path):
         check=False,
     )
     assert "bd github sync [flags]" in done.stdout
+
+
+#: Every command that takes arguments it does not declare, and what keeps one from pushing to
+#: GitHub. A new one fails the test below until it is entered here.
+FREE_ARGUMENT_COMMANDS = {
+    "bd": "guard_bd",
+    "hq bd": "guard_bd",
+    "hq intake": "guard_bd, through hq.query",
+    "hub": "guard_hub: reads and hydration only",
+    "work ready": "bd's verb is fixed: ready",
+    "work issue": "bd's verb is fixed: show",
+    "work list": "bd's verb is fixed: list",
+    "git": "runs git, not bd",
+    "toolchain exec": "runs any program, bd among them: not guarded",
+    "checkpoint run": "runs any program, bd among them: not guarded",
+}
+
+
+def test_every_command_taking_free_arguments_is_listed():
+    found = set()
+
+    def walk(command, path):
+        if command.context_settings.get("ignore_unknown_options"):
+            found.add(path)
+        if hasattr(command, "list_commands"):
+            ctx = click.Context(command)
+            for name in command.list_commands(ctx):
+                walk(command.get_command(ctx, name), f"{path} {name}".strip())
+
+    walk(typer.main.get_command(app), "")
+    assert found == set(FREE_ARGUMENT_COMMANDS)
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    """The argv vectors `bh hq bd` and `bh hub bd` would have spawned bd with."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(hub, "bounded_bd", lambda store, args, **_: seen.append(list(args)))
+    return seen
+
+
+@pytest.mark.parametrize("seat", ["dev/a", "contrib/a"])
+@pytest.mark.parametrize("args", REFUSED, ids=" ".join)
+def test_hq_bd_sends_nothing_upstream(spawned, monkeypatch, args, seat):
+    monkeypatch.setenv("BH_DEV", seat)
+    with pytest.raises(typer.Exit):
+        hq.query(list(args))
+    assert spawned == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        ["hq", "bd", "github", "push", "bh-1"],
+        ["hq", "bd", "-C", "/x/hive", "github", "sync"],
+        ["hq", "bd", "--", "github", "push"],
+        ["hub", "bd", "github", "push", "bh-1"],
+        ["hub", "github", "sync"],
+    ],
+    ids=" ".join,
+)
+def test_the_other_stores_refuse_from_the_command_line(spawned, monkeypatch, line):
+    monkeypatch.setenv("BH_DEV", "dev/a")  # or the actor is read from git
+    assert CliRunner().invoke(app, line).exit_code == 1
+    assert spawned == []
+
+
+def test_hq_bd_still_runs_everything_else(spawned, monkeypatch):
+    monkeypatch.setenv("BH_DEV", "dev/a")
+    for args in (["create", "x"], ["update", "hq-1"], ["github", "pull"], ["jira", "push"]):
+        hq.query(args)
+    hq.intake(["--json"])
+    assert [a[0] for a in spawned] == ["create", "update", "github", "jira", "list"]
+
+
+def test_the_work_reads_put_their_verb_first():
+    sent: list[list[str]] = []
+
+    class Bd:
+        def run(self, argv, cwd, **_):
+            sent.append(argv)
+
+    package = bd_cli.package()
+    package.reads.ready(Bd(), "/x", ["github", "push"])
+    routes = package.routes.CliRoutes(Bd(), "/x")
+    routes.presentation_show("github", ["push"])
+    routes.presentation_list(["github", "push"])
+    assert [argv[0] for argv in sent] == ["ready", "show", "list"]
