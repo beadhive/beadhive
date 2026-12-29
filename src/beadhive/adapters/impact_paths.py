@@ -94,6 +94,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_swarm_list.py",
         "tests/test_swarm_list_int.py",
         "tests/test_unread_gates.py",
+        "tests/test_work_show_read_ahead.py",
     ),
     # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its
     # import-boundary class and its root-workspace-check wiring.
