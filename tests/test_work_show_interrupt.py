@@ -143,7 +143,7 @@ def test_interrupting_bh_alone_stops_both_reads_and_ends_it(tmp_path):
         try:
             pids = [int(_await(tmp_path / name)) for name in ("sql.pid", "show.pid")]
             bh.send_signal(signal.SIGINT)  # to bh alone, not its process group
-            bh.wait(timeout=120)
+            bh.wait(timeout=60)  # half the query's own limit: only a kill ends it this soon
         finally:
             bh.kill()
 
