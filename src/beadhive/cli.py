@@ -176,9 +176,23 @@ hive_app.add_typer(contrib_profile_app, name="contrib-profile")
 
 
 def _plugin_config_snapshot() -> dict:
-    """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory."""
+    """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory.
 
-    return cli_root.strict_config_snapshot()
+    While HQ cannot be read, help, ``config get`` and ``config path`` still get a tree, built as
+    on a pre-setup host (none runs a plugin); everything else fails here, before any command
+    (bh-h1gt9d)."""
+
+    try:
+        return cli_root.strict_config_snapshot()
+    except Exception as exc:
+        from .hq_sql_config import SqlConfigUnavailable
+
+        argv = sys.argv[1:]
+        host_only = argv[:2] in (["config", "get"], ["config", "path"])
+        answers = not argv or {"--help", "-h"} & set(argv) or host_only
+        if not (isinstance(exc, SqlConfigUnavailable) and answers):
+            raise
+        return {}
 
 
 # Mount each selected plugin's own Typer sub-app: `bh plugin <name> …` (e.g.
@@ -1064,8 +1078,9 @@ def hq_publish_registration(
 @hq_app.command(
     "prune-aggregate",
     help="MIGRATION (bh-89wxf.2): delete the hive-derived beads a pre-split HQ accumulated, so "
-    "HQ's Dolt database carries only its own hq-prefixed beads. Safe — every one of them is a "
-    "derived copy that lives in its own hive; rebuild the cross-hive view with `bh sync`.",
+    "HQ's Dolt database carries only its own hq-prefixed beads. Each is meant to be a derived "
+    "copy of a bead in its own hive (rebuild the cross-hive view with `bh sync`); an edit made "
+    "only on HQ's copy is not there, so what is deleted is first copied to a file.",
 )
 def hq_prune_aggregate(
     dry_run: bool = typer.Option(False, "--dry-run", help="list what would be deleted; no writes"),

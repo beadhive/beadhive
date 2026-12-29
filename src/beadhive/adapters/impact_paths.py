@@ -74,6 +74,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-bd-cli": (
         "tests/test_bd_cli.py",
         "tests/test_bd_cli_boundary.py",
+        "tests/test_bd_cli_lazy_imports.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_gate_lookup.py",
@@ -94,6 +95,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_swarm_list.py",
         "tests/test_swarm_list_int.py",
         "tests/test_unread_gates.py",
+        "tests/test_work_show_read_ahead.py",
     ),
     # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its
     # import-boundary class and its root-workspace-check wiring.

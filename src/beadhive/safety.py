@@ -36,6 +36,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .adapters import dolt_offline, userfile
+from .modules.work.adapters.operator_files import switch_back_issue
 
 
 def _clean_env() -> dict[str, str]:
@@ -1555,7 +1556,19 @@ def _snapshot_dirty_branch(
     actions: list[str] = []
     pushed = False
 
+    # The switch back writes over whatever ``add -A`` below does not take: an ignored file, or
+    # what a repository standing there holds. Refuse before anything changes. Not ``add -f``: a
+    # file someone stopped tracking and ignored is often a secret, and this snapshot is pushed.
+    issue = switch_back_issue(Path(path), "HEAD")
+    refusal = (
+        f"cannot snapshot {path}, nothing changed; in the way of the switch back: {issue}"
+        if issue
+        else ""
+    )
+
     if dry_run:
+        if refusal:
+            return False, [f"would refuse: {refusal}"]
         actions.append(f"git switch -c {wip_branch}")
         actions.append("git add -A")
         actions.append(f'git commit --no-verify -m "wip: retire snapshot {timestamp}"')
@@ -1567,8 +1580,11 @@ def _snapshot_dirty_branch(
         actions.append("git reset HEAD --")
         return pushed, actions
 
+    if refusal:
+        raise RuntimeError(refusal)
+
     # 1. Create + switch to WIP branch (at the same commit as current_branch).
-    rc, out = _run(["switch", "-c", wip_branch], path)
+    rc, out = _run(["switch", "--no-recurse-submodules", "-c", wip_branch], path)
     if rc != 0:
         raise RuntimeError(f"git switch -c {wip_branch} failed: {out}")
     actions.append(f"git switch -c {wip_branch}")
@@ -1600,7 +1616,7 @@ def _snapshot_dirty_branch(
 
     finally:
         # 5. Always switch back to the original branch.
-        rc, out = _run(["switch", current_branch], path)
+        rc, out = _run(["switch", "--no-recurse-submodules", current_branch], path)
         if rc != 0:
             raise RuntimeError(f"CRITICAL: failed to switch back to {current_branch!r}: {out}")
         actions.append(f"git switch {current_branch}")
@@ -1704,7 +1720,7 @@ def _snapshot_detached(
         return has_origin, acts
 
     actions: list[str] = []
-    rc, out = _run(["switch", "-c", wip_branch], path)
+    rc, out = _run(["switch", "--no-recurse-submodules", "-c", wip_branch], path)
     if rc != 0:
         raise RuntimeError(f"git switch -c {wip_branch} (detached) failed: {out}")
     actions.append(f"git switch -c {wip_branch}")

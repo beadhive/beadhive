@@ -52,10 +52,12 @@ like a guarantee):
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 
 from beadhive_plugins.credentials import ResolvedToken, TokenSource
@@ -379,6 +381,48 @@ def _proc_start_token(pid: int) -> str:
         return ""
 
 
+class Stoppable:
+    """The children :func:`run` starts where :data:`STOPPABLE` holds this, so another thread can
+    end them (bh-lx768n): a child started by a worker thread is not reached by the interrupt or
+    the exception that ends the main one."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._children: list[subprocess.Popen] = []
+        self._stopped = False
+
+    def run(self, cmd, *, input=None, timeout=None, check=False, **kwargs):  # noqa: A002
+        """:func:`subprocess.run` for the arguments :func:`run` passes it, the child recorded."""
+        if input is not None:
+            kwargs["stdin"] = subprocess.PIPE
+        with subprocess.Popen(cmd, **kwargs) as child:
+            with self._lock:
+                self._children.append(child)
+                if self._stopped:
+                    child.kill()
+            try:
+                stdout, stderr = child.communicate(input, timeout=timeout)
+            except BaseException:
+                child.kill()
+                raise
+        if check and child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, cmd, stdout, stderr)
+        return subprocess.CompletedProcess(cmd, child.returncode, stdout, stderr)
+
+    def stop(self) -> None:
+        """Kill every child still running and any started from now on."""
+        with self._lock:
+            self._stopped = True
+            for child in self._children:
+                child.kill()  # nothing to one already waited for
+
+
+#: Set, :func:`run` starts its child through it.
+STOPPABLE: contextvars.ContextVar[Stoppable | None] = contextvars.ContextVar(
+    "bh_run_stoppable", default=None
+)
+
+
 def run(
     cmd,
     *,
@@ -422,7 +466,8 @@ def run(
         try:
             if tee is not None and not capture and timeout is None:
                 return _tee(cmd, env=launch_env, cwd=cwd, tee=tee)
-            return subprocess.run(
+            stoppable = STOPPABLE.get()
+            return (subprocess.run if stoppable is None else stoppable.run)(
                 cmd,
                 check=check,
                 text=True,

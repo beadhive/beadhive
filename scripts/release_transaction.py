@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -271,11 +274,181 @@ def _preflight(gate: str) -> None:
     _run(*args)
 
 
-def _rollback(start: str, tag: str) -> None:
+def _tracked_edits():
+    """The shared check for edits a hard reset would discard (bh-ktxadq). Loaded from its file:
+    it needs the standard library only, and this script runs without the package installed."""
+    path = ROOT / "src/beadhive/modules/work/adapters/tracked_edits.py"
+    spec = importlib.util.spec_from_file_location("tracked_edits", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise Refusal(f"cannot load the check for local edits: {path}")
+    module = importlib.util.module_from_spec(spec)
+    writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # leave no file behind
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes
+    return module
+
+
+def _edited(start: str) -> list[str]:
+    """The tracked files that hold something a reset to `start` would destroy: also those staged,
+    and those marked assume-unchanged, which `git status` does not show."""
+    edits = _tracked_edits()
+    settings = [word for setting in edits.COPY_SETTINGS for word in ("-c", setting)]
+
+    def git(*args: str, index: Path, text_input: str | None = None):
+        return subprocess.run(
+            ["git", *settings, *args],
+            cwd=ROOT,
+            env={**os.environ, "LC_ALL": "C", "GIT_INDEX_FILE": str(index)},
+            input=text_input,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+        )
+
+    where = _git("rev-parse", "--path-format=absolute", "--git-path", "index")
+    with tempfile.TemporaryDirectory(prefix="bh-release-") as scratch:
+        index = Path(scratch) / "index"
+        shutil.copy2(where, index)  # with its time, for git's racy-file check
+        paths, error = edits.edited_paths(ROOT, "HEAD", start, index, git)
+    if error:
+        raise Refusal(f"cannot inspect local edits: {error.strip()}")
+    return paths
+
+
+def _version_at(revision: str) -> str:
+    text = _git("show", f"{revision}:pyproject.toml", check=False)
+    try:
+        return str(tomllib.loads(text)["project"]["version"])
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return ""
+
+
+def _branch() -> str:
+    """The full ref checked out, or "" on a detached HEAD."""
+    return _git("symbolic-ref", "-q", "HEAD", check=False)
+
+
+def _release_commit(start: str, tip: str, version: str, tagged: str) -> str:
+    """The commit of `start..tip` that is this release's own: it moved the version, and it is the
+    one the tag named or carries Commitizen's `bump:` subject (a person's `commit -a` in the same
+    moment moves the version too). "" for none."""
+    for sha in _git("rev-list", f"{start}..{tip}").split():
+        moved = _version_at(sha) == version and _version_at(f"{sha}^") != version
+        if moved and (sha == tagged or _git("log", "-1", "--format=%s", sha).startswith("bump:")):
+            return sha
+    return ""
+
+
+def _switched(start: str, began: str, now: str, version: str, tagged: str) -> list[str]:
+    """The way on when the checkout was switched to another branch during the release."""
+    ours = shlex.join(sorted(RELEASE_FILES))
+    was, is_now = (ref.removeprefix("refs/heads/") or "a detached HEAD" for ref in (began, now))
+    lines = [f"nothing was reset: the release started on {was}, and {is_now} is checked out now."]
+    back = f"git switch {shlex.quote(was)}" if began else f"git switch --detach {start[:12]}"
+    here = _release_commit(start, "HEAD", version, tagged)
+    there = "" if here or not began else _release_commit(start, began, version, tagged)
+    lines.append("To go on:")
+    if here:
+        if now:
+            lines.append(f"  the release commit is on {is_now}. Take it off again:")
+            lines.append(
+                f"  git update-ref {shlex.quote(now)} {here[:12]}^ {here} "
+                f"&& git reset --quiet && git restore -- {ours}"
+            )
+        lines.append(f"  {back}")
+    elif there:
+        lines.append(f"  {back}")
+        lines.append(f"  git revert --no-edit {there[:12]}")
+    else:
+        lines.append(f"  git restore --staged --worktree -- {ours}    (no release commit was made)")
+        lines.append(f"  {back}")
+    lines.append("and run `just bump` again.")
+    return lines
+
+
+def _reset_refusal(start: str, began: str, version: str, tagged: str) -> str:
+    """Why `git reset --hard start` could destroy work this transaction did not make, with the way
+    on; "" when all it undoes is the release's own commit and files (bh-b7ezr8). No printed
+    command rewrites a commit that someone else made."""
+    now = _branch()
+    if now != began:
+        return "\n".join(_switched(start, began, now, version, tagged))
+    head = _git("rev-parse", "HEAD")
+    release = _release_commit(start, "HEAD", version, tagged)
+    foreign = [sha for sha in _git("rev-list", f"{start}..HEAD").split() if sha != release]
+    edited = _edited(start)
+    theirs = [path for path in edited if path not in RELEASE_FILES]
+    # Before the release commit a release file is the release's to write; after it, an edit is not.
+    late = [path for path in edited if path in RELEASE_FILES] if release else []
+    swept: list[str] = []
+    if release:
+        # cz commits with -a, so an edit made while it ran is inside the release commit.
+        names = _git("diff-tree", "--no-commit-id", "--name-only", "-r", release).splitlines()
+        swept = sorted(set(names) - RELEASE_FILES)
+    if not (theirs or late or swept or foreign):
+        return ""
+    short = start[:12]
+    ours = shlex.join(sorted(RELEASE_FILES))
+    lines = [f"nothing was reset, because `git reset --hard {short}` would destroy work:"]
+    if theirs:
+        lines.append(f"  local changes: {', '.join(theirs)}")
+    if late:
+        lines.append(f"  edited after the release commit: {', '.join(late)}")
+    if swept:
+        lines.append(f"  local changes taken into the release commit: {', '.join(swept)}")
+    for sha in foreign:
+        lines.append(
+            f"  commit made during the release: {_git('log', '-1', '--format=%h %s', sha)}"
+        )
+    lines.append("To go on without losing any of it:")
+    if late:
+        lines.append(f"  first copy {', '.join(late)} elsewhere: the steps below discard the edit")
+    if not foreign:
+        ref = shlex.quote(began or "HEAD")
+        lines.append(
+            f"  git update-ref {ref} {short} {head} && git reset --quiet && git restore -- {ours}"
+        )
+        lines.append("  (your files stay. It refuses if a commit has landed since: then run")
+        lines.append(
+            f"  `git revert --no-edit {(release or head)[:12]}` instead)"
+            if release
+            else "  `git restore --staged --worktree` on the release files instead)"
+        )
+        lines.append("  then commit or move away your files")
+    elif release:
+        if late:
+            lines.append(f"  git restore -- {ours}")
+        lines.append("  commit or move away your local changes, then undo the release commit only")
+        lines.append("  (no commit is rewritten):")
+        lines.append(f"  git revert --no-edit {release[:12]}")
+        if swept:
+            lines.append("  and bring back what the release commit had taken of yours:")
+            paths = shlex.join(swept)
+            lines.append(f"  git restore --source={release[:12]} -- {paths}")
+    else:
+        lines.append(f"  git restore --staged --worktree -- {ours}    (no release commit was made)")
+        lines.append("  then commit or move away your local changes")
+        if any(_version_at(sha) == version for sha in foreign):
+            lines.append(
+                "  a commit above holds the new version: it took release files, look at it"
+            )
+    lines.append("and run `just bump` again.")
+    return "\n".join(lines)
+
+
+def _rollback(start: str, began: str, tag: str) -> None:
     errors: list[str] = []
+    tagged = _git("rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}", check=False)
     delete = _run("git", "update-ref", "-d", f"refs/tags/{tag}", check=False)
     if delete.returncode != 0:
         errors.append(f"tag deletion exited {delete.returncode}")
+    refusal = _reset_refusal(start, began, tag.removeprefix("v"), tagged)
+    if refusal:
+        errors.append(refusal)
+        raise Refusal("release rollback stopped: " + "; ".join(errors))
     reset = _run("git", "reset", "--hard", start, check=False)
     if reset.returncode != 0:
         errors.append(f"worktree reset exited {reset.returncode}")
@@ -373,6 +546,8 @@ def bump(raw: list[str], gate: str) -> None:
     _preflight(gate)
 
     start = _git("rev-parse", "HEAD")
+    began = _branch()
+    _tracked_edits()  # a missing check refuses before anything is written
     try:
         # cz decides under THE SAME flags the prediction saw, or is handed the exact version as
         # its manual-version positional; verify() below pins the result to `expected`.
@@ -392,7 +567,7 @@ def bump(raw: list[str], gate: str) -> None:
         verify(expected, tag)
     except BaseException as failure:
         try:
-            _rollback(start, tag)
+            _rollback(start, began, tag)
         except Refusal as cleanup_failure:
             raise Refusal(f"release failed ({failure}); {cleanup_failure}") from failure
         raise

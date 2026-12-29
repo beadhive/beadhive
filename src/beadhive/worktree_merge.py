@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import tempfile
-from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +31,8 @@ from beadhive_worktrees import (
 
 from . import registry, worktree
 from .adapters import userfile
-from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths, submodules
+from .modules.work.adapters.operator_files import operator_file_issue
+from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths
 
 
 class MergePreconditionError(RuntimeError):
@@ -129,61 +129,7 @@ def _edit_issue(clone: Path, wrote: str, back: str) -> str:
 
 def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
     """The untracked and ignored files half of :func:`merge_workspace_issue`."""
-    git = _reader(main)
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
-    ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-    if untracked.returncode != 0 or ignored.returncode != 0:
-        return f"cannot inspect operator files in {main}"
-    # A repository inside this one is a single entry, with a slash at the end.
-    listed_paths = f"{untracked.stdout or ''}\0{ignored.stdout or ''}".split("\0")
-    repositories = {path.rstrip("/") for path in listed_paths if path.endswith("/")}
-    local_paths = {path.rstrip("/") for path in listed_paths} - {""}
-    if not local_paths:
-        return ""
-
-    base_tree = git("ls-tree", "-r", "-z", base)
-    merged = git("merge-tree", "--write-tree", base, branch)
-    tree = (merged.stdout or "").splitlines()[:1]
-    if (
-        base_tree.returncode != 0
-        or merged.returncode not in (0, 1)
-        or not tree
-        or not re.fullmatch(r"[0-9a-f]{40,64}", tree[0])
-    ):
-        return f"cannot inspect incoming paths for {branch} onto {base}"
-    changed = git("diff", "--name-only", "-z", base, tree[0])
-    result_tree = git("ls-tree", "-r", "--name-only", "-z", tree[0])
-    if changed.returncode != 0 or result_tree.returncode != 0:
-        return f"cannot inspect incoming paths for {branch} onto {base}"
-    result_paths = set((result_tree.stdout or "").split("\0"))
-    base_paths = {line.partition("\t")[2] for line in (base_tree.stdout or "").split("\0")}
-    incoming_paths = set((changed.stdout or "").split("\0")) & result_paths
-    if replay:
-        touched = git("log", "--format=", "--name-only", "-z", f"{base}..{branch}")
-        if touched.returncode != 0:
-            return f"cannot inspect incoming paths for {branch} onto {base}"
-        incoming_paths |= set((touched.stdout or "").split("\0"))
-    # Git leaves the checkout of a submodule behind that a tree does without, and writes nothing
-    # into it where `base` has the submodule. It is in the way only of anything else there.
-    left_behind = (repositories & submodules(base_tree.stdout or "")) - incoming_paths
-    incoming_paths |= base_paths
-    incoming_paths.discard("")
-    sorted_incoming = sorted(incoming_paths)
-
-    def collides(local: str) -> bool:
-        if local in incoming_paths and local not in left_behind:
-            return True
-        parts = local.split("/")
-        if any("/".join(parts[:index]) in incoming_paths for index in range(1, len(parts))):
-            return True
-        prefix = local + "/"
-        index = bisect_left(sorted_incoming, prefix)
-        return index < len(sorted_incoming) and sorted_incoming[index].startswith(prefix)
-
-    collisions = sorted(local for local in local_paths if collides(local))
-    if collisions:
-        return "untracked path collides with the incoming merge: " + ", ".join(collisions[:10])
-    return ""
+    return operator_file_issue(main, base, branch, replay=replay)
 
 
 def merged_tip(clone: Path, base: str, pre: str) -> str:
@@ -383,7 +329,11 @@ def _abort_merge(cwd, output: str) -> None:
         check=False,
         capture=True,
     )
-    worktree._run_git(["git", "-C", str(cwd), "merge", "--abort"], check=False, capture=True)
+    worktree._run_git(
+        ["git", "-C", str(cwd), "-c", "submodule.recurse=false", "merge", "--abort"],
+        check=False,
+        capture=True,
+    )
     if unresolved.returncode != 0 or not (unresolved.stdout or "").strip():
         raise MergePreconditionError(output)
 
@@ -406,7 +356,9 @@ def merge_no_ff(entry, branch, base, *, name="", email="", signing_key="", sign=
         raise MergePreconditionError(f"main clone {main} cannot merge: {issue}")
     if worktree.current_branch(main) != base:
         co = worktree._run_git(
-            ["git", "-C", str(main), "checkout", base], check=False, capture=True
+            ["git", "-C", str(main), "checkout", "--no-recurse-submodules", base],
+            check=False,
+            capture=True,
         )
         if co.returncode != 0:
             raise MergePreconditionError((co.stdout or "") + (co.stderr or ""))
@@ -501,7 +453,11 @@ def merge_conflict_paths(entry, branch, base) -> tuple[list[str], str]:
     clean on `base` (aborts the probe merge). Returns (conflicted_paths, output)."""
     main = worktree.clone_for_branch(entry, base)
     if worktree.current_branch(main) != base:
-        worktree._run_git(["git", "-C", str(main), "checkout", base], check=False, capture=True)
+        worktree._run_git(
+            ["git", "-C", str(main), "checkout", "--no-recurse-submodules", base],
+            check=False,
+            capture=True,
+        )
     res = worktree._run_git(
         [
             "git",
@@ -525,7 +481,11 @@ def merge_conflict_paths(entry, branch, base) -> tuple[list[str], str]:
     # Parsing is `beadhive_worktrees.parse_conflict_paths` (bh-qdezo.8, moved verbatim); the
     # probe merge and its abort are git-plumbing mechanics that stay here.
     paths = parse_conflict_paths(ures.stdout or "")
-    worktree._run_git(["git", "-C", str(main), "merge", "--abort"], check=False, capture=True)
+    worktree._run_git(
+        ["git", "-C", str(main), "-c", "submodule.recurse=false", "merge", "--abort"],
+        check=False,
+        capture=True,
+    )
     return paths, (res.stdout or "") + (res.stderr or "")
 
 

@@ -492,6 +492,33 @@ def test_a_tree_update_refused_after_the_swap_is_loud_and_leaves_the_ref_at_m(
     assert gate.phases() == [("molecule", True)]  # and no fallback re-landed anything
 
 
+def test_an_ignored_file_that_appeared_during_the_gate_is_not_written_over(
+    hive, fakebd, tmp_path, capsys
+):
+    log = tmp_path / "attest.log"
+    _ready(hive, fakebd, log)
+    _on_main(hive)
+    head = _sha(hive, "main")
+    reverify = selective_validation.reverify_finish
+
+    def plant_then_reverify(*args, **kwargs):  # the gate has run; nothing is written yet
+        (hive.main / ".git" / "info" / "exclude").write_text("change.txt\n")
+        (hive.main / "change.txt").write_text("dummy-only-copy\n")
+        return reverify(*args, **kwargs)
+
+    hive.monkeypatch.setattr(selective_validation, "reverify_finish", plant_then_reverify)
+    Gate(hive.monkeypatch, Reuse())
+
+    with pytest.raises(typer.Exit):  # today's finish refuses over the same file
+        work.finish(epic=EPIC, hive="myrepo")
+
+    assert (hive.main / "change.txt").read_text() == "dummy-only-copy\n"
+    assert _sha(hive, "main") == head
+    said = capsys.readouterr().err
+    assert "change.txt (ignored, so git status does not show it)" in said
+    assert "M not landed" in said
+
+
 @pytest.mark.parametrize("why", ["ttl-or-removed-pin", "column-removed"])
 def test_a_failed_reverification_at_use_falls_back(hive, fakebd, tmp_path, capsys, why):
     log = tmp_path / "attest.log"

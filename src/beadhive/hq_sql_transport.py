@@ -52,6 +52,65 @@ def connection_failure(error: OSError) -> bool:
     return isinstance(error, TimeoutError | socket.gaierror) or error.errno in _NO_CONNECTION
 
 
+def hq_unreachable(error: BaseException | None) -> bool:
+    """Whether `error` proves HQ could not be reached: its cause chain holds a connection that
+    was refused, timed out, found no route or a name that did not resolve (or whose lookup ran
+    out of time), or a server that accepted and then never sent its greeting. An HQ refusal or
+    judgement (:func:`hq_judged`) in the chain, or a cause that cannot be told apart, is not an
+    outage: a frame that lost its HQ credential must not read as cut off."""
+    import httpx
+
+    from . import hq_port
+
+    chain: list[BaseException] = []
+    while error is not None and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden)
+    if any(isinstance(link, answers) for link in chain) or hq_judged(chain[0] if chain else None):
+        return False
+    api = (httpx.ConnectError, httpx.ConnectTimeout)
+    return any(
+        getattr(link, "hq_unreachable", False)
+        or (
+            isinstance(link, api)
+            and any(isinstance(c, OSError) and connection_failure(c) for c in chain[at + 1 :])
+        )
+        for at, link in enumerate(chain)
+    )
+
+
+#: Server errors that report its own momentary state, not a judgement of who asked or for what:
+#: too many connections, shutting down, this user's connection limit, lock wait timeout,
+#: deadlock, query interrupted, query timeout.
+_TRANSIENT_SERVER_ERRORS = frozenset({1040, 1053, 1203, 1205, 1213, 1317, 3024})
+
+
+def hq_judged(error: BaseException | None) -> bool:
+    """Whether `error`'s chain holds HQ's judgement: a server error code that is not in
+    :data:`_TRANSIENT_SERVER_ERRORS` (a rejected login, a missing database or grant, a blocked
+    host), or a certificate that did not verify. This is the one place that decides it.
+
+    A judgement is never retried (another try cannot change it, and repeated bad passwords get
+    an account locked), and it is never read as an outage, whatever else the chain holds.
+    Driver codes (2000-2999, a lost or refused connection) are no judgement."""
+    seen: list[BaseException] = []
+    while error is not None and error not in seen:
+        seen.append(error)
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return True
+        code = error.args[0] if error.args else None
+        if (
+            type(error).__module__.startswith("pymysql")
+            and isinstance(code, int)
+            and (1000 <= code < 2000 or code >= 3000)
+            and code not in _TRANSIENT_SERVER_ERRORS
+        ):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 class SecretBroker(Protocol):
     def get(self, reference: dict, *, deadline: float) -> str: ...
 
@@ -96,7 +155,13 @@ def _resolve_ipv4(host: str, *, deadline: float) -> str:
             raise ValueError()
         address = output.splitlines()[0].split()[0].decode("ascii")
         return str(ipaddress.IPv4Address(address))
-    except (OSError, TimeoutError, ValueError, UnicodeError, IndexError):
+    except TimeoutError:
+        # Our deadline passed during the lookup, which is how a DNS outage usually shows. No
+        # server was reached, so no credential was judged: an outage, like an unresolved name.
+        unanswered = SqlTransportError("bounded SQL endpoint resolution unavailable")
+        unanswered.hq_unreachable = True
+        raise unanswered from None
+    except (OSError, ValueError, UnicodeError, IndexError):
         raise SqlTransportError("bounded SQL endpoint resolution unavailable") from None
 
 
@@ -330,6 +395,28 @@ def _strict_driver():
             self._abort_timer.cancel()
             return super().close()
 
+        def _get_server_information(self):
+            try:
+                return super()._get_server_information()
+            except Exception as exc:
+                # The greeting is the first thing a server says, before it has judged anything
+                # of ours. Silence until a timeout is an outage; a server that closes or
+                # answers with an error has spoken, and gets no mark.
+                if self._ran_out_of_time(exc):
+                    exc.hq_unreachable = True
+                raise
+
+        def _ran_out_of_time(self, error):
+            """Whether a read failed on a clock: the operation deadline, or the socket's
+            read timeout anywhere in `error`'s chain."""
+            if self._expired or time.monotonic() >= self._deadline:
+                return True
+            while error is not None:
+                if isinstance(error, TimeoutError):
+                    return True
+                error = error.__cause__ or error.__context__
+            return False
+
         def connect(self, sock=None):
             if sock is not None or self._attempts:
                 raise SqlTransportError("SQL transaction reconnect refused")
@@ -340,12 +427,17 @@ def _strict_driver():
             owned = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._sock = owned
             try:
-                owned.settimeout(min(self.connect_timeout, self._deadline - time.monotonic()))
                 try:
+                    owned.settimeout(min(self.connect_timeout, self._deadline - time.monotonic()))
                     owned.connect((self._resolved_ip, self.port))
-                except OSError as exc:
-                    # Marked here, around the connect alone: nothing after it can be an outage.
-                    exc.hq_unreachable = connection_failure(exc)
+                except (OSError, ValueError) as exc:
+                    # Marked here, around the connect alone: what follows it has its own
+                    # rule. When our deadline ends the connect, _abort_at_deadline closes the
+                    # socket and the error is ``Bad file descriptor`` (or a negative
+                    # timeout), so the clock is asked too.
+                    exc.hq_unreachable = self._ran_out_of_time(exc) or (
+                        isinstance(exc, OSError) and connection_failure(exc)
+                    )
                     raise
                 owned.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 owned.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)

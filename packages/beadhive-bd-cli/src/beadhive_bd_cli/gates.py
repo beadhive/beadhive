@@ -24,7 +24,7 @@ from typing import Any
 
 from .transport import _ID_CHARS, BdTransport
 
-__all__ = ["candidate_gates", "listed_gates"]
+__all__ = ["candidate_gates", "listed_gates", "query_args"]
 
 #: The columns read, in ``UNION`` order: what a ``gate list`` row carries that a reader of gates
 #: may use. Labels live in another table and are not read.
@@ -121,12 +121,20 @@ def _query(bead: str, include_resolved: bool) -> str:
     )
 
 
-def _narrowed(bd: BdTransport, bead: str, cwd: Any, include_resolved: bool) -> list[dict] | None:
-    """The queried rows, or ``None`` when the answer cannot be trusted."""
+def query_args(bead: str, include_resolved: bool) -> list[str] | None:
+    """The ``bd`` arguments of the narrow query, ``None`` for an id that cannot be queried."""
     if not re.fullmatch(f"[{_ID_CHARS}]+", bead):
         return None
+    return ["sql", _query(bead, include_resolved)]
+
+
+def _narrowed(bd: BdTransport, bead: str, cwd: Any, include_resolved: bool) -> list[dict] | None:
+    """The queried rows, or ``None`` when the answer cannot be trusted."""
+    args = query_args(bead, include_resolved)
+    if args is None:
+        return None
     try:
-        answer = bd.json(["sql", _query(bead, include_resolved)], cwd)
+        answer = bd.json(args, cwd)
         if not isinstance(answer, list):
             return None
         if not all(isinstance(row, dict) and set(row) == set(_COLUMNS) for row in answer):

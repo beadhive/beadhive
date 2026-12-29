@@ -304,7 +304,11 @@ def _validate_live_flags(
     projected: Mapping[str, tuple[OperationSpec, dict[str, Any]]],
 ) -> None:
     command = get_command(app)
-    for leaf_path, leaf in _command_leaves(command):
+    if getattr(command, "commands", None) is None:  # Typer collapses a one-command app
+        leaves = [(tuple(name.split()), command) for name in projected]
+    else:
+        leaves = _command_leaves(command)
+    for leaf_path, leaf in leaves:
         verb = " ".join(leaf_path)
         operation, projection = projected[verb]
         expected_parameters = projection["parameters"]
@@ -368,6 +372,63 @@ def _canonical_handler(binding: HandlerBinding) -> Callable[..., Any]:
     return invoke
 
 
+def _register_operation(
+    app: typer.Typer,
+    group: str,
+    operation: OperationSpec,
+    projection: dict[str, Any],
+    configured_handler: Callable[..., Any] | HandlerBinding,
+    trace_verb: TraceVerb,
+    group_help: Mapping[str, str],
+) -> tuple[list[str], str, Callable[..., Any]]:
+    """Register one operation's leaf on ``group``'s app; return its parents, verb and handler."""
+    path = projection["path"]
+    path_group, *parents, verb = path.split()
+    if path_group != group:
+        raise CatalogProjectionError(f"{operation.name!r} projects to {path!r}, outside {group!r}")
+    handler = (
+        _canonical_handler(configured_handler)
+        if isinstance(configured_handler, HandlerBinding)
+        else configured_handler
+    )
+    _reject_retired_surface_tokens(
+        inspect.getdoc(handler) or "", f"generated handler {operation.name!r} docstring"
+    )
+    traced = trace_verb(operation.name)(handler)
+    if getattr(traced, "__otel_verb__", None) != operation.name:
+        _fail(5, f"{path!r} lost its trace_verb marker")
+    context_settings = None
+    if passthrough := projection.get("passthrough"):
+        context_settings = {
+            "allow_extra_args": passthrough["allow_extra_args"],
+            "ignore_unknown_options": passthrough["ignore_unknown_options"],
+        }
+    _nested_app(app, group, parents, group_help).command(
+        verb,
+        hidden=projection["declared_hidden"],
+        context_settings=context_settings,
+    )(traced)
+    return parents, verb, handler
+
+
+def project_cli_operation(
+    app: typer.Typer,
+    operation_name: str,
+    handler: Callable[..., Any] | HandlerBinding,
+    *,
+    trace_verb: TraceVerb,
+) -> None:
+    """Register the one leaf of ``operation_name`` on its group's ``app``, exactly as
+    :func:`project_cli_group` does for the whole group, for a tree that carries a single command
+    (bh-1a2rcn)."""
+    operation, projection = _cli_operation_rows(operations())[operation_name]
+    group = projection["path"].split()[0]
+    parents, verb, _handler = _register_operation(
+        app, group, operation, projection, handler, trace_verb, {}
+    )
+    _validate_live_flags(app, group, {" ".join((*parents, verb)): (operation, projection)})
+
+
 def project_cli_group(
     app: typer.Typer,
     group: str,
@@ -410,36 +471,11 @@ def project_cli_group(
     projected: dict[str, tuple[OperationSpec, dict[str, Any]]] = {}
     for operation_name, configured_handler in handlers.items():
         operation, projection = rows[operation_name]
+        parents, verb, handler = _register_operation(
+            app, group, operation, projection, configured_handler, trace_verb, group_help or {}
+        )
         path = projection["path"]
-        path_group, *parents, verb = path.split()
-        if path_group != group:
-            raise CatalogProjectionError(
-                f"{operation_name!r} projects to {path!r}, outside {group!r}"
-            )
-        handler = (
-            _canonical_handler(configured_handler)
-            if isinstance(configured_handler, HandlerBinding)
-            else configured_handler
-        )
         resolved_handlers[operation_name] = handler
-        _reject_retired_surface_tokens(
-            inspect.getdoc(handler) or "", f"generated handler {operation_name!r} docstring"
-        )
-        traced = trace_verb(operation.name)(handler)
-        if getattr(traced, "__otel_verb__", None) != operation.name:
-            _fail(5, f"{path!r} lost its trace_verb marker")
-        context_settings = None
-        if passthrough := projection.get("passthrough"):
-            context_settings = {
-                "allow_extra_args": passthrough["allow_extra_args"],
-                "ignore_unknown_options": passthrough["ignore_unknown_options"],
-            }
-        target = _nested_app(app, group, parents, group_help or {})
-        target.command(
-            verb,
-            hidden=projection["declared_hidden"],
-            context_settings=context_settings,
-        )(traced)
         paths.append(path)
         projected[" ".join((*parents, verb))] = (operation, projection)
 

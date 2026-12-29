@@ -312,7 +312,7 @@ class TenureRecord:
     refreshed_at: float
     #: The last attempt to read HQ, successful or not.
     last_attempt_at: float
-    #: Set while the daemon's reads fail: when they started failing.
+    #: Set while the daemon's reads find HQ unreachable: when they started to.
     unreachable_since: float | None = None
     hives: dict[str, HiveDecisions] = field(default_factory=dict)
     #: ``daemon`` (a refresh) or ``command`` (a per-process fallback read seeded it).
@@ -401,11 +401,16 @@ class TenureRecord:
 _memo: dict[str, tuple[tuple, TenureRecord | None]] = {}
 #: ``binding -> snapshot`` a per-process live read produced (used when the cache is unwritable).
 _live: dict[str, FleetConfigSnapshot] = {}
+#: ``binding -> (when, error)``: a request HQ just judged. One command loads the configuration
+#: several times over; repeating a rejected login only brings an account lockout closer.
+_judged: dict[str, tuple[float, BaseException]] = {}
+JUDGED_MEMO_S = 10.0
 
 
 def reset() -> None:
     _memo.clear()
     _live.clear()
+    _judged.clear()
 
 
 def invalidate() -> None:
@@ -561,11 +566,21 @@ def warn_unreachable(
 
 
 def unreachable(error: BaseException) -> bool:
-    """A read failure that means "HQ is not reachable right now" (a retry or the cache may
-    help), not "HQ answered and refused" (which always fails closed)."""
-    from .hq_sql_config import SqlConfigUnavailable
+    """Whether a read failure proves HQ was not reached, the only case the cache stands in
+    for: :func:`beadhive.hq_sql_transport.hq_unreachable`, which ``bh hq bd`` shares. A
+    failed login, or any other answer, is not an outage (bh-h1gt9d)."""
+    from .hq_sql_transport import hq_unreachable
 
-    return isinstance(error, SqlConfigUnavailable)
+    return hq_unreachable(error)
+
+
+def _retryable(error: BaseException) -> bool:
+    """A failed read worth another attempt (bh-kjxe9): the reader was unavailable and HQ did
+    not judge the request. Retrying never serves the cache."""
+    from .hq_sql_config import SqlConfigUnavailable
+    from .hq_sql_transport import hq_judged
+
+    return isinstance(error, SqlConfigUnavailable) and not hq_judged(error)
 
 
 def live_with_retry(
@@ -574,12 +589,12 @@ def live_with_retry(
     attempts: int = RETRY_ATTEMPTS,
     backoff: tuple[float, ...] = RETRY_BACKOFF_S,
 ) -> FleetConfigSnapshot:
-    """One live read, retried with bounded backoff while the reader is unreachable."""
+    """One live read, retried with bounded backoff while the reader is unavailable."""
     for attempt in range(attempts):
         try:
             return load_live()
         except Exception as exc:
-            if not unreachable(exc) or attempt == attempts - 1:
+            if not _retryable(exc) or attempt == attempts - 1:
                 raise
             sleep(backoff[min(attempt, len(backoff) - 1)] if backoff else 0.0)
     raise AssertionError("unreachable")  # pragma: no cover - the loop always returns/raises
@@ -601,7 +616,10 @@ def _offline(
 ) -> FleetConfigSnapshot:
     lapsed = record.lapsed(policy, now) or not policy.offline_grace
     if not policy.allows_offline(AUTHOR, lapsed=lapsed):
-        raise _unavailable(host_cfg, attempts, record=record, policy=policy, now=now) from error
+        refusal = _unavailable(host_cfg, attempts, record=record, policy=policy, now=now)
+        # With no live read, the daemon's record is the proof HQ was not reached.
+        refusal.hq_unreachable = error is None
+        raise refusal from error
     warn_unreachable(record, policy, now)
     return record.served(policy)
 
@@ -631,6 +649,30 @@ def _unavailable(
     )
 
 
+def binding_advice(sections: str) -> str:
+    """What to do when HQ answered and the read failed. Names a file to edit and a check that
+    need no configuration load: most ``bh`` commands cannot run in this state."""
+    # Resolved late, as state_dir does: config's store reads this module.
+    path = importlib.import_module("beadhive.config").config_path()
+    return (
+        f"check {sections} in {path} (host, port, database, user, ca_file, server_name, "
+        "credential), and that the credential resolves (this prints no secret): "
+        "`fnox --config <config_path> --profile <profile> --if-missing error get <key> "
+        "> /dev/null && echo credential found`. Only HQ can say whether it is the right "
+        "password: change it where it is stored, then run the command again"
+    )
+
+
+def _refused(host_cfg: Mapping):
+    from .hq_sql_config import SqlConfigUnavailable
+
+    return SqlConfigUnavailable(
+        f"verified HQ config read failed at {endpoint(host_cfg)}, and not for lack of a "
+        "connection (HQ answered, or the login could not be made), so the elected-tenure "
+        f"cache is not used; {binding_advice('hq.sql.reader')}"
+    )
+
+
 def read_snapshot(
     host_cfg: Mapping,
     load_live: Callable[[], FleetConfigSnapshot],
@@ -644,9 +686,10 @@ def read_snapshot(
        interval) is served: no HQ connection.
     2. While the daemon reports HQ unreachable, the record is served within tenure (and after
        the lapse only where ``author`` continues), with the hourly warning: no HQ connection.
-    3. Otherwise one live read (retried with bounded backoff while unreachable) seeds the cache;
-       if it finds HQ unreachable the record is served by rule 2, else the error names the
-       endpoint, the attempts and why the cache could not serve.
+    3. Otherwise one live read (retried with bounded backoff while unavailable) seeds the cache;
+       if it finds HQ unreachable (:func:`unreachable`) the record is served by rule 2, else the
+       error names the endpoint and why the cache could not serve. A read HQ refused never
+       serves the record.
     """
     now = clock() if now is None else now
     if not enabled(host_cfg):
@@ -662,11 +705,21 @@ def read_snapshot(
     memo = _live.get(key)
     if memo is not None and memo.fetched_at <= now < memo.valid_until:
         return memo
+    judged = _judged.get(key)
+    if judged is not None and judged[0] <= now < judged[0] + JUDGED_MEMO_S:
+        raise _refused(host_cfg) from judged[1]
     try:
         snapshot = live_with_retry(load_live)
     except Exception as exc:
-        if not unreachable(exc):
+        from .hq_sql_config import SqlConfigUnavailable
+        from .hq_sql_transport import hq_judged
+
+        if not isinstance(exc, SqlConfigUnavailable):
             raise
+        if not unreachable(exc):
+            if hq_judged(exc):
+                _judged[key] = (now, exc)
+            raise _refused(host_cfg) from exc
         if record is None:
             raise _unavailable(host_cfg, RETRY_ATTEMPTS) from exc
         return _offline(record, policy, now, host_cfg, error=exc, attempts=RETRY_ATTEMPTS)
@@ -862,7 +915,10 @@ class TenureRefresher:
                     replace(
                         previous,
                         last_attempt_at=now,
-                        unreachable_since=previous.unreachable_since or now,
+                        # A refusal ends a recorded outage: HQ answered.
+                        unreachable_since=(
+                            (previous.unreachable_since or now) if unreachable(exc) else None
+                        ),
                     )
                 )
             self.last = RefreshOutcome(False, reason, now, type(exc).__name__)

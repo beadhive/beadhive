@@ -350,7 +350,8 @@ def _effective_sql_snapshot(api, host=None, *, hive_local=False):
     except SqlConfigUnavailable:
         if not hive_local:
             raise
-        return _sql_attachment(api, host, hive_local=True)[1]
+    # Outside the handler: the second read's error must not carry the first one's outage.
+    return _sql_attachment(api, host, hive_local=True)[1]
 
 
 def _fleet_document(api, snapshot):

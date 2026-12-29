@@ -628,6 +628,65 @@ def strict_reads():
         _STRICT_READS.reset(token)
 
 
+#: The reads :func:`reading_ahead` started and :func:`json` has not taken: ``(args, cwd, answer)``.
+_AHEAD: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "bh_bd_read_ahead", default=None
+)
+
+
+#: How long an ending block waits for its killed read: only a grandchild still holding the pipes
+#: could use it up, and the thread does not keep the process alive.
+_STOP_SECONDS = 1.0
+
+
+@contextlib.contextmanager
+def reading_ahead(args, cwd) -> Iterator[None]:
+    """Run ``bd <args> --json`` on a thread while the block does something else (bh-1a2rcn). The
+    first :func:`json` of the same ``args`` and ``cwd`` in the block takes its result instead of
+    running ``bd`` again, and narrates a failure or raises there, as if it had run it itself. A
+    captured run prints nothing, so no message moves. Use it for a read only, one whose answer the
+    block cannot change: a child still running when the block ends, interrupted or raising before
+    the read was taken, is killed (bh-lx768n)."""
+    outcome: dict[str, Any] = {}
+
+    def read() -> None:
+        try:
+            outcome["result"] = run([*args, "--json"], cwd, capture=True)
+        except BaseException as exc:  # noqa: BLE001 - raised again where the read is taken
+            outcome["error"] = exc
+
+    stoppable = _runmod.Stoppable()
+    context = contextvars.copy_context()
+    context.run(_runmod.STOPPABLE.set, stoppable)
+    thread = threading.Thread(target=context.run, args=(read,), daemon=True)
+
+    def answer():
+        thread.join()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["result"]
+
+    token = _AHEAD.set([(list(args), str(cwd), answer)])
+    try:
+        thread.start()
+        yield
+    finally:
+        _AHEAD.reset(token)
+        stoppable.stop()
+        if thread.ident is not None:  # started
+            thread.join(_STOP_SECONDS)
+
+
+def _take_ahead(args, cwd):
+    """The pending answer of :func:`reading_ahead` for this read, once; else ``None``."""
+    pending = _AHEAD.get()
+    for index, (wanted, where, answer) in enumerate(pending or ()):
+        if wanted == list(args) and where == str(cwd):
+            del pending[index]
+            return answer
+    return None
+
+
 def json(args, cwd, *, strict=False, pin_process_cwd=False):
     """Run ``bd -C <cwd> <args> --json`` and return the parsed dict/list, or None on error.
 
@@ -648,7 +707,11 @@ def json(args, cwd, *, strict=False, pin_process_cwd=False):
 
     `pin_process_cwd=True` (bh-s08me): forwarded to `run()` for a GIT-CONFIG-backed key that
     `-C` alone does not scope — see `Engine.passthrough`'s docstring."""
-    res = run(args + ["--json"], cwd, capture=True, pin_process_cwd=pin_process_cwd)
+    ahead = None if pin_process_cwd else _take_ahead(args, cwd)
+    if ahead is not None:
+        res = ahead()
+    else:
+        res = run(args + ["--json"], cwd, capture=True, pin_process_cwd=pin_process_cwd)
     if res.returncode != 0:
         failed_read(res, cwd, strict=strict)
         return None

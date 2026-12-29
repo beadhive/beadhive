@@ -1721,7 +1721,10 @@ killed after it, whether it finished or timed out. Before the container branch m
 bubble must pass the same merge-tree audit every lifecycle guard runs (below), and the tier moves
 `refs/heads/<container>` itself, refusing if a command left `HEAD` on another branch. Any failure
 aborts the merge, re-attaches `HEAD` to the container branch, resets the seat to its recorded
-`HEAD` and runs `git clean -fd`, so untracked output goes too. Commands run in the seat with
+`HEAD` and removes the untracked, non-ignored files that appeared since the merge began, so
+untracked output goes too while nothing the seat already held is touched (none at all if the seat
+could not be listed beforehand). It also aborts before staging a regenerated path that was in the
+seat, untracked, before the merge. Commands run in the seat with
 `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `UV_PROJECT_ENVIRONMENT`, `GIT_DIR`, `GIT_WORK_TREE` and
 `GIT_INDEX_FILE` removed, and `NO_COLOR=1`, `OTEL_SDK_DISABLED=true`, `UV_FROZEN=1` and the
 entry's `pythonpath` set. The tier adds no fence: wrap the argv in `./scripts/isolate --profile

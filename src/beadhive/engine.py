@@ -1460,7 +1460,10 @@ class BdEngine:
         if res.returncode == 124:
             return None, "timeout"
         if res.returncode != 0:
-            return None, _stderr_tail(res) or f"exit {res.returncode}"
+            # `bd sql --json` can put its reason on stdout.
+            bd = importlib.import_module("beadhive.bd")
+            reason = _stderr_tail(res) or bd._json_err_message(res.stdout or "")
+            return None, reason or f"exit {res.returncode}"
         try:
             data = json.loads(res.stdout or "")
         except ValueError:
