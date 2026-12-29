@@ -1640,7 +1640,11 @@ def _merge_refresh(
             return unclean(conflicts, reason)
         return conflicted(conflicts, reason)
     if not entries or not seat:
-        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
+        _run_git(
+            ["git", "-C", str(workdir), "-c", "submodule.recurse=false", "merge", "--abort"],
+            check=False,
+            capture=True,
+        )
         return conflicted(conflicts)
     reason = "; ".join(f"{path}: {why}" for path, why in found.ineligible) or "merge failed"
     reason = f"not eligible ({reason})"
@@ -1874,8 +1878,9 @@ def _tier_cleanup(seat: _TierSeat) -> bool:
         shutil.rmtree(workdir / _TIER_STAGE_DIR)
     if _symbolic_head(workdir) != seat.ref:
         _tier_git(workdir, "symbolic-ref", "HEAD", seat.ref, check=False)
-    _tier_git(workdir, "merge", "--abort", check=False)
-    _tier_git(workdir, "reset", "-q", "--hard", seat.head, check=False)
+    keep = ("-c", "submodule.recurse=false")  # as the merge: it moved no submodule
+    _tier_git(workdir, *keep, "merge", "--abort", check=False)
+    _tier_git(workdir, *keep, "reset", "-q", "--hard", seat.head, check=False)
     _remove_made(seat)
     at = _tier_git(workdir, "rev-parse", "--verify", "HEAD", check=False)
     return (

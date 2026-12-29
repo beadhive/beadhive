@@ -328,7 +328,11 @@ def _abort_merge(cwd, output: str) -> None:
         check=False,
         capture=True,
     )
-    worktree._run_git(["git", "-C", str(cwd), "merge", "--abort"], check=False, capture=True)
+    worktree._run_git(
+        ["git", "-C", str(cwd), "-c", "submodule.recurse=false", "merge", "--abort"],
+        check=False,
+        capture=True,
+    )
     if unresolved.returncode != 0 or not (unresolved.stdout or "").strip():
         raise MergePreconditionError(output)
 
@@ -351,7 +355,9 @@ def merge_no_ff(entry, branch, base, *, name="", email="", signing_key="", sign=
         raise MergePreconditionError(f"main clone {main} cannot merge: {issue}")
     if worktree.current_branch(main) != base:
         co = worktree._run_git(
-            ["git", "-C", str(main), "checkout", base], check=False, capture=True
+            ["git", "-C", str(main), "checkout", "--no-recurse-submodules", base],
+            check=False,
+            capture=True,
         )
         if co.returncode != 0:
             raise MergePreconditionError((co.stdout or "") + (co.stderr or ""))
@@ -446,7 +452,11 @@ def merge_conflict_paths(entry, branch, base) -> tuple[list[str], str]:
     clean on `base` (aborts the probe merge). Returns (conflicted_paths, output)."""
     main = worktree.clone_for_branch(entry, base)
     if worktree.current_branch(main) != base:
-        worktree._run_git(["git", "-C", str(main), "checkout", base], check=False, capture=True)
+        worktree._run_git(
+            ["git", "-C", str(main), "checkout", "--no-recurse-submodules", base],
+            check=False,
+            capture=True,
+        )
     res = worktree._run_git(
         [
             "git",
@@ -470,7 +480,11 @@ def merge_conflict_paths(entry, branch, base) -> tuple[list[str], str]:
     # Parsing is `beadhive_worktrees.parse_conflict_paths` (bh-qdezo.8, moved verbatim); the
     # probe merge and its abort are git-plumbing mechanics that stay here.
     paths = parse_conflict_paths(ures.stdout or "")
-    worktree._run_git(["git", "-C", str(main), "merge", "--abort"], check=False, capture=True)
+    worktree._run_git(
+        ["git", "-C", str(main), "-c", "submodule.recurse=false", "merge", "--abort"],
+        check=False,
+        capture=True,
+    )
     return paths, (res.stdout or "") + (res.stderr or "")
 
 

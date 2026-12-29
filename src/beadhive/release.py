@@ -2592,7 +2592,7 @@ def _rollback_recovery(
         )
         if restored_refs.returncode != 0:
             errors.append("atomic rollback ref CAS failed; no concurrent ref was overwritten")
-        elif _git(main, "reset", "--merge", "HEAD").returncode != 0:
+        elif _git(main, "reset", "--no-recurse-submodules", "--merge", "HEAD").returncode != 0:
             errors.append("could not synchronize the worktree without a destructive reset")
 
     proved, proof_detail = _rollback_proof(
@@ -2848,7 +2848,7 @@ def _apply_recovery(
     # move a concurrently advanced branch back to our staged commit; `HEAD` never changes the ref
     # and therefore cannot overwrite a post-install branch move. The exact-new-head proof below
     # still refuses that race.
-    synced = _git(main, "reset", "--merge", "HEAD")
+    synced = _git(main, "reset", "--no-recurse-submodules", "--merge", "HEAD")
     if synced.returncode != 0:
         restored, rollback = _rollback_recovery(
             main, branch, tag, bump_sha, remote, plan, backup, staged_ref, new_head

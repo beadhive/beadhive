@@ -496,6 +496,65 @@ def test_a_retire_snapshot_leaves_submodules_and_ignored_repositories_alone(tmp_
     assert (repo / "dir/vendored/work.txt").read_text() == MINE
 
 
+def _recursing_submodule(tmp_path, monkeypatch):
+    """A repo with ``submodule.recurse`` on; ``sub`` tracks ``a.txt`` and ``b.txt``."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    library = tmp_path / "library"
+    _own_repository(library)
+    _commit(library, "a.txt", "one")
+    _commit(library, "b.txt", "one")
+    _git(
+        "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "sub", cwd=repo
+    )
+    _git("commit", "-qm", "feat: sub", cwd=repo)
+    _git("config", "submodule.recurse", "true", cwd=repo)
+    _git("config", "user.email", "n@example.com", cwd=repo / "sub")
+    _git("config", "user.name", "n", cwd=repo / "sub")
+    return repo
+
+
+def test_a_retire_snapshot_leaves_an_edit_in_a_submodule_that_has_a_new_commit(
+    tmp_path, monkeypatch
+):
+    repo = _recursing_submodule(tmp_path, monkeypatch)
+    _commit(repo / "sub", "a.txt", "two")
+    (repo / "sub/b.txt").write_text(MINE)
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (repo / "sub/b.txt").read_text() == MINE
+
+
+def test_a_retire_snapshot_leaves_a_file_a_submodule_stopped_tracking(tmp_path, monkeypatch):
+    repo = _recursing_submodule(tmp_path, monkeypatch)
+    module = repo / "sub"
+    _git("rm", "-q", "--cached", "b.txt", cwd=module)
+    (module / ".gitignore").write_text("b.txt\n")
+    _git("add", ".gitignore", cwd=module)
+    _git("commit", "-qm", "chore: stop tracking b", cwd=module)
+    (module / "b.txt").write_text(MINE)
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (module / "b.txt").read_text() == MINE
+
+
+def test_a_retire_snapshot_goes_on_once_the_named_repository_is_gone(tmp_path, monkeypatch):
+    """The index still lists a repository that was moved away, as the message asked."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "data", "tracked")
+    (repo / "data").unlink()
+    _own_repository(repo / "data/deep")
+    _git("add", "-A", cwd=repo)
+    _refused_untouched(repo, "cannot snapshot.*: data/deep ")
+
+    (repo / "data/deep").rename(tmp_path / "moved-away")
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (tmp_path / "moved-away/work.txt").read_text() == MINE
+    assert (repo / "data").read_text() == "tracked"
+
+
 def test_a_retire_snapshot_takes_a_file_that_is_not_ignored(tmp_path, monkeypatch):
     """``add -A`` commits it, so the switch back loses nothing: no reason to refuse."""
     _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)

@@ -1466,7 +1466,7 @@ def _snapshot_dirty_branch(
         raise RuntimeError(refusal)
 
     # 1. Create + switch to WIP branch (at the same commit as current_branch).
-    rc, out = _run(["switch", "-c", wip_branch], path)
+    rc, out = _run(["switch", "--no-recurse-submodules", "-c", wip_branch], path)
     if rc != 0:
         raise RuntimeError(f"git switch -c {wip_branch} failed: {out}")
     actions.append(f"git switch -c {wip_branch}")
@@ -1498,7 +1498,7 @@ def _snapshot_dirty_branch(
 
     finally:
         # 5. Always switch back to the original branch.
-        rc, out = _run(["switch", current_branch], path)
+        rc, out = _run(["switch", "--no-recurse-submodules", current_branch], path)
         if rc != 0:
             raise RuntimeError(f"CRITICAL: failed to switch back to {current_branch!r}: {out}")
         actions.append(f"git switch {current_branch}")
@@ -1602,7 +1602,7 @@ def _snapshot_detached(
         return has_origin, acts
 
     actions: list[str] = []
-    rc, out = _run(["switch", "-c", wip_branch], path)
+    rc, out = _run(["switch", "--no-recurse-submodules", "-c", wip_branch], path)
     if rc != 0:
         raise RuntimeError(f"git switch -c {wip_branch} (detached) failed: {out}")
     actions.append(f"git switch -c {wip_branch}")

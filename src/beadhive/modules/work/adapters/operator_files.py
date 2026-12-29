@@ -200,7 +200,10 @@ def switch_back_issue(main: Path, base: str) -> str:
                 repositories.add(at)
             if end == len(parts):
                 folders.add(at)
-                below = [*_repositories(main, at), *(x for x in links if x.startswith(f"{at}/"))]
+                below = [
+                    *_repositories(main, at),
+                    *(x for x in links if x.startswith(f"{at}/") and (main / x).exists()),
+                ]
                 repositories.update(x for x in below if x not in kept)
 
     def outside(paths: set[str]) -> list[str]:
