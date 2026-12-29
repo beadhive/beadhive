@@ -118,23 +118,67 @@ def _ensure_agf_hint(path: Path, force: bool, flag: str) -> None:
     typer.echo(f"✓ {flag}: {path.name} AGF hint appended")
 
 
+def _same_tree(one: Path, other: Path) -> bool:
+    """Whether two folders hold the same names, bytes and links."""
+
+    def entries(root: Path) -> dict:
+        return {
+            p.relative_to(root): os.readlink(p)
+            if p.is_symlink()
+            else p.read_bytes()
+            if p.is_file()
+            else None
+            for p in root.rglob("*")
+        }
+
+    return other.is_dir() and entries(one) == entries(other)
+
+
+def _replace_skill(skill: Path, target: Path) -> Path | None:
+    """Put the bundled ``skill`` at ``target``. A copy there that differs from it is moved into
+    ``<folder>.bak/`` (outside the folder agents load skills from), and returned."""
+    if not os.path.lexists(target):
+        shutil.copytree(skill, target)
+        return None
+    if _same_tree(skill, target):
+        return None
+    folder = target.parent
+    if folder.is_symlink():  # beside where the skills really are: a rename stays on one disk
+        folder = folder.resolve()
+    holder = folder.with_name(f"{folder.name}.bak")
+    holder.mkdir(exist_ok=True)
+    aside = userfile.move_aside(target, into=holder)
+    try:
+        shutil.copytree(skill, target)
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        os.rename(aside, target)
+        raise
+    return aside
+
+
 def _install_skills(force=False, base=None):
-    """Copy bundled skills into ./skills, per-skill. Skip those already present unless force."""
+    """Copy bundled skills into ./skills, per-skill. Skip those already present unless force;
+    force moves aside one that differs."""
     src = config.skills_src()
     dst = _base(base) / "skills"
     dst.mkdir(exist_ok=True)
-    added, skipped = [], []
+    added, skipped, moved = [], [], []
     for skill in sorted(p for p in src.iterdir() if p.is_dir()):
         target = dst / skill.name
         if target.exists() and not force:
             skipped.append(skill.name)
             continue
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(skill, target)
+        aside = _replace_skill(skill, target)
+        if aside:
+            moved.append(aside)
         added.append(skill.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
+    if moved:
+        _git_exclude("/skills.bak/", base)
+    for aside in moved:
+        typer.echo(f"• --skills: your changed copy moved to {aside} (nothing deleted)")
     typer.echo(f"✓ --skills: skills/ (+{len(added)}: {detail}{kept})")
 
 
@@ -161,19 +205,21 @@ def _link_skills_claude(force=False, base=None):
 
 def _replace_skills_with_link(base: Path, link: Path, want: Path) -> None:
     """Put the link where the user's own ``.claude/skills`` is, keeping theirs beside it."""
-    was_ignored = (
-        run(["git", "check-ignore", "-q", ".claude/skills"], cwd=str(base), check=False).returncode
-        == 0
-    )
     aside = userfile.move_aside(link)
     try:
         link.symlink_to(want)
     except OSError:
         os.rename(aside, link)
         raise
-    if was_ignored:  # theirs was kept out of git: the new name must stay out too
-        _git_exclude(f".claude/{aside.name}", base)
+    name = f".claude/{aside.name}"
+    _git_exclude(name, base)  # whatever was ignored before: the new name stays out of git
     typer.echo(f"• --skills+--claude: your .claude/skills moved to {aside} (nothing deleted)")
+    if run(["git", "check-ignore", "-q", name], cwd=str(base), check=False).returncode == 1:
+        typer.echo(
+            f"⚠ --skills+--claude: git still sees {name} (an ignore rule of yours re-includes "
+            "it) — bh will not commit it; check before you do",
+            err=True,
+        )
     typer.echo("✓ --skills+--claude: .claude/skills -> ../skills")
 
 
@@ -383,18 +429,20 @@ def _install_skills_opencode(force=False):
     src = config.skills_src()
     dst = config.opencode_skills_home()
     dst.mkdir(parents=True, exist_ok=True)
-    added, skipped = [], []
+    added, skipped, moved = [], [], []
     for skill in sorted(p for p in src.iterdir() if p.is_dir()):
         target = dst / skill.name
         if target.exists() and not force:
             skipped.append(skill.name)
             continue
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(skill, target)
+        aside = _replace_skill(skill, target)
+        if aside:
+            moved.append(aside)
         added.append(skill.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
+    for aside in moved:
+        typer.echo(f"• --opencode: your changed copy moved to {aside} (nothing deleted)")
     typer.echo(f"✓ --opencode: {dst} (+{len(added)}: {detail}{kept})")
 
 
@@ -601,15 +649,13 @@ def _merge_global_sandbox_grant(existing: dict, root: str) -> dict:
 def _git_exclude(rel: str, base=None) -> None:
     # ponytail: best-effort — keep the host-local settings file out of `git status` for hives
     # that don't already ignore .claude/. Local .git/info/exclude, never the tracked .gitignore.
+    from . import observaloop_env
+
     base = _base(base)
-    if not (base / ".git").is_dir():
-        return
-    exclude = base / ".git/info/exclude"
-    lines = exclude.read_text().splitlines() if exclude.exists() else []
-    if rel not in lines:
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a") as fh:
-            fh.write(rel + "\n")
+    if (base / ".git").is_dir():
+        observaloop_env.append_exclude(base / ".git/info/exclude", rel)
+    elif (base / ".git").is_file():  # a linked worktree: git says where its exclude file is
+        observaloop_env._git_exclude(base, rel)
 
 
 # ---- declared-footprint convention (furnish axis) ---------------------------
@@ -901,14 +947,32 @@ def _tracked_beads_files(base: Path) -> bool:
 
 
 def restore_tracked_beads(base=None) -> None:
-    """Put every TRACKED `.beads/` file back to its committed bytes (untracked files stay).
+    """Put back what a store setup rewrote in a furnished hive's checked-out ``.beads/``.
 
-    For the one caller that cloned a store under a furnished hive's checked-out scaffolding
-    (bh-ky918): bd re-serialises tracked `metadata.json` and the clone hint touches
-    `config.yaml`, and the committed copies stay authoritative."""
+    For the one caller that cloned a store under that scaffolding (bh-ky918): bd re-serialises
+    ``metadata.json`` and the clone hint touches ``config.yaml``. Both get back the bytes they
+    had when :func:`keeping_beads` opened, and a tracked file that was missing then comes from
+    git. No other file there is touched: it may hold the only copy of the user's work."""
     base = _base(base)
-    if _tracked_beads_files(base):
+    if not _tracked_beads_files(base):
+        return
+    before = _BEADS_BEFORE.get()
+    if before is None:  # there was no `.beads` folder, so nothing to lose
         run(["git", "checkout", "--", ".beads"], cwd=str(base), check=False, capture=True)
+        return
+    listed = run(
+        ["git", "ls-files", "-z", "--", ".beads"], cwd=str(base), check=False, capture=True
+    )
+    gone = [p for p in (listed.stdout or "").split("\0") if p and base / p not in before[0]]
+    if gone:
+        run(["git", "checkout", "--", *gone], cwd=str(base), check=False, capture=True)
+    _put_back(before[1])
+
+
+def _put_back(contents: dict[Path, bytes]) -> None:
+    for path, data in contents.items():
+        if not path.is_file() or path.read_bytes() != data:
+            userfile.write_bytes(path, data)
 
 
 #: What ``.beads`` held before the running store setup (:func:`keeping_beads`): every path, and
@@ -994,9 +1058,8 @@ def cleanup_failed_bd_init(base=None) -> None:
         _remove_added(beads_dir, before[0])
     elif beads_dir.exists():
         shutil.rmtree(beads_dir, ignore_errors=True)
-    for path, data in (before[1] if before else {}).items():
-        if not path.is_file() or path.read_bytes() != data:
-            userfile.write_bytes(path, data)
+    if before is not None:
+        _put_back(before[1])
     if _tracked_beads_files(base):
         return
     _relocate_bd_gitignore(base)
@@ -1056,6 +1119,32 @@ def _scaffold_drift(base=None) -> str:
     return ", ".join(changed)
 
 
+# The dated name ``userfile.move_aside`` gives, as a part of a path.
+_MOVED_ASIDE = re.compile(r"\.bak-\d{8}-\d{6}(-\d+)?(/|$)")
+
+
+def _unstage_leftovers(base: Path) -> None:
+    """Take out of the index what bh moved aside, or left behind when killed: the user's own
+    content, or half a file, is never committed by us, whatever the ignore rules say."""
+    staged = run(
+        ["git", "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A"],
+        cwd=str(base),
+        check=False,
+        capture=True,
+    )
+    held = [
+        p
+        for p in (getattr(staged, "stdout", "") or "").split("\0")
+        if p and (_MOVED_ASIDE.search(p) or userfile.is_temporary(os.path.basename(p)))
+    ]
+    if not held:
+        return
+    _git_locked_run(["git", "rm", "--cached", "-q", "-f", "--", *held], base)
+    typer.echo(
+        f"⚠ scaffold: git does not ignore {', '.join(held)} — left out of the commit", err=True
+    )
+
+
 def _commit_scaffolding(base=None) -> bool:
     """Stage + commit the onboarding artifacts (furnished-hive convention).
 
@@ -1071,6 +1160,7 @@ def _commit_scaffolding(base=None) -> bool:
     if not paths:
         return False
     _git_locked_run(["git", "add", "--", *paths], base)
+    _unstage_leftovers(base)
     if run(["git", "diff", "--cached", "--quiet"], cwd=str(base), check=False).returncode == 0:
         return False
     if _head_is_unpushed_scaffold(base):

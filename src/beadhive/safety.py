@@ -836,11 +836,19 @@ def _beads_git(base: Path, *args: str) -> str | None:
     return res.stdout if res.returncode == 0 else None
 
 
+def _rewritten() -> frozenset[str]:
+    """bd's runtime files under ``.beads``, as ``precious`` knows them."""
+    from .precious import PURGE_REWRITTEN
+
+    kept = {".beads/.gitignore", ".beads/README.md"}  # a team's to edit
+    return frozenset(p for p in PURGE_REWRITTEN if p.startswith(".beads/")) - kept
+
+
 def _digest(path: Path) -> str:
     if path.is_symlink():
         return f"link:{os.readlink(path)}"
     if not path.is_file():
-        return "absent"
+        return "not a file"
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -850,6 +858,15 @@ def _dirty_beads(base: Path, jsonl_is_source: bool) -> dict[str, str]:
         base, "status", "--porcelain=v1", "-z", "--no-renames", "-uall", "--", ".beads"
     )  # fmt: skip
     paths = [entry[3:] for entry in (out or "").split("\0") if len(entry) > 3]
+    # Nothing to lose in a deleted path, in what bh or bd writes again, or in our own leftovers.
+    rewritten = _rewritten()
+    paths = [
+        p
+        for p in paths
+        if os.path.lexists(base / p)
+        and p not in rewritten
+        and not userfile.is_temporary(os.path.basename(p))
+    ]
     if not jsonl_is_source:
         paths = [p for p in paths if p not in _EXPORTS]
     return {p: _digest(base / p) for p in paths}

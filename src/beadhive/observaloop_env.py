@@ -90,12 +90,19 @@ def _git_exclude(worktree_path: Path, entry: str) -> None:
     exclude = Path(rel)
     if not exclude.is_absolute():
         exclude = worktree_path / exclude
-    lines = exclude.read_text().splitlines() if exclude.exists() else []
-    if entry in lines:
+    append_exclude(exclude, entry)
+
+
+def append_exclude(exclude: Path, entry: str) -> None:
+    """Add the line ``entry`` to the git exclude file ``exclude`` iff absent, leaving every
+    rule already there as it was (the last one may have no newline)."""
+    data = exclude.read_bytes() if exclude.exists() else b""
+    line = os.fsencode(entry)
+    if line in data.splitlines():
         return
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    with exclude.open("a") as fh:
-        fh.write(entry + "\n")
+    with exclude.open("ab") as fh:
+        fh.write((b"\n" if data and not data.endswith(b"\n") else b"") + line + b"\n")
 
 
 # ---- loader (invoked in cli._root BEFORE otel.init) -------------------------

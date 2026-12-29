@@ -7,6 +7,7 @@ bd is run.
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import stat
 import subprocess
@@ -299,6 +300,8 @@ def test_cli_first_run_keeps_the_stray_home(tmp_path):
         "PATH": os.environ["PATH"],
         "BEADS_DIR": str(tmp_path / "beads"),
         "GIT_WORKSPACE": str(tmp_path / "workspace"),
+        # the child loads the code under test, however this process found it
+        "PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry),
     }
     done = subprocess.run(
         [sys.executable, "-m", "beadhive", "config", "path"],
@@ -448,12 +451,27 @@ def test_untracked_beads_in_a_repo_that_tracks_none_are_left_to_onboarding(world
     assert MINE in (repo / ".beads" / "config.yaml").read_text()
 
 
-def test_uncommitted_lists_deletions_and_ignores_ignored_files(world):
-    repo = _hive(world, beads=("config.yaml",))
+def test_what_holds_nothing_of_the_users_does_not_refuse(world):
+    """Deleted, ignored, rewritten by bh or bd, or a temporary a killed write of ours left."""
+    repo = _hive(world, beads=("config.yaml", "metadata.json"))
     (repo / ".git" / "info" / "exclude").write_text(".beads/local.db\n")
     (repo / ".beads" / "local.db").write_text(MINE)
     (repo / ".beads" / "config.yaml").unlink()
-    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [".beads/config.yaml"]
+    for name in (".local_version", "dolt.gate.lock", ".config.yaml.0a1b2c3d4e5f.tmp"):
+        (repo / ".beads" / name).write_text("x")
+    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == []
+    (repo / ".beads" / "README.md").write_text(MINE)  # a team's to edit
+    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [".beads/README.md"]
+
+
+@pytest.mark.parametrize("gone", ["folder", "file"])
+def test_cli_deleted_beads_go_on(world, gone):
+    repo = _hive(world, beads=("config.yaml",))
+    (repo / ".beads" / "config.yaml").unlink()
+    if gone == "folder":
+        (repo / ".beads").rmdir()
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("tracked", [True, False])
@@ -519,3 +537,190 @@ def test_cli_onboarding_that_fails_half_way_keeps_what_was_there(world, monkeypa
 
 def _failing_clone(self, cwd, url, *, env=None, extra_env=None, tracked_scaffold=False):
     return subprocess.CompletedProcess(["bd"], 1, stdout="", stderr="clone failed")
+
+
+@pytest.mark.parametrize("cloned", [True, False])
+def test_cli_clone_puts_back_only_what_it_rewrites(world, monkeypatch, cloned):
+    """An export and a hidden edit may be the only copy; metadata.json and config.yaml get
+    their bytes back and a deleted tracked file comes back from git."""
+    repo = _hive(world, beads=("config.yaml", "issues.jsonl", "README.md", "gone.txt"))
+    beads = repo / ".beads"
+    metadata = '{"dolt_mode":"server","dolt_database":"widget"}'
+    (beads / "metadata.json").write_text(metadata)
+    git("add", "-f", ".beads/metadata.json", cwd=repo)
+    git("commit", "-q", "-m", "metadata", cwd=repo)
+    (repo / ".git" / "info" / "exclude").write_text(".beads.gate.lock\n")
+    git("update-index", "--assume-unchanged", ".beads/README.md", ".beads/config.yaml", cwd=repo)
+    (beads / "README.md").write_text(MINE)
+    (beads / "config.yaml").write_text("mine: 1\n")
+    (beads / "issues.jsonl").write_text(MINE)
+    (beads / "gone.txt").unlink()
+    monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(world.ws_root / "shared"))
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "dummy")
+    descriptor = DoltRemoteDescriptor(url=URL)
+    monkeypatch.setattr(onboard, "_hq_remote_descriptor", lambda ctx: descriptor)
+    monkeypatch.setattr(hub, "_ensure_shared_server_running", lambda base: None)
+
+    def clone(self, cwd, url, *, env=None, extra_env=None, tracked_scaffold=False):
+        (beads / "metadata.json").write_text("{}")
+        (beads / "config.yaml").write_text("bd: 1\n")
+        return subprocess.CompletedProcess(["bd"], 0 if cloned else 1, stdout="", stderr="no")
+
+    monkeypatch.setattr(engine.BdEngine, "clone_remote", clone)
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert (result.exit_code == 0) is cloned, result.output
+    assert (beads / "README.md").read_text() == MINE
+    assert (beads / "issues.jsonl").read_text() == MINE
+    assert (beads / "config.yaml").read_text() == "mine: 1\n"
+    assert (beads / "metadata.json").read_text() == metadata
+    assert (beads / "gone.txt").is_file()
+
+
+# ---- what was moved aside is never committed ----------------------------------
+
+EXCLUDES = {
+    "no rule": "",
+    "only a subfolder": ".claude/skills/private/\n",
+    "no newline at the end": "secret-notes\n.claude/skills/",
+}
+
+
+def _private_skill(tree):
+    mine = tree / ".claude" / "skills" / "private" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text(MINE)
+
+
+def _tracked(tree):
+    return subprocess.run(
+        ["git", "ls-files", ".claude"], cwd=tree, capture_output=True, text=True
+    ).stdout
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("rules", EXCLUDES)
+def test_moved_skills_stay_out_of_git_and_the_commit(world, linked, rules):
+    repo = tree = _hive(world)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.write_text(EXCLUDES[rules])
+    if linked:
+        tree = repo.parent / "linked"
+        git("worktree", "add", "-q", str(tree), "-b", "x", cwd=repo)
+    _private_skill(tree)
+    hive._link_skills_claude(True, tree)
+    hive._commit_scaffolding(tree)
+    assert STAMP not in _tracked(tree)
+    assert (tree / ".claude" / f"skills.{STAMP}" / "private" / "SKILL.md").read_text() == MINE
+    lines = exclude.read_text().splitlines()
+    assert all(line in lines for line in EXCLUDES[rules].splitlines())  # theirs untouched
+    assert f".claude/skills.{STAMP}" in lines
+
+
+def test_a_moved_folder_git_still_sees_is_not_committed(world, capsys):
+    repo = _hive(world)
+    (repo / ".gitignore").write_text("!.claude/**\n")
+    _private_skill(repo)
+    hive._link_skills_claude(True, repo)
+    assert "git still sees" in capsys.readouterr().err
+    hive._commit_scaffolding(repo)
+    assert STAMP not in _tracked(repo) and ".claude/skills" in _tracked(repo)
+    assert "left out of the commit" in capsys.readouterr().err
+
+
+def test_a_killed_writes_temporary_is_not_committed(world):
+    repo = _hive(world)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / ".settings.json.0a1b2c3d4e5f.tmp").write_text("half")
+    (repo / ".claude" / "settings.json").write_text("{}")
+    hive._commit_scaffolding(repo)
+    assert _tracked(repo).split() == [".claude/settings.json"]
+
+
+# ---- -f keeps an edited copy of a bundled skill --------------------------------
+
+
+def _bundle(tmp_path, monkeypatch):
+    src = tmp_path / "bundle"
+    for name in ("one", "two"):
+        (src / name).mkdir(parents=True)
+        (src / name / "SKILL.md").write_text(f"bundled {name}\n")
+    monkeypatch.setattr(hive.config, "skills_src", lambda: src)
+    monkeypatch.setattr(hive.config, "opencode_skills_home", lambda: tmp_path / "oc" / "skills")
+
+
+@pytest.mark.parametrize("where", ["skills", "oc/skills"])
+def test_force_moves_an_edited_skill_aside(tmp_path, monkeypatch, capsys, where):
+    _bundle(tmp_path, monkeypatch)
+
+    def install(force):
+        if where == "skills":
+            hive._install_skills(force, tmp_path)
+        else:
+            hive._install_skills_opencode(force)
+
+    install(False)
+    edited, same = (tmp_path / where / name / "SKILL.md" for name in ("one", "two"))
+    edited.write_text(MINE)
+    inode = same.stat().st_ino
+    install(True)
+    aside = tmp_path / f"{where}.bak" / f"one.{STAMP}"
+    assert (aside / "SKILL.md").read_text() == MINE
+    assert edited.read_text() == "bundled one\n" and same.stat().st_ino == inode
+    assert sorted(p.name for p in (tmp_path / f"{where}.bak").iterdir()) == [aside.name]
+    assert str(aside) in capsys.readouterr().out
+
+
+# ---- temporaries and modes -----------------------------------------------------
+
+
+def test_a_new_private_file_is_never_readable_by_others(tmp_path, monkeypatch):
+    seen = []
+    real = os.fsync
+
+    def look(fd):
+        seen.extend(stat.S_IMODE(p.stat().st_mode) for p in tmp_path.glob(".*.tmp"))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", look)
+    previous = os.umask(0o022)
+    monkeypatch.setattr(os, "fchmod", lambda fd, mode: None)  # the mode is right at creation
+    try:
+        userfile.write_text(tmp_path / "config.yaml", "x", new_mode=0o600)
+    finally:
+        os.umask(previous)
+    assert seen == [0o600]
+
+
+def test_the_next_write_removes_a_dead_temporary_and_leaves_a_live_one(tmp_path):
+    dead = tmp_path / ".s.json.0a1b2c3d4e5f.tmp"
+    live = tmp_path / ".s.json.f5e4d3c2b1a0.tmp"
+    other = tmp_path / ".other.json.0a1b2c3d4e5f.tmp"
+    for path in (dead, live, other):
+        path.write_text("half")
+    with live.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # as a writer still at work holds it
+        userfile.write_text(tmp_path / "s.json", "new")
+    assert not dead.exists() and live.exists() and other.exists()
+
+
+def test_the_group_survives_when_the_owner_cannot_be_given(tmp_path, monkeypatch):
+    target = tmp_path / "s.json"
+    target.write_text("old")
+    given = []
+
+    def fchown(fd, uid, gid):
+        if uid != -1:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        given.append(gid)
+
+    monkeypatch.setattr(os, "fchown", fchown)
+    userfile.write_text(target, "new")
+    assert given == [target.stat().st_gid] and target.read_text() == "new"
+
+
+def test_a_very_long_name_can_be_made_and_rewritten(tmp_path):
+    target = tmp_path / ("n" * 250)
+    userfile.write_text(target, "new")
+    userfile.write_text(target, "newer")
+    assert target.read_text() == "newer" and list(tmp_path.iterdir()) == [target]

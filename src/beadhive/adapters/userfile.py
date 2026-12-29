@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import os
+import re
 import secrets
 import stat
 from datetime import datetime
@@ -21,6 +23,16 @@ from pathlib import Path
 _NOT_REPLACEABLE = frozenset(
     {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV, errno.ENAMETOOLONG}
 )
+
+# A temporary of ours: ``.<name>.<12 hex>.tmp``.
+_TEMPORARY = re.compile(r"\A\..+\.[0-9a-f]{12}\.tmp\Z", re.DOTALL)
+# Longest part of a file's name used in its temporary's name, so that one fits wherever it does.
+_STEM_BYTES = 200
+
+
+def is_temporary(name: str) -> bool:
+    """Whether ``name`` is the name of a temporary file these writers make."""
+    return _TEMPORARY.match(name) is not None
 
 
 def write_text(
@@ -65,22 +77,66 @@ def write_bytes(
         _overwrite(path, data)
 
 
+def _prefix(target: Path) -> str:
+    return f".{os.fsdecode(os.fsencode(target.name)[:_STEM_BYTES])}."
+
+
+def _sweep(target: Path) -> None:
+    """Remove the temporaries a killed write of ``target`` left. A writer holds a lock on its
+    temporary for as long as it lives, so one that can be locked belongs to nobody."""
+    prefix = _prefix(target)
+    left: list[str] = []
+    with contextlib.suppress(OSError), os.scandir(target.parent) as entries:
+        left = [
+            entry.path
+            for entry in entries
+            if entry.name.startswith(prefix)
+            and len(entry.name) == len(prefix) + len("0123456789ab.tmp")
+            and is_temporary(entry.name)
+            and entry.is_file(follow_symlinks=False)
+        ]
+    for path in left:
+        with contextlib.suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.unlink(path)
+            finally:
+                os.close(fd)
+
+
+def _new_temporary(path: Path, mode: int) -> int:
+    """Create ``path`` with ``mode`` (less the umask) and lock it against :func:`_sweep`."""
+    while True:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        if os.fstat(fd).st_nlink:
+            return fd
+        os.close(fd)  # swept between the two calls
+
+
 def _replace(target: Path, data: bytes, before: os.stat_result | None, new_mode: int | None):
-    temporary = target.with_name(f".{target.name}.{secrets.token_hex(6)}.tmp")
-    # Private until the old file's mode is applied; 0o666 lets the umask decide a new file's.
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if before else 0o666)
+    _sweep(target)
+    temporary = target.with_name(f"{_prefix(target)}{secrets.token_hex(6)}.tmp")
+    # Never wider than asked, even while being filled: private until an old file's mode is
+    # applied, else ``new_mode``, else what the umask gives.
+    mode = 0o600 if before else 0o666 if new_mode is None else new_mode
+    fd = _new_temporary(temporary, mode)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             if before is not None:
-                with contextlib.suppress(PermissionError):
-                    os.fchown(stream.fileno(), before.st_uid, before.st_gid)
+                # one at a time: not being able to give the owner must not lose the group
+                for uid, gid in ((before.st_uid, -1), (-1, before.st_gid)):
+                    with contextlib.suppress(PermissionError):
+                        os.fchown(stream.fileno(), uid, gid)
                 os.fchmod(stream.fileno(), stat.S_IMODE(before.st_mode))
             elif new_mode is not None:
                 os.fchmod(stream.fileno(), new_mode)
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
+            os.replace(temporary, target)  # still locked
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -129,16 +185,18 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
-def move_aside(path: Path | str) -> Path:
-    """Rename ``path`` to a dated name beside it that nothing holds yet, and return that name.
+def move_aside(path: Path | str, *, into: Path | None = None) -> Path:
+    """Rename ``path`` to a dated name nothing holds yet, beside it or in the folder ``into``,
+    and return that name.
 
     Nothing is deleted or overwritten. A failed rename raises with ``path`` as it was."""
     path = Path(path)
     stem = f"{path.name}.bak-{_now():%Y%m%d-%H%M%S}"
-    aside = path.with_name(stem)
+    folder = path.parent if into is None else into
+    aside = folder / stem
     count = 1
     while os.path.lexists(aside):
         count += 1
-        aside = path.with_name(f"{stem}-{count}")
+        aside = folder / f"{stem}-{count}"
     os.rename(path, aside)
     return aside
