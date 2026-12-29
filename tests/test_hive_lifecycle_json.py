@@ -34,7 +34,14 @@ def _exit(call) -> int:
     return exc.value.exit_code
 
 
-def _stub_ready(monkeypatch, checks: list[hive_ready.Check]) -> None:
+def _stub_ready(monkeypatch, checks: list[hive_ready.Check]) -> list[bool]:
+    """Stub the readiness facts; the list records what each scan was asked for."""
+    asked: list[bool] = []
+
+    def scan(cfg, ident, entry, root, *, store_upgrade=False):
+        asked.append(store_upgrade)
+        return checks
+
     monkeypatch.setattr(config, "load", lambda: {})
     monkeypatch.setattr(
         hive_ready, "workspace_identity", lambda cwd=None: ("github", "acme", "repo")
@@ -45,14 +52,15 @@ def _stub_ready(monkeypatch, checks: list[hive_ready.Check]) -> None:
         lambda cfg, provider, org, repo: {"prefix": "ac", "kind": "org-native"},
     )
     monkeypatch.setattr(hive_ready, "_repo_root", lambda cwd=None: Path("/repo"))
-    monkeypatch.setattr(hive_ready, "scan", lambda cfg, ident, entry, root: checks)
+    monkeypatch.setattr(hive_ready, "scan", scan)
+    return asked
 
 
 @pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
 def test_hive_ready_json_validates_and_preserves_ready_human_bytes_and_exit(
     monkeypatch, capsys
 ) -> None:
-    _stub_ready(
+    asked = _stub_ready(
         monkeypatch,
         [
             hive_ready.Check("hive registered", True, "ok", "prefix=ac kind=org-native"),
@@ -80,11 +88,12 @@ def test_hive_ready_json_validates_and_preserves_ready_human_bytes_and_exit(
     assert payload["ready"] is True
     assert payload["exit_code"] == 0
     assert payload["checks"][1]["text"] == "  ! optional adapter    temporarily unavailable"
+    assert asked == [True, True]  # `bh hive ready` reads the store for an upgrade, both forms
 
 
 @pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
 def test_hive_ready_json_preserves_not_ready_exit_and_human_text(monkeypatch, capsys) -> None:
-    _stub_ready(
+    asked = _stub_ready(
         monkeypatch,
         [hive_ready.Check("beads initialized", True, "missing", "missing — `bh hive init`")],
     )
@@ -101,6 +110,7 @@ def test_hive_ready_json_preserves_not_ready_exit_and_human_text(monkeypatch, ca
     assert payload["text"] == human.out
     assert payload["ready"] is False
     assert payload["exit_code"] == 1
+    assert asked == [True, True]
 
 
 @pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
