@@ -302,6 +302,19 @@ def dolt_server_advisory(cwd=None) -> str | None:
     )
 
 
+def store_upgrade_advisory(bd_line: str | None, cwd=None) -> str | None:
+    """A warning (never a gate failure) when the hive at *cwd* (default: CWD) has a store the
+    local bd cannot use until it is upgraded (:func:`beadhive.dolt_health.store_upgrade_advice`)."""
+    release = _bd_release_tuple(bd_line)
+    if release is None or release < bd_version.MIN_BD_FOR_MIGRATED_STORE:
+        return None
+    res = run(["git", "rev-parse", "--show-toplevel"], check=False, capture=True, cwd=cwd)
+    if res.returncode != 0:
+        return None
+    advice = dolt_health.store_upgrade_advice(Path(res.stdout.strip()), bd_line)
+    return f"⚠ {advice}" if advice else None
+
+
 def probe_one(name: str, which_binary: str, version_cmd: list[str]) -> dict[str, Any]:
     """Probe a single tool: check presence via ``shutil.which``, then fetch version.
 
@@ -740,6 +753,9 @@ def check_payload(
         server_advisory = dolt_server_advisory()
         if server_advisory:
             advisories.append({"id": "dolt-shared-server", "message": server_advisory})
+        store_advisory = store_upgrade_advisory((tools.get("bd") or {}).get("version"))
+        if store_advisory:
+            advisories.append({"id": "bd-store-not-upgraded", "message": store_advisory})
         # Advisory, not a gate (bh-ej1845): more than one `bh` on PATH is a fact about this host,
         # not a missing tool. Which one wins, and how to remove the other, is in the message.
         try:

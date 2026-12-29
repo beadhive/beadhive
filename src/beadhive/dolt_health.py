@@ -88,7 +88,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, fleet, store_locator
+from . import bd_version, config, fleet, store_locator
 from .run import ChildTimeout, bounded, ps_argv, run
 
 # bd's own shared-server defaults (internal/doltserver/doltserver.go) — read-only CONSTANTS
@@ -573,7 +573,7 @@ def probe_embedded_schema_version(
 
 
 def probe_server_schema_version(
-    hive_dir: Path, *, timeout: float = DEFAULT_SCHEMA_PROBE_TIMEOUT
+    hive_dir: Path, *, timeout: float = DEFAULT_SCHEMA_PROBE_TIMEOUT, store_behind: bool = False
 ) -> SchemaProbeResult:
     """The real migration version for a server-mode (owned/shared/external) hive, via
     ``bd sql --json`` — the SQL path `bd` itself refuses only for embedded mode (measured:
@@ -587,6 +587,10 @@ def probe_server_schema_version(
     (`github/briancripe/testfoo`, port 3308). Best-effort and defensive by construction: any
     unexpected shape parses to ``None`` rather than raising, so an unverified assumption here
     can degrade to "unknown" but never to a wrong number.
+
+    ``store_behind`` also reads the store's schema out of a NEWER bd's refusal to open an older
+    store (:data:`_SKEW_STORE_BEHIND`). Off by default, so a caller that records or fingerprints a
+    version still gets "unknown" from a store this bd cannot open.
 
     bd-seam-justified: dolt_health is below fleet/metadata/route/bd in the legacy import graph;
     importing the high-level bd adapter here closes that graph into a cycle.
@@ -606,6 +610,10 @@ def probe_server_schema_version(
     skewed = _skew_store_version(res.stdout, res.stderr)
     if skewed is not None:
         return SchemaProbeResult(skewed, f"read from bd's own schema-skew refusal at {hive_dir}")
+    behind = _SKEW_STORE_BEHIND.search(f"{res.stderr}\n{res.stdout}") if store_behind else None
+    if behind and res.returncode != 0:
+        version = int(next(group for group in behind.groups() if group))
+        return SchemaProbeResult(version, f"read from bd's own refusal to open {hive_dir}")
     if res.returncode != 0:
         return _probe_failure(res, tool="bd sql", target=hive_dir)
     return SchemaProbeResult(None, f"could not parse a schema_migrations row from {hive_dir}")
@@ -615,9 +623,20 @@ def probe_server_schema_version(
 #: bd 1.4.0 store, JSON on stderr; the text form is the same sentence). The refusal happens when
 #: the store is opened, so ``bd sql`` cannot read ``schema_migrations`` through that bd, yet the
 #: refusal itself states the store's schema. The reverse wording (``database is at v66, binary
-#: expects v74``: a NEWER bd on an old store) is deliberately not matched: it names the older
-#: store, which no caller here needs.
+#: expects v74``: a NEWER bd on an old store) is not matched here: it names the older store,
+#: which only :data:`_SKEW_STORE_BEHIND`'s callers ask for.
 _SKEW_STORE_AHEAD = re.compile(r"database is at v(\d+), binary knows up to v\d+")
+
+
+#: What a bd that is NEWER than a store says instead of answering (measured: bd 1.4.0 and 1.4.2
+#: against a bd 1.3.4 store). Four wordings: a read; ``bd sql --json``; a write; and, when the store
+#: has a remote bd cannot judge, the remote-migrate gate (its JSON escapes ``>`` as ``\u003e``).
+_SKEW_STORE_BEHIND = re.compile(
+    r"database is at v(\d+), binary expects v\d+"
+    r"|database schema is at v(\d+); this bd requires v\d+"
+    r"|database is at schema v(\d+); this bd release uses schema v\d+"
+    r"|schema migrations to a remote-backed database \(v(\d+) -(?:>|\\u003e) v\d+\)"
+)
 
 
 def _skew_store_version(*streams: str | None) -> int | None:
@@ -654,6 +673,59 @@ def probe_raw_schema_version(
             store_locator.embedded_database_dir(hive_dir), timeout=timeout
         )
     return probe_server_schema_version(hive_dir, timeout=timeout)
+
+
+# ---- a store that was not upgraded (bh-63drij) ------------------------------------------------
+
+#: Where the one-machine upgrade steps are. A full URL: an installed bh has no docs folder.
+UPGRADE_GUIDE_URL = (
+    "https://github.com/beadhive/beadhive/blob/main/docs/UPGRADING.md"
+    "#upgrade-one-store-from-bd-13x-to-14x"
+)
+
+
+def _behind_store_schema(hive_dir) -> int | None:
+    """The schema of ``hive_dir``'s store as a newer bd sees it (it states an old schema only in
+    its refusal). ``None`` with no store here or when it cannot be read."""
+    try:
+        hive = Path(hive_dir)
+        mode = store_locator.dolt_mode(hive)
+        if mode is None:
+            return None
+        if mode == _EMBEDDED_MODE:
+            return probe_raw_schema_version(hive, dolt_mode=mode).version
+        return probe_server_schema_version(hive, store_behind=True).version
+    except Exception:  # an unprobeable store is "cannot judge"
+        return None
+
+
+def store_upgrade_advice(
+    hive_dir, version_line: str | None = None, *, store_schema=_behind_store_schema
+) -> str | None:
+    """What to do when the local bd cannot use ``hive_dir``'s store until it is upgraded, else
+    ``None``. Reads only: bh never upgrades a store.
+
+    Cost: under a tagged bd 1.4.0 or newer, one ``bd sql`` schema read; under any other bd
+    nothing is probed. No command calls this on the path of a healthy claim or bead read."""
+    if version_line is None:
+        version_line = _local_bd_version_string()
+    found = bd_version.tagged_release(version_line)
+    if found is None or found < bd_version.MIN_BD_FOR_MIGRATED_STORE:
+        return None
+    schema = store_schema(hive_dir)
+    if bd_version.store_fit(found, schema) is not bd_version.StoreFit.STORE_NOT_UPGRADED:
+        return None
+    shown = ".".join(str(n) for n in found)
+    return (
+        f"the bead store needs an upgrade: it is at schema v{schema}, and bd {shown} cannot use "
+        f"it until it is at v{bd_version.MIGRATED_STORE_SCHEMA}.\n"
+        "  The upgrade is one way: bd 1.3.x cannot open the store afterwards.\n"
+        f"  Push and back up first. bd {shown} cannot push this store: use bd 1.3.x for that.\n"
+        f"  Then run: bd -C {hive_dir} migrate schema\n"
+        "  If bd refuses because the store has a remote and no other machine uses it, "
+        "add --force.\n"
+        f"  Guide: {UPGRADE_GUIDE_URL}"
+    )
 
 
 # ---- lineage: split-brain detection (bh-s9cdk) -----------------------------------------------

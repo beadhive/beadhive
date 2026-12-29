@@ -14,12 +14,40 @@ marker disqualifies.
 from __future__ import annotations
 
 import re
+from enum import Enum
 
 #: The lowest bd release bh claims with: the atomic ``--claim`` compare-and-set exists from
 #: 1.3.0, and the supported floor is 1.3.4 (release-channels ADR, OD5). Defined here so that
 #: ``beadhive.setup`` can read it without importing ``bd_floor`` (an import cycle);
 #: ``bd_floor.MIN_ATOMIC_CLAIM_BD`` is the same object.
 MIN_ATOMIC_CLAIM_BD = (1, 3, 4)
+
+#: The store schema bd 1.4.0 migrates to (v66 -> v74, one way): a store at or past it can only
+#: be opened by a bd that knows it.
+MIGRATED_STORE_SCHEMA = 74
+
+#: The first bd release that opens a store at :data:`MIGRATED_STORE_SCHEMA`.
+MIN_BD_FOR_MIGRATED_STORE = (1, 4, 0)
+
+
+class StoreFit(Enum):
+    """A tagged bd release against a store's schema."""
+
+    OK = "ok"
+    BD_TOO_OLD = "bd-too-old"  # a 1.3.x bd on an upgraded store
+    STORE_NOT_UPGRADED = "store-not-upgraded"  # a 1.4+ bd on a store still to be upgraded
+    UNKNOWN = "unknown"  # the version or the store could not be read: never guessed
+
+
+def store_fit(bd: tuple[int, int, int] | None, schema: int | None) -> StoreFit:
+    """Judge ``bd`` (:func:`tagged_release`) against a store at ``schema``."""
+    if bd is None or schema is None:
+        return StoreFit.UNKNOWN
+    newer_bd = bd >= MIN_BD_FOR_MIGRATED_STORE
+    if newer_bd == (schema >= MIGRATED_STORE_SCHEMA):
+        return StoreFit.OK
+    return StoreFit.STORE_NOT_UPGRADED if newer_bd else StoreFit.BD_TOO_OLD
+
 
 #: The one phrase for "which bd should I install", used by every message that asks for one
 #: (bh-zl3br). A released 1.3.x, 1.3.4 or newer, is what the stable toolchain pins and what the

@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from beadhive import bd_floor, bd_version
+from beadhive import bd_floor, bd_version, dolt_health
 from harness import bd_binary, server_store
 from harness.beads import own_store_env
 
@@ -88,6 +88,26 @@ def own_env(monkeypatch, tmp_path):
         monkeypatch.setenv(key, value)
     for key in ("BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_the_1_4_bd_names_an_unupgraded_store_and_leaves_it_unupgraded(
+    tmp_path, own_env, monkeypatch
+):
+    """bh-63drij: the advice reads the real 1.4.x refusal, and reading it upgrades nothing."""
+    v66 = tmp_path / "v66"
+    _init_store(v66, "bd")
+    shim = tmp_path / "new-bd-shim"
+    shim.mkdir()
+    (shim / "bd").symlink_to(_TEST_BD.resolve())
+    try:
+        with monkeypatch.context() as newer:
+            newer.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+            version = subprocess.run(["bd", "--version"], capture_output=True, text=True).stdout
+            advice = dolt_health.store_upgrade_advice(v66, version.strip())
+        assert advice is not None and "schema v66" in advice
+        assert bd_floor._store_schema(v66) == 66  # read back by the 1.3.x bd
+    finally:
+        server_store.stop_server(v66)
 
 
 def test_a_1_3_bd_claims_on_a_v66_store_and_is_refused_by_name_on_a_v74_one(tmp_path, own_env):

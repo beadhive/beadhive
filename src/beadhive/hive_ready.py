@@ -732,6 +732,17 @@ def _schema_version_check(entry, root: Path) -> Check:
     )
 
 
+_STORE_UPGRADE_LABEL = "bd store upgrade"
+
+
+def _store_upgrade_check(root: Path) -> Check | None:
+    """A warning, in place of the recorded schema line, when this bd cannot use this hive's store
+    until it is upgraded (bh-63drij). Unlike `_schema_version_check` it reads the store itself, so
+    it speaks with no HQ too; ``None`` in every other case, including an unreadable store."""
+    advice = dolt_health.store_upgrade_advice(root)
+    return Check(_STORE_UPGRADE_LABEL, False, "warn", advice) if advice else None
+
+
 def _hint_check(label: str, path: Path) -> Check:
     ok = path.exists() and AGF_MARKER in path.read_text(errors="ignore")
     return Check(
@@ -850,7 +861,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_state_published_check(root))
     checks.append(_remote_behind_check(cfg, root))
     checks.append(_push_lock_check(root))
-    checks.append(_schema_version_check(entry, root))
+    checks.append(_store_upgrade_check(root) or _schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)
     if seat_programs is not None:
         checks.append(seat_programs)
@@ -920,6 +931,12 @@ def _readiness_payload(result: ReadinessResult, *, verbose: bool) -> dict:
     else:
         failed = sum(1 for check in result.checks if check.required and check.state != "ok")
         text = _verbose_text(list(result.checks)) if verbose else ""
+        if not verbose:  # named without -v too: the store cannot be used at all
+            text += "".join(
+                f"! {check.detail}\n"
+                for check in result.checks
+                if check.label == _STORE_UPGRADE_LABEL
+            )
         if failed:
             tail = "" if verbose else " (run -v for the breakdown)"
             text += (

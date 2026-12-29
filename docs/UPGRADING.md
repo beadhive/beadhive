@@ -134,6 +134,129 @@ anything, and never call `gh` to make up a name.
 - `--dry-run` refuses the same way when the real run would.
 - `bh hq init --create` is unchanged.
 
+## Upgrade one store from bd 1.3.x to 1.4.x
+
+For one person with one machine and one bead store. If more than one machine uses the store, stop
+and follow [the full runbook](#bd-134--140--the-store-migration) instead: two copies upgraded
+separately cannot be merged again.
+
+**The upgrade is one way.** bd 1.3.x cannot open an upgraded store. The only way back is to
+restore the copy from step 3, and everything written after that copy is lost. `bh` never upgrades
+a store by itself. Run the steps in your checkout, the folder that holds `.beads`.
+
+### 1. Check
+
+```sh
+bd version
+bd dolt start                      # "already running" is fine
+bd count
+```
+
+If bd is 1.4.x and the store is not upgraded, `bd count` refuses with
+`database is at v66, binary expects v74`. `bh setup check`, `bh hive ready` and a failed
+`bh work claim` say that the store needs an upgrade. bd may also print
+`Smart gate (BD_SMART_GATE): auto-applying ... migrations` above its refusal: the store is still
+not upgraded. If bd is 1.3.x, `bd count` prints a number.
+
+### 2. Push, with bd 1.3.x
+
+Stop everything that writes to the store first, such as agents and `bh work` sessions.
+
+bd 1.4.x cannot push a store that is not upgraded. If it is already installed, download bd 1.3.4
+from the [beads release page](https://github.com/gastownhall/beads/releases/tag/v1.3.4), unpack it
+into its own folder and point `OLD_BD` at that file. Otherwise your `bd` is the old one.
+
+```sh
+OLD_BD=bd                          # or: OLD_BD=/path/to/unpacked/bd
+"$OLD_BD" dolt commit -m 'before the bd 1.4 upgrade'    # "Nothing to commit." is fine
+"$OLD_BD" count                    # write the number down
+"$OLD_BD" dolt remote list
+"$OLD_BD" dolt push                # skip if no remote is listed
+```
+
+If there is no remote you can push to, the copy from step 3 is your only backup.
+
+### 3. Back up
+
+Stop the store's server, then copy the files into a new folder:
+
+```sh
+bd dolt stop
+BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
+mkdir "$BK"
+cp -a .beads "$BK/beads"
+grep shared-server .beads/config.yaml
+```
+
+If the last command prints `shared-server: true`, the store's data is not in `.beads`. Copy it too:
+
+```sh
+cp -a ~/.beads/shared-server/dolt "$BK/shared-dolt"
+```
+
+If a service of yours keeps the server running, stop the service before you copy. Keep the backup
+folder until you are sure of the upgrade, and note its path.
+
+### 4. Upgrade
+
+Install bd 1.4.x if you have not (`brew upgrade beads`, or the way you installed it), then:
+
+```sh
+bd version                         # 1.4.x
+bd dolt start                      # step 3 stopped the server
+bd migrate schema
+```
+
+`✓ Schema already at v74` is success, also on the run that did the upgrade. bd may refuse first:
+
+- `pending schema migrations alter pre-existing dirty tables`: run
+  `bd dolt commit -m 'before the bd 1.4 upgrade'`, then `bd migrate schema` again.
+- `refusing to auto-apply ... schema migrations to a remote-backed database`: usual for a store
+  with a remote. bd cannot tell whether another machine shares it. **Only if this machine is the
+  only one**, run:
+
+  ```sh
+  bd migrate schema --force
+  ```
+
+A shared server can hold several stores. Each one is upgraded on its own: run steps 2 to 5 in each
+checkout.
+
+### 5. Verify
+
+```sh
+bd sql 'SELECT MAX(version) FROM schema_migrations'    # 74
+bd count                                               # the number from step 2
+bd dolt push                                           # skip if you have no remote
+bd migrate hooks --dry-run                             # shows what bd would change in git hooks
+bd hooks install                                       # refreshes bd's git hooks
+bh hive ready -v
+```
+
+### Way back
+
+This restores the copy from step 3. Writes made since are lost, and on a shared server that means
+writes to every store on it. Set `BK` to the folder from step 3 if the shell no longer has it.
+
+```sh
+bd dolt stop
+mv .beads "${BK:?}/beads-upgraded" && cp -a "$BK/beads" .beads
+```
+
+For a store on the shared server, restore its data too:
+
+```sh
+mv ~/.beads/shared-server/dolt "${BK:?}/shared-dolt-upgraded" &&
+  cp -a "$BK/shared-dolt" ~/.beads/shared-server/dolt
+```
+
+Then put bd 1.3.x first on `PATH` again (with Homebrew, use the unpacked release from step 2) and
+run `bd count`.
+
+If you pushed the upgraded store, the remote still holds it, and a `bd dolt pull` would upgrade you
+again. To overwrite the remote with the restored store, run `bd dolt push --force` with bd 1.3.x,
+before any pull.
+
 ## bd 1.4.0 → 1.4.2 — a binary swap
 
 **Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
@@ -255,9 +378,10 @@ have. `stable` is promoted by fast-forward from released tags of `main`, so the 
 both: bh therefore never compares `bd` versions to decide anything but the store. It refuses a
 tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the bd, the store
 schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew error; on a v66
-store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.0 on a v66
+store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.x on a v66
 store is bd's own refusal (reads fail with `database is at v66, binary expects v74`; migrate and
-pull refuse on a remote-backed store), which bh does not intercept.
+pull refuse on a remote-backed store), after which `bh setup check`, `bh hive ready` and a failed
+claim say how to upgrade ([one machine](#upgrade-one-store-from-bd-13x-to-14x)).
 `scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
 1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It was
 rehearsed on copies of all 39 databases of the factory's shared server
