@@ -401,6 +401,10 @@ def _review_molecule_intent(cfg, entry, epic, main):
 # ---- read-only render verbs (registered onto work.app from work.py) ---------
 
 
+#: The historical parameter names ``show`` keeps behind the catalog's (``--json``).
+CLI_ALIASES = {"as_json": "json_out"}
+
+
 def show(
     bead: str = _BEAD,
     view: list[str] = _VIEW,
@@ -415,6 +419,11 @@ def show(
     URL. Read-only; always exits 0."""
     cfg = config.load()
     entry, main, _target, branch = worktree.locate(cfg, hive, bead)
+    with work_logic.gates_read_ahead(bead, main):  # overlaps the bead lookups below
+        _show_located(cfg, entry, main, bead, branch, view, json_out)
+
+
+def _show_located(cfg, entry, main, bead: str, branch: str, view: list[str], json_out: bool):
     if json_out:
         typer.echo(json.dumps(show_payload(cfg, entry, bead, branch, main)))
         return

@@ -2305,7 +2305,7 @@ CLI_HANDLERS = {
     "work.close": close,
     "work.backup": backup,
     "work.validation.reindex": validation_reindex_cmd,
-    "work.show": _bind_cli_handler(show, as_json="json_out"),
+    "work.show": _bind_cli_handler(show, **work_show.CLI_ALIASES),
     "work.review": review,
     "work.refine": refine,
 }

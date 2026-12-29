@@ -21,11 +21,19 @@ from .adapters.cli.projection import (
 from .adapters.cli.projection import (
     project_cli_group as _project_cli_group,
 )
+from .adapters.cli.projection import (
+    project_cli_operation as _project_cli_operation,
+)
 
 
 def project_cli_group(*args, **kwargs):
     """Preserve the historical telemetry patch seam around the explicit adapter port."""
     return _project_cli_group(*args, trace_verb=otel.trace_verb, **kwargs)
+
+
+def project_cli_operation(*args, **kwargs):
+    """The one-leaf form of :func:`project_cli_group`, with the same telemetry seam."""
+    return _project_cli_operation(*args, trace_verb=otel.trace_verb, **kwargs)
 
 
 __all__ = [
@@ -38,6 +46,7 @@ __all__ = [
     "catalog_cli_groups",
     "generated_callbacks",
     "project_cli_group",
+    "project_cli_operation",
     "validate_catalog_generation_rules",
     "validate_migration_inventory",
     "otel",

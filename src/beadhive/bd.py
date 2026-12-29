@@ -628,6 +628,54 @@ def strict_reads():
         _STRICT_READS.reset(token)
 
 
+#: The reads :func:`reading_ahead` started and :func:`json` has not taken: ``(args, cwd, answer)``.
+_AHEAD: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "bh_bd_read_ahead", default=None
+)
+
+
+@contextlib.contextmanager
+def reading_ahead(args, cwd) -> Iterator[None]:
+    """Run ``bd <args> --json`` on a thread while the block does something else (bh-1a2rcn). The
+    first :func:`json` of the same ``args`` and ``cwd`` in the block takes its result instead of
+    running ``bd`` again, and narrates a failure or raises there, as if it had run it itself. A
+    captured run prints nothing, so no message moves. Use it for a read only, one whose answer the
+    block cannot change. The child is always waited for."""
+    outcome: dict[str, Any] = {}
+
+    def read() -> None:
+        try:
+            outcome["result"] = run([*args, "--json"], cwd, capture=True)
+        except BaseException as exc:  # noqa: BLE001 - raised again where the read is taken
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(read,), daemon=True)
+
+    def answer():
+        thread.join()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["result"]
+
+    thread.start()
+    token = _AHEAD.set([(list(args), str(cwd), answer)])
+    try:
+        yield
+    finally:
+        _AHEAD.reset(token)
+        thread.join()
+
+
+def _take_ahead(args, cwd):
+    """The pending answer of :func:`reading_ahead` for this read, once; else ``None``."""
+    pending = _AHEAD.get()
+    for index, (wanted, where, answer) in enumerate(pending or ()):
+        if wanted == list(args) and where == str(cwd):
+            del pending[index]
+            return answer
+    return None
+
+
 def json(args, cwd, *, strict=False, pin_process_cwd=False):
     """Run ``bd -C <cwd> <args> --json`` and return the parsed dict/list, or None on error.
 
@@ -648,7 +696,11 @@ def json(args, cwd, *, strict=False, pin_process_cwd=False):
 
     `pin_process_cwd=True` (bh-s08me): forwarded to `run()` for a GIT-CONFIG-backed key that
     `-C` alone does not scope — see `Engine.passthrough`'s docstring."""
-    res = run(args + ["--json"], cwd, capture=True, pin_process_cwd=pin_process_cwd)
+    ahead = None if pin_process_cwd else _take_ahead(args, cwd)
+    if ahead is not None:
+        res = ahead()
+    else:
+        res = run(args + ["--json"], cwd, capture=True, pin_process_cwd=pin_process_cwd)
     if res.returncode != 0:
         failed_read(res, cwd, strict=strict)
         return None
