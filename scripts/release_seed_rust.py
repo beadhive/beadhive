@@ -127,16 +127,14 @@ def _log_path(found: Target) -> Path | None:
     )
 
 
-def _outside_venv(environ) -> dict[str, str]:
-    """``environ`` without the virtualenv ``uv run`` put this process in: the key runs with the
+def _leave_venv() -> None:
+    """Take this process out of the virtualenv ``uv run`` put it in: the key runs with the
     ``PATH`` a ``bh work check`` gives it, not this checkout's ``.venv`` ahead of it."""
-    env = dict(environ)
-    venv = env.pop("VIRTUAL_ENV", "")
+    venv = os.environ.pop("VIRTUAL_ENV", "")
     if venv:
         own = os.path.join(venv, "bin")
-        parts = env.get("PATH", "").split(os.pathsep)
-        env["PATH"] = os.pathsep.join(part for part in parts if part != own)
-    return env
+        parts = os.environ.get("PATH", "").split(os.pathsep)
+        os.environ["PATH"] = os.pathsep.join(part for part in parts if part != own)
 
 
 def start(tag: str, hive: str) -> None:
@@ -161,7 +159,6 @@ def start(tag: str, hive: str) -> None:
         proc = subprocess.Popen(
             argv,
             cwd=str(found.main),
-            env=_outside_venv(os.environ),
             stdin=devnull,
             stdout=out,
             stderr=out,
@@ -194,6 +191,7 @@ def run(rev: str, hive: str) -> int:
         if why:
             print(f"{_PREFIX} {why}")
         return 0
+    _leave_venv()  # here, so a run by hand and the background one get the same environment
     try:
         rc = worktree.clean_checkout(
             found.entry,
@@ -226,7 +224,10 @@ def status(tag: str, hive: str) -> int:
         print(f"{_PREFIX} {why or 'this hive has no rust attest key'}")
         return 1
     colour = held(found)
-    said = colour or "no result: still running, or it did not finish"
+    said = colour or (
+        "no current result: never started, refused, still running, did not finish, or older "
+        "than `work.ledger_ttl` (one day)"
+    )
     print(f"{_PREFIX} `{found.cmd}` on {found.sha[:12]}: {said}\n  log: {_log_path(found)}")
     if colour == "RED":
         print(f"  retry: {COMMAND} run {tag}")

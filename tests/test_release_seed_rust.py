@@ -40,6 +40,7 @@ UNIT = {"name": "unit", "cmd": "sh unit.sh", "selectors": {"fake": "attest:unit"
 RUST_KEY = AttestKey("rust", RUST["cmd"], selectors=RUST["selectors"])
 # ``rust.sh``: count the run, then do what the test planted.
 RUST_SH = """echo ran >> "$SEED_RUNS"
+echo "${VIRTUAL_ENV-unset}|$PATH" >> "$SEED_RUNS.env"
 [ -n "$SEED_SIGNAL" ] && kill -TERM "$SEED_SIGNAL"
 exit "${SEED_RC:-0}"
 """
@@ -91,6 +92,9 @@ class Hive:
         monkeypatch.setenv("SEED_RUNS", str(self.runs_file))
         monkeypatch.delenv("SEED_RC", raising=False)
         monkeypatch.delenv("SEED_SIGNAL", raising=False)
+        # ``run`` edits these in this process: have them restored after the test.
+        monkeypatch.setenv("PATH", os.environ["PATH"])
+        monkeypatch.delenv("VIRTUAL_ENV", raising=False)
         self.entry = {
             "provider": "github",
             "org": "org",
@@ -261,17 +265,11 @@ def test_a_change_that_touches_rust_still_runs_it(hive, spawned):
 
 
 @pytest.mark.reads_repo(paths=["scripts/release_seed_rust.py"])
-def test_start_returns_at_once_with_a_detached_process_and_its_log(
-    hive, spawned, capsys, monkeypatch
-):
-    monkeypatch.setenv("VIRTUAL_ENV", "/planted/.venv")
-    monkeypatch.setenv("PATH", f"/planted/.venv/bin{os.pathsep}{os.environ['PATH']}")
-
+def test_start_returns_at_once_with_a_detached_process_and_its_log(hive, spawned, capsys):
     assert script.main(["start", TAG, "--hive", "rp"]) == 0
 
     argv, kwargs = spawned[0]
     assert argv[3:] == ["run", hive.release, "--hive", "rp"]
-    assert "VIRTUAL_ENV" not in kwargs["env"] and "/planted" not in kwargs["env"]["PATH"]
     assert kwargs["start_new_session"] is True and kwargs["cwd"] == str(hive.repo)
     log = Path(kwargs["stdout"].name)
     assert log.parent == hive.repo / ".bh" / "release" / "seed-rust"
@@ -391,7 +389,7 @@ def test_a_stop_takes_the_whole_process_group_down(monkeypatch):
 def test_status_answers_did_it_work_and_a_red_can_be_retried(hive, spawned, capsys, monkeypatch):
     status = ["status", TAG, "--hive", "rp"]
     assert script.main(status) == 1
-    assert "no result" in capsys.readouterr().out
+    assert "no current result: never started" in capsys.readouterr().out
 
     monkeypatch.setenv("SEED_RC", "3")
     assert _release_step(hive, spawned) == 3
@@ -418,6 +416,28 @@ def test_a_refused_start_says_so_in_the_log(hive, capsys, monkeypatch):
 
     assert script.main(["run", TAG, "--hive", "rp"]) == 75
     assert "not run (exit 75): nothing was recorded" in capsys.readouterr().out
+
+
+@pytest.mark.reads_repo(paths=["scripts/release_seed_rust.py"])
+def test_the_background_run_and_a_run_by_hand_give_the_key_the_same_environment(
+    hive, spawned, monkeypatch
+):
+    path = os.environ["PATH"]
+
+    def under_uv_run() -> None:
+        monkeypatch.setenv("VIRTUAL_ENV", "/planted/.venv")
+        monkeypatch.setenv("PATH", f"/planted/.venv/bin{os.pathsep}{path}")
+
+    under_uv_run()
+    monkeypatch.setenv("SEED_RC", "1")  # red, so that the run by hand runs again
+    assert _release_step(hive, spawned) == 1
+    assert "env" not in spawned[0][1]  # the child inherits; ``run`` does the leaving
+    under_uv_run()
+    assert script.main(["run", TAG, "--hive", "rp"]) == 1
+
+    background, by_hand = Path(f"{hive.runs_file}.env").read_text().splitlines()
+    assert background == by_hand
+    assert background.startswith("unset|") and "/planted" not in background
 
 
 # ---- the documented command ----------------------------------------------------------------

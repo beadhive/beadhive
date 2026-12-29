@@ -248,7 +248,8 @@ failed push starts nothing, and nothing here can fail the release.
   `<main checkout>/.bh/release/seed-rust/`) and the command below.
 - **Did it work?** From the main checkout,
   `uv run --locked python scripts/release_seed_rust.py status <tag>` says green (exit 0), red, or
-  no result yet (still running, refused, or died: read the log).
+  no current result (never started, refused, still running, died, or older than one day: read the
+  log).
 - **Nothing to do.** It starts no run when the tree already has a local `rust` run (green or
   red), the host is not Linux (a result counts only on the host that ran it), the host is quiet,
   the validation bypass is on, or the hive runs no `rust` attest key.
