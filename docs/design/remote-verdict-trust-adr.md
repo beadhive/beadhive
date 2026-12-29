@@ -3360,11 +3360,11 @@ integration branch. A host setting may require a local run of the remote keys on
   No published config names `finish`, and none may before the PE.5 bar is met and the operator
   says so.
 - **Not built yet.** Runs sent at `submit` for the predicted merge tree (PE.4): built by
-  `bh-l7z0dv`. The local run of the remote keys at
-  release (PE.6): built by `bh-wzlj6i`. The readers that ask the local ledger only (the release
-  predicate, the pre-push hook, `bh release await`): built by `bh-cm0sa6`. The report of the
-  PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact` and
-  `release-exact` read as before, and so does every gate at `finish` but the merge of one bead.
+  `bh-l7z0dv`. The local run of the remote keys at release (PE.6): built by `bh-wzlj6i`. The
+  report of the PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact`
+  and `release-exact` read as before, and so does every gate at `finish` but the merge of one
+  bead.
+- **The other readers** (`bh-cm0sa6`) are listed below. None was changed.
 
 ### Step 1 as built
 
@@ -3409,6 +3409,10 @@ integration branch. A host setting may require a local run of the remote keys on
 - **The merge slot is held** while the gate waits, so another merge of the hive waits behind it,
   at worst `merge_wait_seconds` plus the local run. With `release.lane` on, the dispatch also
   waits for an in-flight release, inside the slot and outside the bound.
+- **Fallback runs.** The keys whose remote run ends without an accepted result go together to the
+  local side-by-side group (`work.validation_broker.engine: local`), so the slot is held for the
+  longest of them, not their sum. Under engine `slots`, and for a key the engine cannot take, they
+  run one at a time.
 - **Stopping.** Ctrl-C, SIGTERM and SIGHUP unwind the gate, which cancels its runs and releases
   the slot. A cancel that fails (no network, expired login), and a killed process, are left to
   the next gate's pass over the route ledger, which cancels the run.
@@ -3416,3 +3420,28 @@ integration branch. A host setting may require a local run of the remote keys on
   branch before it is published.
 - An older `bh` refuses `finish` in `accept_at` and `shadow_at`, and the unknown
   `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24.
+### Who reads proof (`bh-cm0sa6`)
+
+Every place that decides whether a key is already proven, what it reads, and whether it should
+read a shared result. A reader "on `main`" reads at the `finish`, `finish-exact` or
+`release-exact` column. There PE.3 shares nothing, with one exception: with `finish` in
+`accept_at` (step 2a), the merge of one bead shares at `finish`.
+
+| Reader | Reads today | Shared results |
+|---|---|---|
+| The gate evaluator (`selective_validation.run`): `check`, `submit`, `bh work review --run`, a merge into an epic branch | the local ledger, then the accepted reader | **Yes**, since step 1: `review --run` of a bead or batch branch reads at the `submit` column. A review of an epic branch reads at `finish` and shares nothing |
+| The same evaluator at `finish` for the merge of one bead onto the integration branch (the gate marked `lands_bead`) | the local ledger; with `finish` in `accept_at`, also accepted remote results, and it may send a key and wait | **Yes** with `share: true`, only under the mark and never for a shared land. No other gate at `finish` accepts, shares or sends |
+| `unproven_command`: a rerun of a land asking what still has to run | the evaluator itself, run dry | **Yes**, at the land's own column: an epic branch shares, `main` does not |
+| `bh release attest --if-needed` on a `keys` hive (the bump run), on `main` | runs the evaluator at `finish`, which decides which keys still run; when every key is then green, records the full command green | **No.** Sharing at `finish` would make the attest refuse, since `attested_green` reads local verdicts only, and the `push-main` hook would fall back to the full gate. This is why `bh-op1a3u` limits remote results to the merge of a bead: this run is not marked |
+| `keys_on_record`: a filter over the older commits a landing held | local verdicts | No. It only spares a dry gate on an older commit; a miss proves the newest commit or runs. A pass would close beads, and it gains next to nothing |
+| `worktree_verify` and `land_proof`, for a gate that is one command | local verdict of the whole command | No. A shared result is of one key's command |
+| `attested_green` in the release predicate (`release preview`, the preflight, the bump's parent check), on `main` | local verdicts; the preflight's R also `release-exact` records (RX.3) | **Not decided**; stays as today until the operator decides. Publishing would rest on a result it does not rest on today |
+| The `push-main` hook (`check_push_main`, then `run_missing_keys`) and `just promote-staging` (`check_push_main`), on `main` | the same predicate and one local command verdict; the hook's missing keys run through the evaluator at `finish`, `promote-staging` runs none | **Not decided**, for the same reason; stays as today until the operator decides |
+| `bh release await`, on `main` | the same predicate and one local command verdict; B's `release-exact` records under RX.6 | **Not decided**; stays as today until the operator decides. Its answer is "safe to push" |
+| The release push and bump tree reads (RX.6, RX.7) | local verdicts and `release-exact` records, re-verified | No. The release's own rules on the exact commit stand |
+| The `finish-exact` re-verification of a molecule's finish | local verdicts and `finish-exact` records | No. It is the `finish-exact` column, where PE.3 shares nothing |
+| The catalog drift check, `work.always_run`, the carries of the local ledger | local runs only | No. They are local by definition, and a carried result is never a source |
+| `scripts/release_seed_rust.py` (after a release push) | the local ledger: it skips a tree `rust` already ran for | Not a gate |
+| The installed `pre-push` hook (`bh hive hook pre-push`) | the host lease, no verdict | Not a proof reader |
+| `bh doctor`, `scripts/github_pair_report.py` | records, to report them | Not a gate |
+| The Rust front end (`crates/`) | no verdict or attestation | Not a proof reader |
