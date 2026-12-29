@@ -34,6 +34,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -1136,19 +1138,40 @@ def hive_derived_ids(hq_dir: Path) -> list[str]:
     return sorted(str(b["id"]) for b in beads if not str(b.get("id", "")).startswith(native))
 
 
+_PRUNING = ".pruning-"
+
+
+def _sweep_pruning_leftovers(root: Path) -> None:
+    """Remove the scratch directories of prunes that were killed: named by us for a process that
+    is gone. They hold a full HQ export."""
+    for left in root.glob(f"{_PRUNING}*-*"):
+        pid = left.name.removeprefix(_PRUNING).split("-", 1)[0]
+        if not (pid.isdecimal() and left.is_dir()):
+            continue
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            shutil.rmtree(left, ignore_errors=True)
+        except (OSError, OverflowError):
+            continue
+
+
 def _export_doomed(hq_dir: Path, ids: list[str], dest: Path) -> int:
     """Write what ``bd delete`` of *ids* destroys to *dest* (0600, ``bd import`` JSONL): those
     records, and HQ's other records that name one, whose links and text the delete rewrites.
     Returns the count of the latter. Raises ``OSError``/``ValueError`` if it cannot be complete."""
     named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, ids))})(?![\w-]|\.\w)")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".pruning-") as scratch:
+    _sweep_pruning_leftovers(dest.parent)
+    mine = f"{_PRUNING}{os.getpid()}-"
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=mine) as scratch:
         whole = Path(scratch) / "all.jsonl"
         res = _bd(["export", "--all", "-o", str(whole)], hq_dir)
         if res.returncode:
             raise OSError(f"bd export failed: {err_line(res)}")
         kept, missing, rewritten = [], set(ids), 0
-        for line in whole.read_text(encoding="utf-8").splitlines():
+        # "\n" alone ends a record: a bead's text may hold U+0085, which splitlines() cuts at
+        for line in whole.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             key = str(json.loads(line).get("id", ""))
@@ -1220,7 +1243,9 @@ def prune_aggregate(*, dry_run: bool = False, confirm: bool = False) -> None:
     typer.echo(
         f"  copy of what is deleted: {copy}"
         + (f" (with {rewritten} HQ bead(s) the delete rewrites)" if rewritten else "")
-        + f"\n  to undo: bd -C {hq_dir} import --allow-stale {copy}"
+        + f"\n  to undo: bd -C {shlex.quote(str(hq_dir))} import --allow-stale "
+        + shlex.quote(str(copy))
+        + "\n  (an undo run later overwrites any newer edit to the beads in the copy)"
     )
     res = _bd(["delete", *ids, "--force"], hq_dir)
     if res.returncode:

@@ -74,7 +74,7 @@ def _write_backup(root, label, *, tar_from=None, issues=None, native_from=None):
 def no_snapshot(monkeypatch):
     """The pre-restore snapshot of the live store (bh-hpe1z1) has its own tests, in
     test_hq_keep_copy.py; these fake engines serve the restore alone."""
-    monkeypatch.setattr(hq_restore, "_snapshot_live", lambda cfg, hq_dir, backup, out: True)
+    monkeypatch.setattr(hq_restore, "_snapshot_live", lambda cfg, hq_dir, backup, out: (True, None))
 
 
 # ---- discovery ----------------------------------------------------------------

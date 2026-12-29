@@ -1064,8 +1064,9 @@ def hq_publish_registration(
 @hq_app.command(
     "prune-aggregate",
     help="MIGRATION (bh-89wxf.2): delete the hive-derived beads a pre-split HQ accumulated, so "
-    "HQ's Dolt database carries only its own hq-prefixed beads. Safe — every one of them is a "
-    "derived copy that lives in its own hive; rebuild the cross-hive view with `bh sync`.",
+    "HQ's Dolt database carries only its own hq-prefixed beads. Each is meant to be a derived "
+    "copy of a bead in its own hive (rebuild the cross-hive view with `bh sync`); an edit made "
+    "only on HQ's copy is not there, so what is deleted is first copied to a file.",
 )
 def hq_prune_aggregate(
     dry_run: bool = typer.Option(False, "--dry-run", help="list what would be deleted; no writes"),

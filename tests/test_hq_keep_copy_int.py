@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from beadhive import backup, engine, hq, hq_restore, native_backup
 from beadhive.run import run
 from harness.beads import own_store_env, skip_if_no_bd
+from harness.world import free_port, reap_dolt_server
 from test_hq_backup_server_mode_int import (  # noqa: F401 - the two fixtures
     _create_bead,
     _init_server_store,
@@ -87,3 +94,126 @@ def test_a_pruned_bead_and_the_hq_text_it_rewrote_come_back(monkeypatch, owned_s
     assert [c["text"] for c in back["zz-d1"]["comments"]] == ["a comment on the copy"]
     assert back["hq-n1"]["description"] == "see zz-d1 for detail"
     assert [d["depends_on_id"] for d in back["hq-n1"]["dependencies"]] == ["zz-d1"]
+
+
+# ---- the printed commands, run as printed, on an HQ made by `bh hq init` --------------------
+
+
+@pytest.fixture
+def hosts(tmp_path, monkeypatch):
+    """``hosts(name)`` makes (or returns to) a host with its own HQ and shared server."""
+    made: dict = {}
+    monkeypatch.chdir(tmp_path)  # outside any checkout, as an operator recovering HQ may be
+    monkeypatch.setenv("BD_NON_INTERACTIVE", "1")
+    monkeypatch.delenv("BH_HQ", raising=False)
+
+    def use(name: str):
+        host = made.get(name)
+        new = host is None
+        if new:
+            host = made[name] = SimpleNamespace(
+                home=tmp_path / name, server=tmp_path / f"{name}-server", port=free_port()
+            )
+        monkeypatch.setenv("BH_HOME", str(host.home))
+        monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(host.server))
+        monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(host.port))
+        if new:
+            _bh("config", "init")
+            _bh("hq", "init")
+        return host
+
+    yield use
+    for host in made.values():
+        reap_dolt_server(host.server)
+
+
+def _sh(argv, *, ok=True) -> str:
+    if argv[0] == "bh":
+        argv = [sys.executable, "-m", "beadhive", *argv[1:]]
+    res = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+    assert (res.returncode == 0) is ok, f"{argv}\n{res.stdout}\n{res.stderr}"
+    return res.stdout
+
+
+def _bh(*args, ok=True) -> str:
+    return _sh(["bh", *args], ok=ok)
+
+
+def _hq_titles() -> set[str]:
+    return {row["title"] for row in json.loads(_bh("hq", "bd", "list", "--json"))}
+
+
+def _take_set(host) -> Path:
+    """A pre-push set of the host's HQ, as `hq init` takes one before its first push."""
+    saved = host.home / "backups" / "hq" / "2026-01-01T000000Z"
+    saved.mkdir(parents=True)
+    assert hq._backup_dolt_native(host.home / "hq", saved, {}, dry_run=False).verified
+    assert hq._backup_jsonl(host.home / "hq", saved, {}, dry_run=False).verified
+    return saved
+
+
+def _printed_undo(out: str) -> list[str]:
+    (line,) = [line for line in out.splitlines() if "to undo: " in line]
+    return shlex.split(line.split("to undo: ", 1)[1])
+
+
+def test_the_printed_undo_of_a_restore_runs_as_printed(hosts):
+    host = hosts("one")
+    _bh("hq", "bd", "create", "in the backup")
+    saved = _take_set(host)
+    _bh("hq", "bd", "create", "written after the backup")
+
+    undo = _printed_undo(_bh("hq", "restore", "--from", str(saved), "--confirm"))
+
+    assert _hq_titles() == {"in the backup"}
+    assert undo[:3] == ["bh", "backup", "restore"]
+    _sh(undo)
+    assert _hq_titles() == {"in the backup", "written after the backup"}
+
+
+def test_the_printed_undo_on_a_re_made_hq_runs_as_printed(hosts):
+    """The usual recovery: `hq init` again, then restore the old HQ. The replaced store is another
+    project, which `bh backup restore` refuses, so bd's own command is printed."""
+    old = hosts("old")
+    _bh("hq", "bd", "create", "from the old HQ")
+    saved = _take_set(old)
+    new = hosts("new")
+    _bh("hq", "bd", "create", "written on the new HQ")
+    copied = shutil.copytree(saved, new.home / "backups" / "hq" / saved.name)
+
+    out = _bh("hq", "restore", "--from", str(copied), "--confirm")
+
+    undo = _printed_undo(out)
+    assert _hq_titles() == {"from the old HQ"}
+    assert undo[0] == "bd"
+    shot = Path(undo[-2]).parent
+    refused = subprocess.run(
+        [sys.executable, "-m", "beadhive", "backup", "restore", str(shot), "--hq", "--confirm"]
+        + ["local/factory/hq"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert refused.returncode and "PROJECT IDENTITY MISMATCH" in refused.stdout + refused.stderr
+    _sh(undo)
+    assert _hq_titles() == {"written on the new HQ"}
+
+
+def test_the_printed_rebuild_of_an_unopenable_hq_works(hosts):
+    host = hosts("one")
+    _bh("hq", "bd", "create", "in the backup")
+    saved = _take_set(host)
+    database = host.server / "dolt" / "hq"
+    (database / ".dolt" / "noms" / "manifest").write_text("garbage")
+    reap_dolt_server(host.server)
+
+    out = _bh("hq", "restore", "--from", str(saved), "--confirm", ok=False)
+
+    assert "nothing was overwritten" in out and "--force\n    " not in out
+    steps = [line.strip() for line in out.splitlines() if line.strip()[:2] in ("3.", "4.")]
+    assert len(steps) == 2, out
+    (host.home / "hq" / ".beads").rename(host.home / "beads.aside")  # step 1
+    database.rename(host.home / "database.aside")  # step 2
+    for step in steps:
+        _sh(shlex.split(step[3:]))
+    assert _hq_titles() == {"in the backup"}

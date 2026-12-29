@@ -373,14 +373,25 @@ Every pruned bead is meant to be a derived copy of a bead that still lives in it
 `bh sync` puts the cross-hive view back in the hub where it belongs. An edit made only on HQ's
 copy is not in the hive, so `--confirm` first writes what it deletes (and the HQ beads whose
 links or text the delete rewrites) to `$BH_HOME/backups/hq/pruned-<instant>-<id>.jsonl`, mode
-0600, and prints the `bd import --allow-stale` that puts them back. If that copy fails, nothing
-is deleted. No retention removes the file.
+0600, and prints the `bd import --allow-stale` that puts them back. Run later, that import
+overwrites any newer edit to the beads in the file. If the copy fails, nothing is deleted. No
+retention removes the file.
 
 `bh hq restore` of a Dolt-native backup overwrites the live store in place, so it first takes a
 pre-restore snapshot of that store under `$BH_HOME/backups/migrate/local/factory/hq/`, as
-`bh backup restore` does, and prints the command that brings it back. If the snapshot fails,
-nothing is overwritten. The migrate root's retention (`backup.migrate_keep`) can later remove
-it.
+`bh backup restore` does, and prints the command that brings it back: `bh backup restore <set>
+--hq`, or, where the restored store is another project than the one replaced (a re-made HQ
+restored from the old one's backup, which `bh backup restore` refuses), `bd backup restore
+<set>/dolt-native --force` in the HQ directory. Neither `hq restore` nor the `bd` command
+keeps the replaced store's registered remotes. The migrate root's retention
+(`backup.migrate_keep`) can later remove the set.
+
+If the snapshot fails, nothing is overwritten. Where something is writing to HQ, stop it and run
+the restore again. Where HQ's store cannot be opened at all, `bd backup restore --force` cannot
+open it either, and `bh hq init` does nothing for a registered HQ. Rebuild it instead: move
+`.beads/` in the HQ directory aside, move HQ's database out of the Dolt server's data directory
+(shared server: `~/.beads/shared-server/dolt/hq`), run `bh hq restore --level jsonl --confirm`,
+which makes a new store, then `bh hq restore --confirm`.
 
 ## Authority modes {#authority-modes}
 
