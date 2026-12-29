@@ -34,7 +34,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .adapters import dolt_offline
-from .modules.work.adapters.operator_files import operator_file_issue
+from .modules.work.adapters.operator_files import switch_back_issue
 
 
 def _clean_env() -> dict[str, str]:
@@ -1438,18 +1438,15 @@ def _snapshot_dirty_branch(
     actions: list[str] = []
     pushed = False
 
-    # ``add -A`` below takes no ignored file, and the switch back writes every file of HEAD: an
-    # ignored file in the way of one (say, after ``git rm --cached``) would be in no commit and
-    # written over. Refuse before anything changes. Not ``add -f``: a file someone stopped
-    # tracking and ignored is often a secret, and this snapshot is pushed.
-    issue = operator_file_issue(
-        Path(path),
-        "HEAD",
-        "HEAD",
-        ignored_only=True,
-        why="untracked path in the way of the switch back after the snapshot",
+    # The switch back writes over whatever ``add -A`` below does not take: an ignored file, or
+    # what a repository standing there holds. Refuse before anything changes. Not ``add -f``: a
+    # file someone stopped tracking and ignored is often a secret, and this snapshot is pushed.
+    issue = switch_back_issue(Path(path), "HEAD")
+    refusal = (
+        f"cannot snapshot {path}, nothing changed; in the way of the switch back: {issue}"
+        if issue
+        else ""
     )
-    refusal = f"cannot snapshot {path}, nothing changed: {issue}" if issue else ""
 
     if dry_run:
         if refusal:

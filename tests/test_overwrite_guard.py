@@ -19,6 +19,7 @@ tmp hive; every planted file holds a dummy value.
 from __future__ import annotations
 
 import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -409,6 +410,90 @@ def test_a_retire_snapshot_of_staged_and_unstaged_work_goes_on(tmp_path, monkeyp
     assert _gitout("show", "wip/x:dir", cwd=repo) == "now a file"
     assert _gitout("show", "wip/x:edited.txt", cwd=repo) == "wip"
     assert (repo / ".venv/lib/a.py").read_text() == MINE
+
+
+def _tracked_folder(repo, *names):
+    for name in names:
+        _commit(repo, name, "tracked")
+    _git("rm", "-q", "-r", names[0].split("/")[0], cwd=repo)
+
+
+def _refused_untouched(repo, match):
+    head = _gitout("rev-parse", "HEAD", cwd=repo)
+    status = _gitout("status", "--porcelain", cwd=repo)
+
+    with pytest.raises(RuntimeError, match=match):
+        safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert _gitout("rev-parse", "HEAD", cwd=repo) == head
+    assert _gitout("status", "--porcelain", cwd=repo) == status
+    assert _gitout("branch", "--show-current", cwd=repo) == "main"
+    assert _gitout("branch", "--list", "wip/x", cwd=repo) == ""
+
+
+@pytest.mark.parametrize("ignore", ["x", ""], ids=["ignored", "not-ignored"])
+@pytest.mark.parametrize(
+    ("tracked", "at"),
+    [
+        (("data/x",), "data"),
+        (("data/deep/x",), "data"),
+        (("data/deep/x",), "data/deep"),
+        (("data/x", "data/y", "data/deep/z"), "data"),
+    ],
+    ids=["folder", "two-deep", "the-inner-folder", "several-files"],
+)
+def test_a_retire_snapshot_refuses_over_a_tracked_folder_that_is_now_a_repository(
+    tmp_path, monkeypatch, tracked, at, ignore
+):
+    """No path of ``HEAD`` is a folder here: its files would be written into the repository."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _tracked_folder(repo, *tracked)
+    _own_repository(repo / at)
+    mine = repo / tracked[0]
+    _plant(repo, repo, tracked[0], ignore=ignore)
+
+    _refused_untouched(repo, rf"cannot snapshot.*: {at} \(a git repository")
+
+    assert mine.read_text() == MINE
+
+
+def test_a_retire_snapshot_refuses_over_an_ignored_file_below_a_left_behind_repository_link(
+    tmp_path, monkeypatch
+):
+    """The index still has the folder as a repository after its ``.git`` is gone."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _tracked_folder(repo, "data/x")
+    _own_repository(repo / "data")
+    _git("add", "-A", cwd=repo)
+    shutil.rmtree(repo / "data/.git")
+    _plant(repo, repo, "data/x", ignore="x")
+
+    _refused_untouched(repo, "cannot snapshot.*: data ")
+
+    assert (repo / "data/x").read_text() == MINE
+
+
+def test_a_retire_snapshot_leaves_submodules_and_ignored_repositories_alone(tmp_path, monkeypatch):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    library = tmp_path / "library"
+    _own_repository(library)
+    _commit(repo, "dir/inner.txt", "tracked")
+    _git(
+        "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "sub", cwd=repo
+    )
+    _git("commit", "-qm", "feat: sub", cwd=repo)
+    (repo / ".git" / "info" / "exclude").write_text("vendored/\n")
+    _own_repository(repo / "vendored")
+    _own_repository(repo / "dir/vendored")
+    (repo / "sub/work.txt").write_text("dirty in the submodule")
+    (repo / "dir/inner.txt").write_text("wip")
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert _gitout("show", "wip/x:dir/inner.txt", cwd=repo) == "wip"
+    assert (repo / "sub/work.txt").read_text() == "dirty in the submodule"
+    assert (repo / "vendored/work.txt").read_text() == MINE
+    assert (repo / "dir/vendored/work.txt").read_text() == MINE
 
 
 def test_a_retire_snapshot_takes_a_file_that_is_not_ignored(tmp_path, monkeypatch):
