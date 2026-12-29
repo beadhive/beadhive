@@ -273,9 +273,12 @@ with the same project id would receive the write.
 A write also needs this frame's own eligibility for the capability `bh bd` would ask: a frame
 that is not admitted, or is cordoned, quarantined, retired or revoked, is refused. When HQ cannot
 be reached the [trust profile](#trust-profiles) decides; any other failure of the check refuses.
-Only a refused, timed-out or unroutable TCP connection, or a name that does not resolve, counts as
-unreachable: a failed credential or login, a TLS error and a lost or late reply all refuse. So
-does a `502`, `503` or `504` from hq-service, which is an answer and not an outage.
+Only these count as unreachable: a refused, timed-out or unroutable TCP connection; a name that
+does not resolve, or whose lookup times out; and, on the SQL route, a server that accepts the
+connection and sends no greeting before the timeout. A failed credential or login, a TLS error
+(including a TLS handshake that gets no answer), a server that closes instead of greeting, and a
+reply lost or late after the greeting all refuse. So does a `502`, `503` or `504` from
+hq-service, which is an answer and not an outage.
 No host lease is asked for, because the HQ store has no primary. A host that is no frame may
 write. Reads, and filing a new top-level bead, are not checked.
 
@@ -1328,6 +1331,12 @@ state pushes, authority writes and fleet-config publications always read HQ. `cl
 `verified` and `attested`, like `execute` and `publish` everywhere, reads HQ live on every
 command; under `verified` the cached decision serves it only while HQ is unreachable, within
 tenure. Under `attested` every capability reads live and there is no offline grace.
+
+"Unreachable" means what it means for [`bh hq bd`](#hq-bd): no server was reached (refused,
+timed-out or unroutable connection, a name that does not resolve or whose lookup times out), or
+one accepted the connection and never sent its greeting. A failed login, an unknown database, a
+certificate error, a server refusal and anything lost or unanswered after the greeting all refuse,
+and the cache is not used. Fix this host's HQ reader binding (`bh doctor` helps find which part).
 
 **When it is on.** The cache is off for a host that has never learned a trust profile, so a
 fleet that names none keeps one HQ read per command, with its bounded retry and hive-local

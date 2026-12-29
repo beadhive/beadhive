@@ -52,6 +52,34 @@ def connection_failure(error: OSError) -> bool:
     return isinstance(error, TimeoutError | socket.gaierror) or error.errno in _NO_CONNECTION
 
 
+def hq_unreachable(error: BaseException | None) -> bool:
+    """Whether `error` proves HQ could not be reached: its cause chain holds a connection that
+    was refused, timed out, found no route or a name that did not resolve (or whose lookup ran
+    out of time), or a server that accepted and then never sent its greeting. An HQ refusal in
+    the chain, or a cause that cannot be told apart, is not an outage: a frame that lost its
+    HQ credential must not read as cut off."""
+    import httpx
+
+    from . import hq_port
+
+    chain: list[BaseException] = []
+    while error is not None and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden)
+    if any(isinstance(link, answers) for link in chain):
+        return False
+    api = (httpx.ConnectError, httpx.ConnectTimeout)
+    return any(
+        getattr(link, "hq_unreachable", False)
+        or (
+            isinstance(link, api)
+            and any(isinstance(c, OSError) and connection_failure(c) for c in chain[at + 1 :])
+        )
+        for at, link in enumerate(chain)
+    )
+
+
 class SecretBroker(Protocol):
     def get(self, reference: dict, *, deadline: float) -> str: ...
 
@@ -96,7 +124,13 @@ def _resolve_ipv4(host: str, *, deadline: float) -> str:
             raise ValueError()
         address = output.splitlines()[0].split()[0].decode("ascii")
         return str(ipaddress.IPv4Address(address))
-    except (OSError, TimeoutError, ValueError, UnicodeError, IndexError):
+    except TimeoutError:
+        # Our deadline passed during the lookup, which is how a DNS outage usually shows. No
+        # server was reached, so no credential was judged: an outage, like an unresolved name.
+        unanswered = SqlTransportError("bounded SQL endpoint resolution unavailable")
+        unanswered.hq_unreachable = True
+        raise unanswered from None
+    except (OSError, ValueError, UnicodeError, IndexError):
         raise SqlTransportError("bounded SQL endpoint resolution unavailable") from None
 
 
@@ -329,6 +363,28 @@ def _strict_driver():
         def close(self):
             self._abort_timer.cancel()
             return super().close()
+
+        def _get_server_information(self):
+            try:
+                return super()._get_server_information()
+            except Exception as exc:
+                # The greeting is the first thing a server says, before it has judged anything
+                # of ours. Silence until a timeout is an outage; a server that closes or
+                # answers with an error has spoken, and gets no mark.
+                if self._ran_out_of_time(exc):
+                    exc.hq_unreachable = True
+                raise
+
+        def _ran_out_of_time(self, error):
+            """Whether a read failed on a clock: the operation deadline, or the socket's
+            read timeout anywhere in `error`'s chain."""
+            if self._expired or time.monotonic() >= self._deadline:
+                return True
+            while error is not None:
+                if isinstance(error, TimeoutError):
+                    return True
+                error = error.__cause__ or error.__context__
+            return False
 
         def connect(self, sock=None):
             if sock is not None or self._attempts:

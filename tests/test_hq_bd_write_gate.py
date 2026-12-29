@@ -23,6 +23,7 @@ from beadhive import (
     hq_authority_enforce,
     hq_control_plane,
     hq_port,
+    hq_sql_config,
     hq_sql_guard,
     hq_sql_transport,
     hq_tenure_cache,
@@ -455,7 +456,7 @@ class _Broker:
         return "planted-dummy"
 
 
-def _sql_read_error(port, *, host="127.0.0.1"):
+def _sql_read_error(port, *, host="127.0.0.1", read_timeout=5):
     """What a committed-config read raises through the real transport and driver."""
     binding = {
         "host": host,
@@ -465,7 +466,7 @@ def _sql_read_error(port, *, host="127.0.0.1"):
         "tls_mode": "disabled",
         "credential": {"config_path": "/planted", "profile": "p", "key": "k"},
         "connect_timeout": 5,
-        "read_timeout": 5,
+        "read_timeout": read_timeout,
         "write_timeout": 5,
         "operation_timeout": 10,
     }
@@ -520,7 +521,11 @@ def test_an_error_after_the_sql_connect_is_a_refusal(real_sql, monkeypatch, name
     def answer(_self, *_a, **_k):
         raise AFTER_CONNECT[name]()
 
-    monkeypatch.setattr(pymysql.connections.Connection, "_get_server_information", answer)
+    # The greeting is read; the failure is in the login that follows it.
+    monkeypatch.setattr(
+        pymysql.connections.Connection, "_get_server_information", lambda _self: None
+    )
+    monkeypatch.setattr(pymysql.connections.Connection, "_request_authentication", answer)
     with _listener() as server:
         error = _sql_read_error(server.getsockname()[1])
 
@@ -532,6 +537,42 @@ def test_an_unresolved_name_is_unreachable(real_sql):
     error = _sql_read_error(3306, host="hq.invalid")
 
     assert frame_eligibility.hq_unreachable(error) is True
+
+
+def _lookup_out_of_time(monkeypatch):
+    def out_of_time(*_a, **_k):
+        raise TimeoutError()
+
+    monkeypatch.setattr(hq_sql_transport, "_capture_limited", out_of_time)
+    return _sql_read_error(3306, host="hq.invalid")
+
+
+def _no_greeting(monkeypatch):
+    """A server whose kernel takes the connection and which then never speaks."""
+    monkeypatch.setattr(hq_sql_config, "CONFIG_READ_ATTEMPTS", 1)
+    with _listener() as server:
+        return _sql_read_error(server.getsockname()[1], read_timeout=1)
+
+
+@pytest.mark.parametrize("failure", [_lookup_out_of_time, _no_greeting])
+@pytest.mark.parametrize("setting", PROFILES)
+def test_a_timeout_before_any_server_spoke_follows_the_outage_rule(
+    spawned, real_sql, monkeypatch, capsys, setting, failure
+):
+    error = failure(monkeypatch)
+
+    class TimedOut(Plane):
+        def load_host_manifest(self, _host_id):
+            raise error
+
+    monkeypatch.setattr(hq_control_plane, "control_plane", lambda *a, **k: TimedOut())
+    _profile(monkeypatch, setting)
+
+    for capability, line in CAPABILITY.items():
+        refusal = guard.hq_write_refusal(line)
+        goes_on = PROFILES[setting][2] and capability != "publish"
+        assert (refusal == "") is goes_on, (capability, refusal)
+        assert ("HQ is unreachable: writing" in capsys.readouterr().err) is goes_on
 
 
 def test_a_failed_credential_is_a_refusal(real_sql, monkeypatch):

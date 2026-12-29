@@ -35,7 +35,7 @@ def live_decisions(
 ) -> dict[str, HiveDecisions]:
     """Per-capability decisions for every registered hive (the refresher's ``decide``): one
     full eligibility read per hive, narrowed to each bead-write capability. A hive whose read
-    found HQ unreachable, or an unenrolled legacy host, keeps its previous decision."""
+    could not read HQ, or an unenrolled legacy host, keeps its previous decision."""
     from . import capabilities, frame_eligibility, host, registry
     from .config_consumer_ports import daemon_settings as config
 
