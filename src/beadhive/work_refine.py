@@ -147,6 +147,10 @@ def impl__apply_refine_rebase(api, entry, target, branch, base, autosquash, rows
     rebase (autosquash or an explicit squash-plan todo), and gate on a byte-identical net tree —
     restoring from the backup on any rebase failure or tree drift. Returns the backup branch."""
     _guard_refine_target(api, target, branch)
+    # The rebase checks out ``base`` and each rewritten commit on the way, over an ignored file
+    # just as over nothing.
+    if issue := api.worktree.merge_workspace_issue(target, base, branch, replay=True):
+        raise api.WorkError([f"✗ cannot refine — nothing changed: in {target}, {issue}"])
     # A timestamp alone collides when two invocations start in the same second. The shared
     # session id keeps chronological readability and adds a random suffix, matching premerge.
     backup = api.worktree.backup_branch(entry, branch, api.worktree._session_id())

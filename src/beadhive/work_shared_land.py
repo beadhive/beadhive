@@ -130,7 +130,17 @@ def sync_base(api, cfg, entry, base: str) -> str:
         )
         raise api.typer.Exit(1)
     if api.worktree.current_branch(clone) == base:
-        moved = _git(api, clone, "merge", "--ff-only", "--quiet", fetched.sha)
+        if issue := api.worktree.merge_workspace_issue(clone, "HEAD", fetched.sha):
+            api.typer.echo(
+                f"✗ workspace precondition failed — nothing landed: cannot fast-forward {base} "
+                f"to {fetched.ref} in {clone}: {issue}. Then re-run",
+                err=True,
+            )
+            raise api.typer.Exit(1)
+        # --no-overwrite-ignore: git itself refuses a file that appeared since the check above
+        moved = _git(
+            api, clone, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", fetched.sha
+        )
     else:
         moved = _git(api, clone, "update-ref", f"refs/heads/{base}", fetched.sha, local)
     if moved.returncode != 0:
