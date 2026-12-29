@@ -958,3 +958,55 @@ def test_audit_refuses_a_retired_trailer_for_a_path_still_in_the_tree(hive):
     errors = hive.audit()
 
     assert any(f"retires {RETIRED}, but its tree still holds it" in e for e in errors)
+
+
+# ---- a folder that holds only ignored leftovers ----------------------------------------------
+
+
+def _leftover(hive, folder: str) -> Path:
+    (hive.main / ".git" / "info" / "exclude").write_text("__pycache__/\n")
+    _write(hive.seat, f"{folder}/__pycache__/a.pyc", "leftover\n")
+    return hive.seat / folder / "__pycache__" / "a.pyc"
+
+
+def _script(code: str) -> list[str]:
+    return [sys.executable, "-c", f"import pathlib, sys; p = pathlib.Path; {code}"]
+
+
+def test_a_file_the_merge_adds_beside_leftovers_is_regenerated(hive):
+    hive.configure(
+        {
+            "name": "inv",
+            "kind": "generator",
+            "paths": ["newpkg/*"],
+            "run": _script("p('newpkg/inv.txt').write_text('fresh')"),
+            "check": _script("sys.exit(p('newpkg/inv.txt').read_text() != 'fresh')"),
+        }
+    )
+    hive.clean_merge()
+    _write(hive.main, "newpkg/inv.txt", "old")
+    _commit(hive.main, "feat: main adds the inventory")
+    leftover = _leftover(hive, "newpkg")
+
+    outcome = hive.refresh()
+
+    assert (outcome.status, outcome.stale) == ("refreshed", ())
+    assert outcome.regenerated == (("inv", "newpkg/inv.txt"),)
+    assert leftover.exists()
+    hive.assert_seat_clean()
+
+
+def test_stray_output_beside_leftovers_is_removed(hive):
+    hive.configure(hive.generator())
+    hive.entry["work"]["conflict"]["regenerate"][0]["run"] = _script(
+        "p('old/stray.txt').write_text('x')"
+    )
+    hive.clean_but_stale()
+    leftover = _leftover(hive, "old")
+
+    outcome = hive.refresh()
+
+    assert (outcome.status, outcome.stale) == ("refreshed", ("gen",))
+    assert not (hive.seat / "old" / "stray.txt").exists()
+    assert leftover.exists()
+    hive.assert_seat_clean()

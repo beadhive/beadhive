@@ -1438,7 +1438,22 @@ def _snapshot_dirty_branch(
     actions: list[str] = []
     pushed = False
 
+    # ``add -A`` below takes no ignored file, and the switch back writes every file of HEAD: an
+    # ignored file in the way of one (say, after ``git rm --cached``) would be in no commit and
+    # written over. Refuse before anything changes. Not ``add -f``: a file someone stopped
+    # tracking and ignored is often a secret, and this snapshot is pushed.
+    issue = operator_file_issue(
+        Path(path),
+        "HEAD",
+        "HEAD",
+        ignored_only=True,
+        why="untracked path in the way of the switch back after the snapshot",
+    )
+    refusal = f"cannot snapshot {path}, nothing changed: {issue}" if issue else ""
+
     if dry_run:
+        if refusal:
+            return False, [f"would refuse: {refusal}"]
         actions.append(f"git switch -c {wip_branch}")
         actions.append("git add -A")
         actions.append(f'git commit --no-verify -m "wip: retire snapshot {timestamp}"')
@@ -1450,12 +1465,8 @@ def _snapshot_dirty_branch(
         actions.append("git reset HEAD --")
         return pushed, actions
 
-    # ``add -A`` below takes no ignored file, and the switch back writes every file of HEAD: an
-    # ignored file in the way of one (say, after ``git rm --cached``) would be in no commit and
-    # written over. Refuse before anything changes. Not ``add -f``: a file someone stopped
-    # tracking and ignored is often a secret, and this snapshot is pushed.
-    if issue := operator_file_issue(Path(path), "HEAD", "HEAD", ignored_only=True):
-        raise RuntimeError(f"cannot snapshot {path}, nothing changed: {issue}")
+    if refusal:
+        raise RuntimeError(refusal)
 
     # 1. Create + switch to WIP branch (at the same commit as current_branch).
     rc, out = _run(["switch", "-c", wip_branch], path)

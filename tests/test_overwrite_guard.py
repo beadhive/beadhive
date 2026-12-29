@@ -279,7 +279,98 @@ def test_a_retire_snapshot_goes_on_past_ignored_files_out_of_the_way(tmp_path, m
     assert _gitout("status", "--porcelain", cwd=repo) == ""
 
 
-def test_shared_fast_forward_refuses_before_it_touches_anything(tmp_path, monkeypatch, capsys):
+def _replaced_by_folder(repo, kind):
+    """``data`` tracked as a link or a file, ignored as a folder, and now a folder."""
+    (repo / ".gitignore").write_text("data/\n")
+    if kind == "link":
+        (repo / "data").symlink_to("elsewhere")
+    else:
+        (repo / "data").write_text("tracked")
+    _git("add", "-f", ".gitignore", "data", cwd=repo)
+    _git("commit", "-qm", "feat: data", cwd=repo)
+    (repo / "data").unlink()
+    (repo / "data").mkdir()
+
+
+@pytest.mark.parametrize("kind", ["link", "file"])
+def test_a_retire_snapshot_refuses_over_a_folder_in_place_of_a_tracked_path(
+    tmp_path, monkeypatch, kind
+):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _replaced_by_folder(repo, kind)
+    (repo / "data/results.csv").write_text(MINE)
+
+    with pytest.raises(RuntimeError) as refused:
+        safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (repo / "data/results.csv").read_text() == MINE
+    assert _gitout("branch", "--list", "wip/x", cwd=repo) == ""
+    _named(str(refused.value), "data/results.csv")
+    assert "collides with the incoming merge" not in str(refused.value)
+
+
+@pytest.mark.parametrize("below", ["", "deep"], ids=["the-folder", "inside-it"])
+def test_a_retire_snapshot_refuses_over_a_repository_in_place_of_a_tracked_path(
+    tmp_path, monkeypatch, below
+):
+    """Not ignored: a commit would still hold only the repository's HEAD, not its files."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "data", "tracked")
+    (repo / "data").unlink()
+    nested = repo / "data" / below
+    nested.mkdir(parents=True)
+    _git("init", "-q", cwd=nested)
+    _git("config", "user.email", "n@example.com", cwd=nested)
+    _git("config", "user.name", "n", cwd=nested)
+    _commit(nested, "work.txt", MINE)
+
+    with pytest.raises(RuntimeError, match="data"):
+        safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (nested / "work.txt").read_text() == MINE
+
+
+def test_a_retire_snapshot_takes_a_file_that_is_not_ignored(tmp_path, monkeypatch):
+    """``add -A`` commits it, so the switch back loses nothing: no reason to refuse."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "kept.txt", "of-main\n")
+    _git("rm", "-q", "--cached", "kept.txt", cwd=repo)
+    (repo / "kept.txt").write_text(MINE)
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert _gitout("show", "wip/x:kept.txt", cwd=repo) == MINE.strip()
+
+
+def test_a_retire_snapshot_dry_run_announces_the_refusal(tmp_path, monkeypatch):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "local.env", "of-main\n")
+    _git("rm", "-q", "--cached", "local.env", cwd=repo)
+    _plant(repo, repo, "local.env")
+
+    pushed, actions = safety._snapshot_dirty_branch(str(repo), "main", "wip/x", True, True)
+
+    assert not pushed
+    assert len(actions) == 1 and actions[0].startswith("would refuse: cannot snapshot")
+    _named(actions[0], "local.env")
+
+
+def test_the_tier_cleanup_removes_nothing_when_the_seat_could_not_be_listed(tmp_path, monkeypatch):
+    _entry, _repo, seat = _seat(tmp_path, monkeypatch)
+    head = _gitout("rev-parse", "HEAD", cwd=seat)
+    (tmp_path / "no-repo").mkdir()
+    before = worktree._untracked(tmp_path / "no-repo")
+    (seat / "made.txt").write_text(MINE)
+
+    clean = worktree._tier_cleanup(worktree._TierSeat({}, seat, CONTAINER, head, head, before))
+
+    assert before is None and not clean
+    assert (seat / "made.txt").read_text() == MINE
+
+
+def _shared_behind(tmp_path, monkeypatch):
+    """A shared hive whose origin has one commit more than ``main``: it tracks ``local.env``,
+    which ``main``'s checkout holds as an ignored file."""
     cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
     bare, other = tmp_path / "origin.git", tmp_path / "other"
     _git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
@@ -293,6 +384,11 @@ def test_shared_fast_forward_refuses_before_it_touches_anything(tmp_path, monkey
     head = _gitout("rev-parse", "main", cwd=repo)
     _plant(repo, repo, "local.env")
     monkeypatch.setattr(worktree, "shared_integration_active", lambda cfg, entry: True)
+    return cfg, entry, repo, head
+
+
+def test_shared_fast_forward_refuses_before_it_touches_anything(tmp_path, monkeypatch, capsys):
+    cfg, entry, repo, head = _shared_behind(tmp_path, monkeypatch)
 
     with pytest.raises(typer.Exit):
         work_shared_land.sync_base(work, cfg, entry, "main")
@@ -300,6 +396,17 @@ def test_shared_fast_forward_refuses_before_it_touches_anything(tmp_path, monkey
     assert (repo / "local.env").read_text() == MINE
     assert _gitout("rev-parse", "main", cwd=repo) == head
     _named(_said(capsys), "local.env")
+
+
+def test_shared_fast_forward_keeps_a_file_that_appears_after_the_check(tmp_path, monkeypatch):
+    cfg, entry, repo, head = _shared_behind(tmp_path, monkeypatch)
+    monkeypatch.setattr(worktree, "merge_workspace_issue", lambda *args, **kwargs: "")
+
+    with pytest.raises(typer.Exit):
+        work_shared_land.sync_base(work, cfg, entry, "main")
+
+    assert (repo / "local.env").read_text() == MINE
+    assert _gitout("rev-parse", "main", cwd=repo) == head
 
 
 def test_refine_refuses_to_replay_over_a_file_an_earlier_commit_tracked(tmp_path, monkeypatch):

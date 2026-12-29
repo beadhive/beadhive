@@ -37,6 +37,15 @@ def _shown(path: str) -> str:
     return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
+def _repositories(main: Path, folder: str) -> list[str]:
+    """``folder`` and whatever below it is a git repository of its own."""
+    return [
+        Path(root).relative_to(main).as_posix()
+        for root, directories, files in os.walk(main / folder)
+        if ".git" in directories or ".git" in files
+    ]
+
+
 def operator_file_issue(
     main: Path,
     base: str,
@@ -44,10 +53,12 @@ def operator_file_issue(
     *,
     replay: bool = False,
     ignored_only: bool = False,
+    why: str = "untracked path collides with the incoming merge",
 ) -> str:
     """The untracked and ignored files of ``main`` that merging ``branch`` onto ``base`` would
-    overwrite, as a sentence; ``""`` for none. ``ignored_only`` leaves out what git does not
-    ignore.
+    overwrite, as a sentence that starts with ``why``; ``""`` for none. ``ignored_only`` leaves
+    out what git does not ignore, but never a repository a folder took a tracked file's place
+    with.
 
     What an ignored file holds does not matter: writing over it makes it a tracked file, which a
     later abort or reset removes."""
@@ -61,7 +72,17 @@ def operator_file_issue(
     listed = [git("ls-files", *options, "--directory", "-z") for options in listings]
     if any(result.returncode != 0 for result in listed):
         return f"cannot inspect operator files in {main}"
-    if not any((result.stdout or "").strip("\0") for result in listed):
+    # A tracked file or link that is now a folder: neither listing above names what the folder
+    # holds, so it is asked for by name.
+    deleted = git("diff-files", "--name-only", "--diff-filter=DT", "-z")  # T: now a repository
+    if deleted.returncode != 0:
+        return f"cannot inspect operator files in {main}"
+    replaced = [
+        path
+        for path in (deleted.stdout or "").split("\0")
+        if path and (main / path).is_dir() and not (main / path).is_symlink()
+    ]
+    if not replaced and not any((result.stdout or "").strip("\0") for result in listed):
         return ""
 
     base_tree = git("ls-tree", "-r", "-z", base)
@@ -107,6 +128,7 @@ def operator_file_issue(
         entries = [path for path in (result.stdout or "").split("\0") if path]
         opened = [path for path in entries if path.endswith("/") and reaches(path.rstrip("/"))]
         entries = [path for path in entries if not path.endswith("/")]
+        opened += [f"{path}/" for path in replaced]
         if opened:
             inside = git("--literal-pathspecs", "ls-files", *options, "-z", "--", *opened)
             if inside.returncode != 0:
@@ -120,13 +142,17 @@ def operator_file_issue(
     left_behind = (repositories & submodules(base_tree.stdout or "")) - incoming_paths
 
     collisions = sorted(
-        local
-        for local in (ignored if ignored_only else untracked | ignored)
-        if reaches(local, left_behind=left_behind)
+        {
+            local
+            for local in (ignored if ignored_only else untracked | ignored)
+            if reaches(local, left_behind=left_behind)
+        }
+        # A repository there is in no commit, ignored or not: a commit records its HEAD only.
+        | {path for folder in replaced for path in _repositories(main, folder)}
     )
     if collisions:
         return (
-            "untracked path collides with the incoming merge: "
+            f"{why}: "
             + ", ".join(
                 f"{_shown(local)} (ignored, so git status does not show it)"
                 if local in ignored

@@ -1818,16 +1818,30 @@ class _TierSeat:
     def held(self, path: str) -> bool:
         """Whether the untracked ``path`` was there before the merge."""
         before = self.before or frozenset()
-        return path in before or path.startswith(tuple(p for p in before if p.endswith("/")))
+        # itself, or a directory above it that was listed as one entry
+        return path in before or any(
+            path[: end + 1] in before for end, char in enumerate(path) if char == "/"
+        )
 
 
 def _untracked(workdir: Path) -> frozenset[str] | None:
-    """Every untracked path in ``workdir``, ignored or not; a directory git tracks nothing of is
-    one entry, with a slash at the end."""
+    """Every untracked file in ``workdir``, ignored or not. A directory that an ignore rule
+    matches, and a repository of its own, is one entry with a slash at the end. Any other
+    directory is listed file by file: one that holds only leftovers is not itself "there".
+    ``None`` when git cannot list them."""
     listed = git_reader(workdir)(
-        "ls-files", "--others", "--directory", "--no-empty-directory", "-z"
+        "status",
+        "--porcelain=v1",
+        "--ignored=matching",
+        "--untracked-files=all",
+        "--no-renames",
+        "-z",
     )
-    return frozenset(_nul_paths(listed.stdout)) if listed.returncode == 0 else None
+    if listed.returncode != 0:
+        return None
+    return frozenset(
+        record[3:] for record in _nul_paths(listed.stdout) if record[:2] in ("??", "!!")
+    )
 
 
 def _remove_made(seat: _TierSeat) -> None:
