@@ -800,3 +800,51 @@ def test_a_history_folder_that_cannot_be_listed_shares_nothing(gate, kind):
     folder.parent.mkdir(parents=True, exist_ok=True)
     folder.write_text("not a directory")
     assert "unreadable" in AttestedStore(gate.root).red_reported(tree, CMD_HASH, KEY)
+
+
+# ---- the readers beside the evaluator (bh-cm0sa6) ---------------------------------------------
+
+
+def _head_proven_but_for_unit(gate) -> tuple[str, dict]:
+    """A head whose ``unit`` has only a shared result (at the base) and ``docs`` a local green."""
+    gate.plant(gate.c0)
+    head = gate.docs("1")
+    cfg = gate.cfg()
+    gate.run(gate.c0, head, cfg)  # wires the resolver and the reader for the calls below
+    gate.record(head, 0, DOCS)
+    return head, cfg
+
+
+@pytest.mark.parametrize("target,needs", [(CONTAINER, None), ("main", UNIT)])
+def test_a_rerun_land_asks_the_shared_reader_at_its_own_column(gate, target, needs):
+    head, cfg = _head_proven_but_for_unit(gate)
+    before = gate.proofs()
+
+    found = selective_validation.unproven_command(
+        gate.entry,
+        cfg,
+        head_rev=head,
+        legacy_cmd="just check",
+        base_rev=gate.c0,
+        repo_path=str(gate.repo),
+        phase="merge",
+        target_ref=target,
+    )
+
+    assert found == needs
+    assert gate.proofs() == before
+
+
+@pytest.mark.parametrize("phase", ["release", "push-main"])
+def test_a_reader_that_publishes_reads_no_shared_result(gate, phase):
+    head, cfg = _head_proven_but_for_unit(gate)
+    cfg["work"]["gate"]["model"] = "keys"
+    cfg["work"]["attest"]["drift_check"] = "true"
+    gate.plant(head)  # accepted at the head's own tree as well
+
+    def proven() -> bool:
+        return selective_validation.attested_green(gate.entry, cfg, head, phase)
+
+    assert not proven()
+    gate.record(head, 0)  # the positive control: the same read over local verdicts
+    assert proven()

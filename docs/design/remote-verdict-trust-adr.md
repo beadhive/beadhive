@@ -3358,10 +3358,10 @@ integration branch. A host setting may require a local run of the remote keys on
 - **Step 1** (PE.1 to PE.3, and `share` in PE.7): built by `bh-fy971z`.
 - **Not built yet.** `finish` in `accept_at` (PE.4): built by `bh-op1a3u`. Runs sent at `submit`
   for the predicted merge tree (PE.4): built by `bh-l7z0dv`. The local run of the remote keys at
-  release (PE.6): built by `bh-wzlj6i`. The readers that ask the local ledger only (the release
-  predicate, the pre-push hook, `bh release await`): built by `bh-cm0sa6`. The report of the
-  PE.5 pairs: built by `bh-5la01g`. Until then `finish`, `union`, `postland`, `molecule`,
-  `finish-exact` and `release-exact` read as before.
+  release (PE.6): built by `bh-wzlj6i`. The report of the PE.5 pairs: built by `bh-5la01g`.
+  Until then `finish`, `union`, `postland`, `molecule`, `finish-exact` and `release-exact` read
+  as before.
+- **The other readers** (`bh-cm0sa6`) are listed below. None was changed.
 
 ### Step 1 as built
 
@@ -3386,3 +3386,27 @@ integration branch. A host setting may require a local run of the remote keys on
 - An older `bh` refuses the unknown `share` key, so the fleet reader guard floors it at 0.54.24:
   `bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
   release. It does not see every host's version, so upgrade them all first.
+
+### Who reads proof (`bh-cm0sa6`)
+
+Every place that decides whether a key is already proven, what it reads, and whether it should
+read a shared result. A reader "on `main`" reads at the `finish`, `finish-exact` or
+`release-exact` column, where PE.3 shares nothing.
+
+| Reader | Reads today | Shared results |
+|---|---|---|
+| The gate evaluator (`selective_validation.run`): `check`, `submit`, `bh work review --run`, a merge into an epic branch | the local ledger, then the accepted reader | **Yes**, since step 1: `review --run` of a bead or batch branch reads at the `submit` column. A review of an epic branch reads at `finish` and shares nothing |
+| `unproven_command`: a rerun of a land asking what still has to run | the evaluator itself, run dry | **Yes**, at the land's own column: an epic branch shares, `main` does not |
+| `bh release attest --if-needed` on a `keys` hive (the bump run), on `main` | runs the evaluator at `finish`, which decides which keys still run; when every key is then green, records the full command green | **No.** Sharing at `finish` would make the attest refuse, since `attested_green` reads local verdicts only, and the `push-main` hook would fall back to the full gate. This is why `bh-op1a3u` limits remote results to the merge of a bead |
+| `keys_on_record`: a filter over the older commits a landing held | local verdicts | No. It only spares a dry gate on an older commit; a miss proves the newest commit or runs. A pass would close beads, and it gains next to nothing |
+| `worktree_verify` and `land_proof`, for a gate that is one command | local verdict of the whole command | No. A shared result is of one key's command |
+| `attested_green` in the release predicate (`release preview`, the preflight, the bump's parent check), on `main` | local verdicts; the preflight's R also `release-exact` records (RX.3) | **Not decided**; stays as today until the operator decides. Publishing would rest on a result it does not rest on today |
+| The `push-main` hook (`check_push_main`, then `run_missing_keys`) and `just promote-staging` (`check_push_main`), on `main` | the same predicate and one local command verdict; the hook's missing keys run through the evaluator at `finish`, `promote-staging` runs none | **Not decided**, for the same reason; stays as today until the operator decides |
+| `bh release await`, on `main` | the same predicate and one local command verdict; B's `release-exact` records under RX.6 | **Not decided**; stays as today until the operator decides. Its answer is "safe to push" |
+| The release push and bump tree reads (RX.6, RX.7) | local verdicts and `release-exact` records, re-verified | No. The release's own rules on the exact commit stand |
+| The `finish-exact` re-verification of a molecule's finish | local verdicts and `finish-exact` records | No. It is the `finish-exact` column, where PE.3 shares nothing |
+| The catalog drift check, `work.always_run`, the carries of the local ledger | local runs only | No. They are local by definition, and a carried result is never a source |
+| `scripts/release_seed_rust.py` (after a release push) | the local ledger: it skips a tree `rust` already ran for | Not a gate |
+| The installed `pre-push` hook (`bh hive hook pre-push`) | the host lease, no verdict | Not a proof reader |
+| `bh doctor`, `scripts/github_pair_report.py` | records, to report them | Not a gate |
+| The Rust front end (`crates/`) | no verdict or attestation | Not a proof reader |
