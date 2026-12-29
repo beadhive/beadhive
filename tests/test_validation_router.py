@@ -184,6 +184,7 @@ def test_columns_config_and_router_order_agree():
     assert set(contracts.TRUST_ACCEPT_COLUMNS) == {
         "submit",
         "merge",
+        "finish",
         "finish-exact",
         "release-exact",
     }

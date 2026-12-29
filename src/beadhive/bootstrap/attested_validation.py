@@ -179,6 +179,7 @@ def trust_policy_for_hive(
     material: TrustMaterial | None = None,
     verifier_factory: VerifierFactory | None = None,
     record: bool = True,
+    lands_bead: bool = False,
 ) -> ConfiguredTrustPolicy:
     """The trust seam for ``entry``'s hive; it records into the hive's attested store when
     ``record`` and the hive has a validation root."""
@@ -202,6 +203,7 @@ def trust_policy_for_hive(
         problems=inputs.problems,
         recorder=recorder,
         shared_land=settings.shared_land,
+        lands_one_bead=lands_bead,
         **({"clock": clock} if clock is not None else {}),
     )
 
@@ -469,6 +471,7 @@ def reuse_filter(
     finish: FinishCandidate | None = None,
     release_commit: str | None = None,
     local_red: Callable[[str, str], str] | None = None,
+    lands_bead: bool = False,
 ) -> AttestedReuse | None:
     """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
 
@@ -481,7 +484,9 @@ def reuse_filter(
     the integration branch it is ``landing_boundary``'s ``candidate`` (row 1c), the filter reads
     only ``release-exact`` records (R2) and re-verifies them against R (R1).  A caller passing
     both ``finish`` and ``release_commit`` is refused: a gate has one candidate.
-    ``local_red`` is the caller's reader of local reds, required for sharing (Amendment PE)."""
+    ``local_red`` is the caller's reader of local reds, required for sharing (Amendment PE).
+    ``lands_bead`` says the gate is the merge of one bead (PE.4): without it nothing is read at
+    ``finish``, whatever ``accept_at`` lists."""
     if not isinstance(phase, str) or not isinstance(cfg, Mapping):
         return None
     if finish is not None and release_commit is not None:
@@ -492,7 +497,7 @@ def reuse_filter(
         integration_branch,
         candidate=finish.merge if finish is not None else release_commit,
     )
-    if not may_accept_at(cfg, boundary):
+    if not may_accept_at(cfg, boundary) or (boundary == "finish" and not lands_bead):
         return None
     hive = settings()
     if hive.validation_root is None:
@@ -505,6 +510,7 @@ def reuse_filter(
         material=material,
         verifier_factory=verifier_factory,
         record=False,
+        lands_bead=lands_bead,
     )
     if policy.problems:
         return None

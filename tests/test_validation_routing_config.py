@@ -182,11 +182,12 @@ def test_a_complete_routing_and_trust_config_validates_with_no_findings():
 # ---- trust ADR section 8: refusals -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
+@pytest.mark.parametrize("column", ["molecule", "union", "postland", "deploy"])
 def test_trust_refuses_a_column_outside_the_accept_columns(column):
     message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
     assert (
-        "accept_at" in message and "['submit', 'merge', 'finish-exact', 'release-exact']" in message
+        "accept_at" in message
+        and "['submit', 'merge', 'finish', 'finish-exact', 'release-exact']" in message
     )
     assert "refused at index [1]" in message
     assert "finish-exact" in message  # names a main-bound column
@@ -232,9 +233,9 @@ def test_accept_at_finish_exact_without_submit_names_submit():
     assert "finish-exact without submit" in message
 
 
-@pytest.mark.parametrize("column", ["finish", "molecule", "union", "postland", "deploy"])
+@pytest.mark.parametrize("column", ["molecule", "union", "postland", "deploy"])
 @pytest.mark.parametrize("field", ["accept_at", "shadow_at"])
-def test_finish_molecule_and_unknown_columns_stay_refused(field, column):
+def test_molecule_and_unknown_columns_stay_refused(field, column):
     message = _refused(ValidationTrustConfig, _trust(**{field: [column]}))
     assert field in message and "finish-exact" in message
 
@@ -1071,3 +1072,9 @@ def test_fence_mechanism_rule_is_the_port_name_rule():
     from beadhive.modules.work.domain import remote_validation
 
     assert config_contracts._MECHANISM_NAME_RE.pattern == remote_validation.NAME_PATTERN
+
+
+def test_accept_at_finish_without_submit_names_submit():
+    (message,) = _problems(accept_at=["finish"])
+    assert "finish without submit" in message
+    assert _problems(accept_at=["submit", "finish"]) == []
