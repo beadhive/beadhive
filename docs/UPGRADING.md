@@ -201,16 +201,17 @@ place of the first two commands below, and start it again after the copy.
 DATA=$({ bd dolt start || bd dolt status; } 2>&1 | sed -n 's/^ *Data: *//p')
 bd dolt stop
 bd dolt status
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
 ```
 
-The last command must say `not running`, `not reachable` or `embedded`. If it says `running`, do
-not go on.
+`bd dolt status` must say `not running`, `not reachable` or `embedded`. If it says `running`, or
+`ps` lists a server for this store (one in a container does not show there), do not go on.
 
 ```sh
 DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' .beads/metadata.json)
 BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
-mkdir "$BK" && cp -a .beads "$BK/beads" && cp -a "${DATA:?}" "$BK/data"
-test -d "$BK/data/$DB/.dolt" && echo "backup is complete" || echo "DO NOT GO ON: no database $DB"
+mkdir "$BK" && cp -a .beads "$BK/beads" && cp -a "${DATA:?}" "$BK/data" &&
+  test -d "$BK/data/${DB:?}/.dolt" && echo "backup is complete" || echo "DO NOT GO ON"
 ```
 
 Go on only after `backup is complete`. Keep that folder until you are sure of the upgrade, and
@@ -256,8 +257,14 @@ and `DATA` again, and go to the main checkout. Stop the server (or your own serv
 ```sh
 bd dolt stop
 bd dolt status                     # must not say "running"
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
+```
+
+A server in a container does not show in `ps`. Only when no server for this store is running:
+
+```sh
 mv .beads "${BK:?}/beads-upgraded" && cp -a "$BK/beads" .beads
-mv "${DATA:?}" "$BK/data-upgraded" && cp -a "$BK/data" "$DATA"
+mv "${DATA:?}" "${BK:?}/data-upgraded" && cp -a "$BK/data" "$DATA"
 ```
 
 Then put bd 1.3.x first on `PATH` again (with Homebrew, use the unpacked release from step 2),
@@ -284,19 +291,30 @@ one to go back. Going back takes every store back.
    ```sh
    STORES=(/path/to/first /path/to/second)
    BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
-   mkdir "$BK" && cp -a "${DATA:?}" "$BK/data"
+   COPIED=no
+   mkdir "$BK" && cp -a "${DATA:?}" "$BK/data" && COPIED=yes
    n=0
    for s in "${STORES[@]}"; do
      n=$((n+1))
      DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' "$s/.beads/metadata.json")
-     cp -a "$s/.beads" "$BK/beads-$n" && test -d "$BK/data/$DB/.dolt" &&
+     test $COPIED = yes && cp -a "$s/.beads" "$BK/beads-$n" && test -d "$BK/data/${DB:?}/.dolt" &&
        echo "backup is complete: $s" || echo "DO NOT GO ON: $s"
    done
    ```
 
+   Go on only when every store has printed `backup is complete`.
+
 3. Do steps 4 and 5 in each checkout.
 
-To go back, stop the server once, check it with `bd dolt status`, then:
+To go back, stop the server once and check that it is down:
+
+```sh
+bd dolt stop
+bd dolt status                     # must not say "running"
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
+```
+
+A server in a container does not show in `ps`. Only when no server for these stores is running:
 
 ```sh
 n=0
@@ -304,7 +322,7 @@ for s in "${STORES[@]}"; do
   n=$((n+1))
   mv "$s/.beads" "${BK:?}/upgraded-$n" && cp -a "$BK/beads-$n" "$s/.beads"
 done
-mv "${DATA:?}" "$BK/data-upgraded" && cp -a "$BK/data" "$DATA"
+mv "${DATA:?}" "${BK:?}/data-upgraded" && cp -a "$BK/data" "$DATA"
 ```
 
 Put bd 1.3.x back, run `bd dolt start` once, then `bd count` in each checkout, and
