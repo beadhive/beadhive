@@ -1132,7 +1132,7 @@ def _latest_entry(path: Path) -> tuple[Path, bytes | None]:
 # both hold its lock around what they do to the entries.
 
 #: Not an entry name. It exists only on a host that ran a refresh.
-REFRESH_EPOCH = ".refresh-epoch"
+REFRESH_EPOCH = "refresh-epoch"
 
 
 @dataclass
