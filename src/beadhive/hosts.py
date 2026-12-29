@@ -35,6 +35,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from ruamel.yaml import YAML
 
+from .adapters import userfile
 from .host_manifest_contracts import (
     DEPRECATED_ROLE_ALIASES as DEPRECATED_ROLE_ALIASES,
 )
@@ -113,7 +114,7 @@ def save(hq_dir: Path, manifest: HostManifest) -> Path:
     except DocumentValidationError as exc:
         raise ManifestError(str(exc)) from None
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(stream.getvalue())
+    userfile.write_text(p, stream.getvalue())
     return p
 
 

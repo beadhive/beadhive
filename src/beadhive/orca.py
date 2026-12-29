@@ -26,7 +26,6 @@ in mechanics. Orca stays a repo registry.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +33,7 @@ from pathlib import Path
 import typer
 
 from . import plugins, run
+from .adapters import userfile
 from .config_consumer_ports import plugin_settings as config
 from .identity import workspace_root
 
@@ -247,9 +247,7 @@ def fix_settings(cfg=None) -> bool:
     settings["autoRenameBranchFromWork"] = False
     data = {**data, "settings": settings}
 
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(data, indent=2))
-    os.replace(tmp, path)
+    userfile.write_text(path, json.dumps(data, indent=2))
     typer.echo(f"✓ orca: settings.autoRenameBranchFromWork set to false in {path}")
     return True
 

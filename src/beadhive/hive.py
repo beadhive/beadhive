@@ -13,11 +13,13 @@ import re
 import shutil
 import tempfile
 import tomllib
+from contextvars import ContextVar
 from pathlib import Path
 
 import typer
 
 from . import config, registry
+from .adapters import userfile
 from .identity import workspace_identity, workspace_root
 from .run import (  # noqa: F401 — re-exported as hive.run; onboard actions + tests patch this seam
     retry_on_index_lock,
@@ -100,7 +102,7 @@ def _ensure_agf_hint(path: Path, force: bool, flag: str) -> None:
     place); markers absent but file exists → append (preserves existing content)."""
     block = config.asset("AGF-hint.md").read_text().strip()
     if not path.exists():
-        path.write_text(block + "\n")
+        userfile.write_text(path, block + "\n")
         typer.echo(f"✓ {flag}: {path.name} (AGF hint)")
         return
     text = path.read_text()
@@ -108,11 +110,11 @@ def _ensure_agf_hint(path: Path, force: bool, flag: str) -> None:
         if not force:
             typer.echo(f"• {flag}: {path.name} AGF hint present — skipped (use -f to refresh)")
             return
-        path.write_text(_replace_agf_block(text, block))
+        userfile.write_text(path, _replace_agf_block(text, block))
         typer.echo(f"✓ {flag}: {path.name} AGF hint refreshed")
         return
     sep = "" if text.endswith("\n") else "\n"
-    path.write_text(text + sep + "\n" + block + "\n")
+    userfile.write_text(path, text + sep + "\n" + block + "\n")
     typer.echo(f"✓ {flag}: {path.name} AGF hint appended")
 
 
@@ -148,11 +150,30 @@ def _link_skills_claude(force=False, base=None):
         if not force:
             typer.echo("• --skills+--claude: .claude/skills exists — skipped (use -f)")
             return
-        if link.is_dir() and not link.is_symlink():
-            shutil.rmtree(link)
-        else:
+        if link.is_symlink():
             link.unlink()
+        else:
+            _replace_skills_with_link(base, link, want)
+            return
     link.symlink_to(want)
+    typer.echo("✓ --skills+--claude: .claude/skills -> ../skills")
+
+
+def _replace_skills_with_link(base: Path, link: Path, want: Path) -> None:
+    """Put the link where the user's own ``.claude/skills`` is, keeping theirs beside it."""
+    was_ignored = (
+        run(["git", "check-ignore", "-q", ".claude/skills"], cwd=str(base), check=False).returncode
+        == 0
+    )
+    aside = userfile.move_aside(link)
+    try:
+        link.symlink_to(want)
+    except OSError:
+        os.rename(aside, link)
+        raise
+    if was_ignored:  # theirs was kept out of git: the new name must stay out too
+        _git_exclude(f".claude/{aside.name}", base)
+    typer.echo(f"• --skills+--claude: your .claude/skills moved to {aside} (nothing deleted)")
     typer.echo("✓ --skills+--claude: .claude/skills -> ../skills")
 
 
@@ -167,7 +188,7 @@ def _install_agents_claude(force=False, base=None):
         if target.exists() and not force:
             skipped.append(agent.name)
             continue
-        shutil.copy(agent, target)
+        userfile.copy(agent, target)
         added.append(agent.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
@@ -273,7 +294,7 @@ def _install_claude_settings(base=None):
     addon = json.loads(config.asset("claude-settings.json").read_text())
     settings = base / ".claude/settings.json"
     merged = _deep_merge(json.loads(settings.read_text()), addon) if settings.exists() else addon
-    settings.write_text(json.dumps(merged, indent=2) + "\n")
+    userfile.write_text(settings, json.dumps(merged, indent=2) + "\n")
     typer.echo("✓ --claude: .claude/settings.json (SessionStart hook + bd-remember deny)")
 
 
@@ -290,7 +311,7 @@ def _install_opencode_config(base=None):
     addon = json.loads(config.asset("opencode.json").read_text())
     settings = base / "opencode.json"
     merged = _deep_merge(json.loads(settings.read_text()), addon) if settings.exists() else addon
-    settings.write_text(json.dumps(merged, indent=2) + "\n")
+    userfile.write_text(settings, json.dumps(merged, indent=2) + "\n")
     typer.echo("✓ --opencode: opencode.json (bh MCP server)")
 
 
@@ -348,7 +369,7 @@ def _install_agents_opencode(force=False, base=None):
         if target.exists() and not force:
             skipped.append(agent.name)
             continue
-        target.write_text(_translate_agent_md(agent.read_text()))
+        userfile.write_text(target, _translate_agent_md(agent.read_text()))
         added.append(agent.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
@@ -391,7 +412,7 @@ def _install_bd_steer_opencode(force=False, base=None):
     if dst.exists() and not force:
         typer.echo(f"✓ --opencode: .opencode/plugins/{_BD_STEER_ASSET} (kept)")
         return
-    dst.write_text(src.read_text())
+    userfile.write_text(dst, src.read_text())
     typer.echo(f"✓ --opencode: .opencode/plugins/{_BD_STEER_ASSET} (bd-steer)")
 
 
@@ -670,7 +691,7 @@ def _remove_stealth_exclude(base=None) -> bool:
     ]
     if kept == lines:
         return False
-    exclude.write_text("\n".join(kept) + ("\n" if kept else ""))
+    userfile.write_text(exclude, "\n".join(kept) + ("\n" if kept else ""))
     return True
 
 
@@ -687,7 +708,7 @@ def _ensure_stealth_exclude(base=None) -> bool:
     exclude.parent.mkdir(parents=True, exist_ok=True)
     existing = exclude.read_text() if exclude.exists() else ""
     sep = "" if not existing or existing.endswith("\n") else "\n"
-    exclude.write_text(existing + sep + "\n# Beads fork protection (bd init)\n.beads/\n")
+    userfile.write_text(exclude, existing + sep + "\n# Beads fork protection (bd init)\n.beads/\n")
     return True
 
 
@@ -745,7 +766,7 @@ def _ensure_export_exclude(base=None) -> bool:
     existing = exclude.read_text() if exclude.exists() else ""
     sep = "" if not existing or existing.endswith("\n") else "\n"
     block = "\n# Beads JSONL exports (Dolt is authoritative)\n/.beads/*.jsonl\n"
-    exclude.write_text(existing + sep + block)
+    userfile.write_text(exclude, existing + sep + block)
     return True
 
 
@@ -765,7 +786,7 @@ def _ensure_gate_lock_exclude(base=None) -> bool:
     exclude.parent.mkdir(parents=True, exist_ok=True)
     existing = exclude.read_text() if exclude.exists() else ""
     sep = "" if not existing or existing.endswith("\n") else "\n"
-    exclude.write_text(existing + sep + f"# Beads gate lock (bd)\n{_GATE_LOCK_PATTERN}\n")
+    userfile.write_text(exclude, existing + sep + f"# Beads gate lock (bd)\n{_GATE_LOCK_PATTERN}\n")
     return True
 
 
@@ -825,14 +846,14 @@ def _relocate_bd_gitignore(base=None) -> bool:
     while kept and not kept[-1].strip():
         kept.pop()
     if kept:
-        gi.write_text("\n".join(kept) + "\n")
+        userfile.write_text(gi, "\n".join(kept) + "\n")
     else:
         gi.unlink()
     exclude = base / ".git/info/exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     existing = exclude.read_text() if exclude.exists() else ""
     sep = "" if not existing or existing.endswith("\n") else "\n"
-    exclude.write_text(existing + sep + "\n" + "\n".join(block) + "\n")
+    userfile.write_text(exclude, existing + sep + "\n" + "\n".join(block) + "\n")
     return True
 
 
@@ -854,7 +875,7 @@ def _ensure_bd_backup_gitignored(base=None) -> bool:
         if not additions:
             return False
         separator = "" if not existing or existing.endswith("\n") else "\n"
-        gitignore.write_text(existing + separator + "\n".join(additions) + "\n")
+        userfile.write_text(gitignore, existing + separator + "\n".join(additions) + "\n")
         return True
 
     exclude = base / ".git/info/exclude"
@@ -870,7 +891,7 @@ def _ensure_bd_backup_gitignored(base=None) -> bool:
     block = "# bd Dolt backup stores (bh-eu0oi)\n" + "\n".join(additions) + "\n"
     if existing:
         block = "\n" + block
-    exclude.write_text(existing + separator + block)
+    userfile.write_text(exclude, existing + separator + block)
     return True
 
 
@@ -888,6 +909,44 @@ def restore_tracked_beads(base=None) -> None:
     base = _base(base)
     if _tracked_beads_files(base):
         run(["git", "checkout", "--", ".beads"], cwd=str(base), check=False, capture=True)
+
+
+#: What ``.beads`` held before the running store setup (:func:`keeping_beads`): every path, and
+#: the bytes of the two files a setup rewrites in place.
+_BEADS_BEFORE: ContextVar[tuple[frozenset[Path], dict[Path, bytes]] | None] = ContextVar(
+    "beads_before", default=None
+)
+
+
+@contextlib.contextmanager
+def keeping_beads(base=None):
+    """While open, :func:`cleanup_failed_bd_init` keeps what ``.beads`` already holds."""
+    beads = _base(base) / ".beads"
+    before = None
+    if beads.is_dir():
+        rewritten = (beads / "config.yaml", beads / "metadata.json")
+        before = (
+            frozenset(beads.rglob("*")),
+            {p: p.read_bytes() for p in rewritten if p.is_file()},
+        )
+    token = _BEADS_BEFORE.set(before)
+    try:
+        yield
+    finally:
+        _BEADS_BEFORE.reset(token)
+
+
+def _remove_added(beads: Path, before: frozenset[Path]) -> None:
+    for root, dirs, files in os.walk(beads, topdown=False):
+        for name in (*files, *dirs):
+            path = Path(root) / name
+            if path in before:
+                continue
+            with contextlib.suppress(OSError):
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()
+                else:
+                    path.unlink()
 
 
 def cleanup_failed_bd_init(base=None) -> None:
@@ -913,19 +972,29 @@ def cleanup_failed_bd_init(base=None) -> None:
     can't hold this precondition needs a fundamentally different mechanism (see bh-c1bu),
     not a guard bolted onto this one.
 
+    The one exception to the precondition is a caller inside :func:`keeping_beads` (checked-out
+    scaffolding without its store): only what was added since is removed.
+
     Removes `.beads/` outright and relocates/deletes bd's stray tracked `.gitignore` block
     via `_relocate_bd_gitignore` (handles both shapes: a `.gitignore` bd created outright,
     and a block appended to one that already existed)."""
     base = _base(base)
     beads_dir = base / ".beads"
+    before = _BEADS_BEFORE.get()
     if _tracked_beads_files(base):
         # A furnished hive's checkout TRACKS `.beads/` scaffolding (bh-ky918): the precondition
         # above does not hold for those files, so restore them and drop only untracked debris.
         restore_tracked_beads(base)
         run(["git", "clean", "-fdq", "--", ".beads"], cwd=str(base), check=False, capture=True)
-        return
-    if beads_dir.exists():
+    elif before is not None:
+        _remove_added(beads_dir, before[0])
+    elif beads_dir.exists():
         shutil.rmtree(beads_dir, ignore_errors=True)
+    for path, data in (before[1] if before else {}).items():
+        if not path.is_file() or path.read_bytes() != data:
+            userfile.write_bytes(path, data)
+    if _tracked_beads_files(base):
+        return
     _relocate_bd_gitignore(base)
 
 
@@ -1031,7 +1100,7 @@ def _install_sandbox_grant(cfg, provider: str, org: str, repo: str, base=None) -
     existing = json.loads(f.read_text()) if f.exists() else {}
     subtree = _sandbox_subtree(cfg, provider, org, repo)
     merged = _merge_sandbox_grant(existing, subtree, f"{provider}/{org}/{repo}")
-    f.write_text(json.dumps(merged, indent=2) + "\n")
+    userfile.write_text(f, json.dumps(merged, indent=2) + "\n")
     _git_exclude(".claude/settings.local.json", base)
     typer.echo(f"✓ --claude: sandbox grant → .claude/settings.local.json ({subtree})")
 
@@ -1082,7 +1151,7 @@ def _install_global_sandbox_grant(cfg) -> None:
     existing = json.loads(f.read_text()) if f.exists() else {}
     root = _global_sandbox_root(cfg)
     merged = _merge_global_sandbox_grant(existing, root)
-    f.write_text(json.dumps(merged, indent=2) + "\n")
+    userfile.write_text(f, json.dumps(merged, indent=2) + "\n")
     typer.echo(f"✓ --claude --global: sandbox grant → {f} ({root})")
 
 
@@ -1231,7 +1300,7 @@ def _write_codex_grant_block(f: Path, value: str, replace_fn, label: str) -> boo
     else:
         sep = "" if not text or text.endswith("\n") else "\n"
         new_text = text + sep + ("\n" if text else "") + block
-    f.write_text(new_text if new_text.endswith("\n") else new_text + "\n")
+    userfile.write_text(f, new_text if new_text.endswith("\n") else new_text + "\n")
     return True
 
 

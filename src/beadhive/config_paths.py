@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 import tempfile
 from importlib.resources import files
@@ -17,6 +16,8 @@ from pathlib import Path
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .adapters import userfile
 
 
 class Env(BaseSettings):
@@ -483,7 +484,7 @@ def scaffold_home(api, force: bool = False, dry_run: bool = False) -> list[tuple
         elif dry_run:
             results.append((dst, True))
         else:
-            shutil.copy(src, dst)
+            userfile.copy(src, dst)
             results.append((dst, True))
     results.append((host.path(), (not host.path().exists()) if dry_run else host.mint_if_needed()))
     return results

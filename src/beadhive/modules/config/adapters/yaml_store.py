@@ -86,6 +86,7 @@ class RoundTripYamlStore:
     def save_path(self, document: Mapping[str, Any], path: Path) -> None:
         """Replace *path* atomically; a failed dump never truncates live bytes."""
 
+        path = Path(os.path.realpath(path))  # a linked config stays a link
         path.parent.mkdir(parents=True, exist_ok=True)
         mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
         temporary: str | None = None

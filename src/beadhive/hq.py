@@ -60,7 +60,7 @@ from . import (
     safety,
     store_locator,
 )
-from .adapters import bd_store_selectors
+from .adapters import bd_store_selectors, userfile
 from .bd import err_line
 from .bd import run as run_bd
 from .beadyard_identity_file import create_identity
@@ -1666,13 +1666,13 @@ def scaffold_layout(hq_dir: Path, cfg: dict) -> list[Path]:
         validate_document("allowed_signers", signers_content)
     written: list[Path] = []
     if not fleet.exists():
-        fleet.write_text(fleet_content)
+        userfile.write_text(fleet, fleet_content)
         written.append(fleet)
     if not workspace.exists():
-        workspace.write_text(workspace_content)
+        userfile.write_text(workspace, workspace_content)
         written.append(workspace)
     if not signers.exists():
-        signers.write_text(signers_content)
+        userfile.write_text(signers, signers_content)
         written.append(signers)
     hosts = hq_dir / "hosts"
     hosts.mkdir(exist_ok=True)

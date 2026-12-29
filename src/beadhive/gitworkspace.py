@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .adapters import userfile
 from .identity import workspace_root
 from .modules.config.adapters.workspace_selection import (
     external_configs as _external_configs,
@@ -318,7 +319,7 @@ def ensure_seeded(root) -> bool:
     root.mkdir(parents=True, exist_ok=True)
     if is_seeded(root):
         return created
-    (root / "workspace.toml").write_text(_SEED_TOML)
+    userfile.write_text(root / "workspace.toml", _SEED_TOML)
     return True
 
 

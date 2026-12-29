@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config, host
+from .adapters import userfile
 from .run import run
 
 GIT_TIMEOUT = 10.0  # local `git config` reads/writes only — bounded, never a remote round trip
@@ -183,7 +184,7 @@ def enroll_signer(email: str, key_reference: str, *, dry_run: bool = False) -> F
         )
     )
     body = existing if (not existing or existing.endswith("\n")) else existing + "\n"
-    target.write_text(f"{header}{body}{email} {material}\n")
+    userfile.write_text(target, f"{header}{body}{email} {material}\n")
     return Fill(ALLOWED_SIGNERS, str(target), SET, f"enrolled this host's key as {email}")
 
 

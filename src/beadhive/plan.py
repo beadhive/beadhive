@@ -13,6 +13,7 @@ Test seam: this module shells out to **`bd` only** (via `_bd`); tests patch
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from . import (
     validate,
     work_logic,
 )
+from .adapters import userfile
 from .identity import resolve_actor, workspace_identity
 
 app = typer.Typer(no_args_is_help=True, help="Plan a molecule → swarm (planning plane).")
@@ -313,8 +315,9 @@ def _save_spec(data: dict, path: str) -> None:
     """Write the (normalized) spec to `path` for audit, via the molecule YAML round-tripper."""
     p = Path(path).expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("w") as f:
-        molecule._yaml.dump(data, f)
+    buffer = io.StringIO()
+    molecule._yaml.dump(data, buffer)
+    userfile.write_text(p, buffer.getvalue())
     typer.echo(f"saved spec → {p}")
 
 

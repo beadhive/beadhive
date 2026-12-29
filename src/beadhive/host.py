@@ -25,6 +25,7 @@ references its OWN key, and only the PUBLIC half is ever read or published.
 
 from __future__ import annotations
 
+import io
 import socket
 import threading
 import uuid
@@ -33,6 +34,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from . import config
+from .adapters import userfile
 from .run import run
 
 # Same round-trip settings as config.py's writer — plain 2-key file, but consistent style.
@@ -150,9 +152,15 @@ def mint_if_needed() -> bool:
         "label": _default_label(),
         "signing_key": discover_signing_key(),
     }
-    with _yaml_lock, p.open("w") as f:
-        _yaml.dump(data, f)
+    _write(p, data)
     return True
+
+
+def _write(p: Path, data) -> None:
+    buffer = io.StringIO()
+    with _yaml_lock:
+        _yaml.dump(data, buffer)
+    userfile.write_text(p, buffer.getvalue())
 
 
 def ensure_signing_key() -> str:
@@ -175,8 +183,7 @@ def ensure_signing_key() -> str:
     if not found:
         return ""
     data["signing_key"] = found
-    with _yaml_lock, p.open("w") as f:
-        _yaml.dump(data, f)
+    _write(p, data)
     return found
 
 

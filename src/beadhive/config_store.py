@@ -1664,7 +1664,7 @@ def save_host_legacy_migration(api, data, *, original_bytes: bytes) -> None:
 
 def _restore_host_bytes(api, original: bytes, *, written: bytes) -> None:
     """Restore the exact prior HOST carrier only if our own write still owns it."""
-    path = api.config_path()
+    path = Path(os.path.realpath(api.config_path()))  # keep a linked HOST linked
     if path.read_bytes() != written:
         raise api.ConfigError("HOST changed during selector readback; manual recovery required")
     old_mode = path.stat().st_mode & 0o777
@@ -1835,7 +1835,7 @@ def save_host_after_verified_export(api, data, receipt, mirror_plan) -> None:
             # A post-save failure restores the original selected SQL bootstrap.
             # The external writer freeze is still required across this boundary.
             if api.config_path().read_bytes() != original_bytes:
-                path = api.config_path()
+                path = Path(os.path.realpath(api.config_path()))
                 old_mode = path.stat().st_mode & 0o777
                 temporary = None
                 try:

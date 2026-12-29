@@ -158,6 +158,7 @@ import typer
 
 from . import bd as bd_mod
 from . import bd_version, config, dolt_health, engine, registry, store_locator
+from .adapters import userfile
 from .bd import err_line
 from .hq import BackupPlan, BackupTarget  # the shared shape (bh-areg.1's precedent), not redrawn
 from .run import run
@@ -627,7 +628,7 @@ def _fix_metadata_dolt_mode(hive_dir: Path, mode: str = "server") -> None:
     path = _metadata_path(hive_dir)
     data = _read_metadata(hive_dir)
     data["dolt_mode"] = mode
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    userfile.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def _read_dolt_database(hive_dir: Path) -> str:
@@ -649,7 +650,7 @@ def _set_dolt_database(hive_dir: Path, name: str) -> None:
     path = _metadata_path(hive_dir)
     data = _read_metadata(hive_dir)
     data["dolt_database"] = name
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    userfile.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def _persist_shared_server_config(hive_dir: Path, actor: str) -> None:
@@ -700,7 +701,7 @@ def _ensure_gitignore_pattern(hive_dir: Path, pattern: str, *, anchor: str = "")
         return False
     insert_at = (lines.index(anchor) + 1) if anchor and anchor in lines else len(lines)
     lines.insert(insert_at, pattern)
-    (hive_dir / ".beads" / ".gitignore").write_text("\n".join(lines) + "\n")
+    userfile.write_text(hive_dir / ".beads" / ".gitignore", "\n".join(lines) + "\n")
     return True
 
 

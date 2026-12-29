@@ -50,6 +50,7 @@ from pydantic import ValidationError
 from ruamel.yaml import YAML
 
 from . import dolt_health
+from .adapters import userfile
 from .hive_schema_contracts import HiveSchemaRecord
 
 _yaml = YAML()
@@ -108,7 +109,7 @@ def save(hq_dir: Path, record: HiveSchemaRecord) -> Path:
     except DocumentValidationError as exc:
         raise ManifestError(str(exc)) from None
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(stream.getvalue())
+    userfile.write_text(p, stream.getvalue())
     return p
 
 

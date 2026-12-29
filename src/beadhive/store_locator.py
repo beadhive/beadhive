@@ -41,6 +41,8 @@ import json
 import os
 from pathlib import Path
 
+from .adapters import userfile
+
 # The store's own directory name under `.beads/` for bd's legacy embedded engine (bh-u562.1,
 # finding 8) — NOT shared with owned mode's sibling `.beads/dolt/`.
 EMBEDDED_STORE_NAME = "embeddeddolt"
@@ -288,7 +290,7 @@ def ensure_server_mode_persisted(hive_dir: Path) -> bool:
         return False
     data = _read_metadata(hive_dir)
     data["dolt_mode"] = "server"
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    userfile.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     return True
 
 
@@ -311,5 +313,5 @@ def ensure_server_database_persisted(hive_dir: Path, database: str) -> bool:
         return False
     data = _read_metadata(hive_dir)
     data[SERVER_DATABASE_KEY] = database
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    userfile.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     return True

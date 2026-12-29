@@ -1,0 +1,436 @@
+"""Setup and onboarding never delete or empty files the user already had (bh-5kbyhv).
+
+Planted repositories and homes only; the disk faults are injected, the clock is pinned and no
+bd is run.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import stat
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from beadhive import engine, hive, home_migration, hub, onboard, registry, safety
+from beadhive.adapters import userfile
+from beadhive.cli import app
+from beadhive.modules.config.adapters.yaml_store import RoundTripYamlStore
+from beadhive.modules.config.contracts import DoltRemoteDescriptor
+from beadhive.modules.config.domain.ports import ConfigScope
+from harness.world import git
+from test_onboard_hq_remote import URL, FakeEngine, _cfg, _ctx, wired  # noqa: F401
+
+REAL_CLEANUP = hive.cleanup_failed_bd_init  # the `wired` fixture swaps in a recorder
+MINE = "dummy-only-copy\n"
+STAMP = "bak-20260102-030405"
+
+
+@pytest.fixture(autouse=True)
+def pinned_clock(monkeypatch):
+    monkeypatch.setattr(userfile, "_now", lambda: datetime(2026, 1, 2, 3, 4, 5))
+
+
+def _full_disk(monkeypatch):
+    """Both shapes of a write that cannot finish: an in-place one is left empty (as the kernel
+    leaves a truncated file), a replace never happens."""
+
+    def truncate_then_fail(self, *args, **kwargs):
+        with self.open("w"):
+            pass
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", truncate_then_fail)
+    monkeypatch.setattr(os, "fsync", fail)
+
+
+def _linked(tmp_path, name, content, mode=0o640):
+    """``tmp_path/h/<name>`` as a symlink to a dotfiles copy with its own mode."""
+    real = tmp_path / "dotfiles" / Path(name).name
+    real.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text(content)
+    real.chmod(mode)
+    link = tmp_path / "h" / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    return link, real
+
+
+# ---- a write that cannot finish leaves the old file --------------------------
+
+WRITERS = {
+    ".claude/settings.json": lambda base: hive._install_claude_settings(base),
+    "opencode.json": lambda base: hive._install_opencode_config(base),
+    "CLAUDE.md": lambda base: hive._ensure_agf_hint(base / "CLAUDE.md", False, "--claude"),
+}
+
+
+@pytest.mark.parametrize("name", WRITERS)
+def test_full_disk_leaves_the_old_settings_whole(tmp_path, monkeypatch, name):
+    link, real = _linked(tmp_path, name, '{"mine": 1}')
+    _full_disk(monkeypatch)
+    with pytest.raises(OSError, match="No space"):
+        WRITERS[name](tmp_path / "h")
+    assert real.read_bytes() == b'{"mine": 1}'
+    assert link.is_symlink()
+    assert [p.name for p in real.parent.iterdir()] == [real.name]  # no temporary left
+
+
+@pytest.mark.parametrize("name", WRITERS)
+def test_writers_keep_mode_and_link(tmp_path, name):
+    link, real = _linked(tmp_path, name, '{"mine": 1}')
+    WRITERS[name](tmp_path / "h")
+    assert link.is_symlink() and link.resolve() == real
+    assert stat.S_IMODE(real.stat().st_mode) == 0o640
+    assert "mine" in real.read_text() and real.read_text() != '{"mine": 1}'
+
+
+def test_config_save_keeps_a_linked_config_linked(tmp_path):
+    link, real = _linked(tmp_path, "config.yaml", "providers: []\n", 0o600)
+    RoundTripYamlStore(path_for=lambda scope: link).save_document(
+        ConfigScope.HOST, {"providers": ["github"]}
+    )
+    assert link.is_symlink() and "github" in real.read_text()
+    assert stat.S_IMODE(real.stat().st_mode) == 0o600
+
+
+def test_new_file_gets_the_umask_mode_and_read_only_is_refused(tmp_path):
+    fresh, plain = tmp_path / "new.json", tmp_path / "plain.json"
+    plain.write_text("x")
+    userfile.write_text(fresh, "x")
+    assert fresh.stat().st_mode == plain.stat().st_mode
+    fresh.chmod(0o400)
+    if os.getuid() != 0:
+        with pytest.raises(PermissionError):
+            userfile.write_text(fresh, "y")
+        assert fresh.read_text() == "x"
+
+
+def test_cli_hive_init_on_a_full_disk_keeps_claude_settings(world, monkeypatch):
+    repo = _hive(world)
+    settings = repo / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"mine": 1}')
+    _fail_replace_of(monkeypatch, "settings.json")
+    result = CliRunner().invoke(app, ["hive", "init", "--claude"])
+    assert result.exit_code != 0, result.output
+    assert settings.read_text() == '{"mine": 1}'
+
+
+def _fail_replace_of(monkeypatch, name):
+    real_replace, real_write = os.replace, Path.write_text
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(destination).name == name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_replace(source, destination, *args, **kwargs)
+
+    def write_text(self, data, *args, **kwargs):
+        if self.name == name:
+            with self.open("w"):
+                pass
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+# ---- a config-less ~/.beadhive is moved aside ---------------------------------
+
+
+def _homes(tmp_path, monkeypatch):
+    old, new = tmp_path / ".ws", tmp_path / ".beadhive"
+    old.mkdir()
+    (old / "config.yaml").write_text("providers: [github]\n")
+    (new / "backups").mkdir(parents=True)
+    (new / "host.yaml").write_text(MINE)
+    (new / "backups" / "only.jsonl").write_text(MINE)
+    # Only what the move itself reads: the follow-up repairs are best-effort and not under test.
+    settings = SimpleNamespace(
+        _DEFAULT_HOME_OLD=old,
+        _DEFAULT_HOME_NEW=new,
+        _env=lambda name: None,
+        BINARY_ALIAS="bh",
+    )
+    monkeypatch.setattr(home_migration, "config", settings)
+    return old, new
+
+
+def test_stray_new_home_is_moved_aside_never_deleted(tmp_path, monkeypatch, capsys):
+    old, new = _homes(tmp_path, monkeypatch)
+    (tmp_path / f".beadhive.{STAMP}").mkdir()  # the name is already taken
+    home_migration.migrate_home_if_needed()
+    aside = tmp_path / f".beadhive.{STAMP}-2"
+    assert (aside / "host.yaml").read_text() == MINE
+    assert (aside / "backups" / "only.jsonl").read_text() == MINE
+    assert (new / "config.yaml").exists() and not old.exists()
+    assert str(aside) in capsys.readouterr().err
+
+
+def test_failed_aside_move_leaves_both_homes(tmp_path, monkeypatch, capsys):
+    old, new = _homes(tmp_path, monkeypatch)
+
+    def busy(*args, **kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    monkeypatch.setattr(os, "rename", busy)
+    home_migration.migrate_home_if_needed()
+    assert (old / "config.yaml").exists() and (new / "host.yaml").read_text() == MINE
+    assert "could not move" in capsys.readouterr().err
+
+
+def test_failed_migration_puts_the_stray_home_back(tmp_path, monkeypatch):
+    old, new = _homes(tmp_path, monkeypatch)
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(home_migration.shutil, "move", refuse)
+    with pytest.raises(PermissionError):
+        home_migration.migrate_home_if_needed()
+    assert (old / "config.yaml").exists() and (new / "host.yaml").read_text() == MINE
+    assert not list(tmp_path.glob(".beadhive.bak-*"))
+
+
+def test_cli_first_run_keeps_the_stray_home(tmp_path):
+    """A real process with its own HOME and no BH_HOME: the path every first `bh` run takes."""
+    home = tmp_path / "home"
+    (home / ".ws").mkdir(parents=True)
+    (home / ".ws" / "config.yaml").write_text("providers: [github]\n")
+    (home / ".beadhive").mkdir()
+    (home / ".beadhive" / "host.yaml").write_text(MINE)
+    env = {
+        "HOME": str(home),
+        "PATH": os.environ["PATH"],
+        "BEADS_DIR": str(tmp_path / "beads"),
+        "GIT_WORKSPACE": str(tmp_path / "workspace"),
+    }
+    done = subprocess.run(
+        [sys.executable, "-m", "beadhive", "config", "path"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    (aside,) = home.glob(".beadhive.bak-*")
+    assert (aside / "host.yaml").read_text() == MINE, done.stderr
+    assert str(aside) in done.stderr and str(aside) not in done.stdout
+
+
+# ---- the user's .claude/skills is moved aside ---------------------------------
+
+
+def _own_skill(base):
+    mine = base / ".claude" / "skills" / "my-own" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text(MINE)
+    return mine
+
+
+def test_force_moves_a_real_skills_folder_aside(tmp_path, capsys):
+    _own_skill(tmp_path)
+    hive._link_skills_claude(True, tmp_path)
+    aside = tmp_path / ".claude" / f"skills.{STAMP}"
+    assert (tmp_path / ".claude" / "skills").is_symlink()
+    assert (aside / "my-own" / "SKILL.md").read_text() == MINE
+    assert str(aside) in capsys.readouterr().out
+
+
+def test_link_failure_leaves_the_skills_folder_in_place(tmp_path, monkeypatch):
+    mine = _own_skill(tmp_path)
+
+    def no_links(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "symlink_to", no_links)
+    with pytest.raises(PermissionError):
+        hive._link_skills_claude(True, tmp_path)
+    assert mine.read_text() == MINE
+
+
+def test_cli_init_force_keeps_the_skills_folder_out_of_git_if_it_was(world, monkeypatch):
+    repo = _hive(world)
+    mine = _own_skill(repo)
+    (repo / ".git" / "info" / "exclude").write_text(".claude/skills/\n")
+    # `.claude/skills` is linked in copy mode only; the bundled defs are not in a checkout.
+    world.cfg_path.write_text(world.cfg_path.read_text() + "claude:\n  source: copy\n")
+    monkeypatch.setattr(onboard, "_do_claude", lambda ctx: None)
+    monkeypatch.setattr(onboard, "_do_skills", _link_only)
+    result = CliRunner().invoke(app, ["hive", "init", "--claude", "--skills", "-f"])
+    assert result.exit_code == 0, result.output
+    aside = repo / ".claude" / f"skills.{STAMP}"
+    assert (aside / "my-own" / "SKILL.md").read_text() == MINE and not mine.is_symlink()
+    assert str(aside.name) in result.output
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "-uall"], cwd=repo, capture_output=True, text=True
+    )
+    assert STAMP not in status.stdout
+
+
+def _link_only(ctx):
+    hive._link_skills_claude(ctx.force, ctx.base)
+
+
+# ---- uncommitted .beads changes refuse; a failure keeps what was there ---------
+
+
+@pytest.fixture(autouse=True)
+def no_bd(monkeypatch):
+    monkeypatch.setattr(onboard, "_configure_auto_export", lambda ctx: None)
+    monkeypatch.setattr(registry, "classify", lambda *a, **k: "personal-or-prototype")
+    monkeypatch.setattr(registry, "has_push_access", lambda *a, **k: True)
+
+
+def _hive(world, *, beads=()):
+    """A committed hive repo under $GIT_WORKSPACE (the process cwd), tracking ``beads``."""
+    repo = world.ws_root / "github" / "acme" / "widget"
+    (repo / ".beads").mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "t@ws.dev", cwd=repo)
+    git("config", "user.name", "T", cwd=repo)
+    (repo / "README.md").write_text("hi\n")
+    for name in beads:
+        (repo / ".beads" / name).write_text("committed\n")
+    git("add", "-A", "-f", ".", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    world.chdir(repo)
+    return repo
+
+
+@pytest.mark.parametrize("verb", [["init"], ["onboard", "github/acme/widget"]])
+def test_cli_refuses_uncommitted_beads_before_touching_anything(world, verb):
+    repo = _hive(world, beads=("config.yaml",))
+    (repo / ".beads" / "config.yaml").write_text(MINE)
+    (repo / ".beads" / "notes.txt").write_text(MINE)
+    result = CliRunner().invoke(app, ["hive", *verb])
+    assert result.exit_code == 1, result.output
+    for text in (".beads/config.yaml", ".beads/notes.txt", "commit them, or move them"):
+        assert text in result.output
+    assert (repo / ".beads" / "config.yaml").read_text() == MINE
+    assert (repo / ".beads" / "notes.txt").read_text() == MINE
+    assert not (repo / ".beads" / ".gitignore").exists()
+    assert "registered" not in result.output
+
+
+def test_cli_clean_beads_prints_no_extra_check(world):
+    _hive(world, beads=("config.yaml",))
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert result.exit_code == 0, result.output
+    assert "beads-uncommitted" not in result.output
+
+
+def test_derived_exports_do_not_refuse(world):
+    repo = _hive(world, beads=("issues.jsonl",))
+    (repo / ".beads" / "issues.jsonl").write_text("exported\n")
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert result.exit_code == 0, result.output
+
+
+def test_a_second_try_is_not_refused_over_bhs_own_leftovers(world, monkeypatch):
+    repo = _hive(world, beads=(".gitignore",))
+    real_register = registry.register
+
+    def boom(*args, **kwargs):
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(registry, "register", boom)
+    assert CliRunner().invoke(app, ["hive", "init"]).exit_code == 1
+    assert "backup/" in (repo / ".beads" / ".gitignore").read_text()  # bh's, uncommitted
+    monkeypatch.setattr(registry, "register", real_register)
+    retry = CliRunner().invoke(app, ["hive", "init"])
+    assert retry.exit_code == 0, retry.output
+
+    (repo / ".beads" / ".gitignore").write_text(MINE)  # now it is the user's
+    again = CliRunner().invoke(app, ["hive", "init"])
+    assert again.exit_code == 1 and ".beads/.gitignore" in again.output
+
+
+def test_untracked_beads_in_a_repo_that_tracks_none_are_left_to_onboarding(world):
+    repo = _hive(world)
+    (repo / ".beads" / "config.yaml").write_text(MINE)
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert result.exit_code == 0, result.output
+    assert MINE in (repo / ".beads" / "config.yaml").read_text()
+
+
+def test_uncommitted_lists_deletions_and_ignores_ignored_files(world):
+    repo = _hive(world, beads=("config.yaml",))
+    (repo / ".git" / "info" / "exclude").write_text(".beads/local.db\n")
+    (repo / ".beads" / "local.db").write_text(MINE)
+    (repo / ".beads" / "config.yaml").unlink()
+    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [".beads/config.yaml"]
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_failed_clone_over_checked_out_beads_keeps_what_was_there(
+    tmp_path,
+    monkeypatch,
+    wired,  # noqa: F811
+    tracked,
+):
+    monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(tmp_path / "shared"))
+    repo = tmp_path / "repo"
+    beads = repo / ".beads"
+    (beads / "backup").mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "t@ws.dev", cwd=repo)
+    git("config", "user.name", "T", cwd=repo)
+    metadata = '{"dolt_mode":"server","dolt_database":"widget"}'
+    (beads / "metadata.json").write_text(metadata)
+    if tracked:
+        git("add", ".beads/metadata.json", cwd=repo)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
+    (repo / ".git" / "info" / "exclude").write_text(".beads/\n")
+    (beads / "backup" / "only.jsonl").write_text(MINE)
+
+    fake: FakeEngine = wired[0]
+
+    def clone(cwd, url, *, env=None, extra_env=None, tracked_scaffold=False):
+        (beads / "half-cloned").write_text("x")
+        (beads / "metadata.json").write_text("{}")
+        return subprocess.CompletedProcess(["bd"], 1, stdout="", stderr="clone failed")
+
+    monkeypatch.setattr(fake, "clone_remote", clone)
+    monkeypatch.setattr(hive, "cleanup_failed_bd_init", REAL_CLEANUP)
+    with pytest.raises(typer.Exit):
+        onboard._act_bd_init(_ctx(repo, _cfg({"url": URL})))
+
+    assert (beads / "backup" / "only.jsonl").read_text() == MINE
+    assert (beads / "metadata.json").read_text() == metadata
+    if not tracked:  # tracked scaffolding leaves ignored debris to git, as before
+        assert not (beads / "half-cloned").exists()
+
+
+def test_cli_onboarding_that_fails_half_way_keeps_what_was_there(world, monkeypatch):
+    repo = _hive(world)
+    beads = repo / ".beads"
+    (repo / ".git" / "info" / "exclude").write_text(".beads/\n.beads.gate.lock\n")
+    (beads / "metadata.json").write_text('{"dolt_mode":"server","dolt_database":"widget"}')
+    (beads / "only.jsonl").write_text(MINE)
+    monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(world.ws_root / "shared"))
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(key, "dummy")
+    descriptor = DoltRemoteDescriptor(url=URL)
+    monkeypatch.setattr(onboard, "_hq_remote_descriptor", lambda ctx: descriptor)
+    monkeypatch.setattr(hub, "_ensure_shared_server_running", lambda base: None)
+    monkeypatch.setattr(engine.BdEngine, "clone_remote", _failing_clone)
+    result = CliRunner().invoke(app, ["hive", "init"])
+    assert result.exit_code == 1, result.output
+    assert "phase: clone" in result.output
+    assert (beads / "only.jsonl").read_text() == MINE
+    assert (beads / "metadata.json").is_file()
+
+
+def _failing_clone(self, cwd, url, *, env=None, extra_env=None, tracked_scaffold=False):
+    return subprocess.CompletedProcess(["bd"], 1, stdout="", stderr="clone failed")
