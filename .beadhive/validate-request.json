@@ -1,0 +1,18 @@
+{
+  "bead": "bh-mq1elp",
+  "commit": "a52e48397948ab79fa47c5a758583d6153aeb183",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "46d8abdc611087c4e92c2a87ff91325fbad31ef7"
+}
