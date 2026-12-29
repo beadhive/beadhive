@@ -1057,9 +1057,24 @@ def _chk_beads_committed(ctx: Ctx) -> tuple[bool, str]:
     paths = _uncommitted_beads(ctx)
     if not paths:
         return True, "clean"
+    ours = [p for p in paths if p in safety.SETUP_REWRITES]
+    theirs = [p for p in paths if p not in ours]
+    tracked = safety.git_paths(ctx.base, "ls-files", "-z", "--", *ours) if ours else []
+    untracked = [p for p in ours if p not in tracked]
+    advice = []
+    if theirs:
+        advice.append(f"commit {', '.join(theirs)}, or move them out of .beads")
+    if tracked:
+        advice.append(
+            f"do not commit {', '.join(tracked)} (a run cut short can leave your internal "
+            "remote's address there): copy out any edit of your own, then restore with "
+            f"`git checkout -- {' '.join(tracked)}`"
+        )
+    if untracked:
+        advice.append(f"do not commit {', '.join(untracked)}: move them out of .beads")
     return False, (
         f"uncommitted changes under .beads ({', '.join(paths)}) that onboarding could revert "
-        "or delete — nothing was touched; commit them, or move them out of .beads, and re-run"
+        f"or delete — nothing was touched. To go on: {'; '.join(advice)}; then re-run"
     )
 
 

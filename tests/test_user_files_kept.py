@@ -328,7 +328,7 @@ def _own_skill(base):
 def test_force_moves_a_real_skills_folder_aside(tmp_path, capsys):
     _own_skill(tmp_path)
     hive._link_skills_claude(True, tmp_path)
-    aside = tmp_path / ".claude" / f"skills.{STAMP}"
+    aside = tmp_path / ".claude" / "skills.bak" / f"skills.{STAMP}"
     assert (tmp_path / ".claude" / "skills").is_symlink()
     assert (aside / "my-own" / "SKILL.md").read_text() == MINE
     assert str(aside) in capsys.readouterr().out
@@ -356,7 +356,7 @@ def test_cli_init_force_keeps_the_skills_folder_out_of_git_if_it_was(world, monk
     monkeypatch.setattr(onboard, "_do_skills", _link_only)
     result = CliRunner().invoke(app, ["hive", "init", "--claude", "--skills", "-f"])
     assert result.exit_code == 0, result.output
-    aside = repo / ".claude" / f"skills.{STAMP}"
+    aside = repo / ".claude" / "skills.bak" / f"skills.{STAMP}"
     assert (aside / "my-own" / "SKILL.md").read_text() == MINE and not mine.is_symlink()
     assert str(aside.name) in result.output
     status = subprocess.run(
@@ -402,7 +402,11 @@ def test_cli_refuses_uncommitted_beads_before_touching_anything(world, verb):
     (repo / ".beads" / "notes.txt").write_text(MINE)
     result = CliRunner().invoke(app, ["hive", *verb])
     assert result.exit_code == 1, result.output
-    for text in (".beads/config.yaml", ".beads/notes.txt", "commit them, or move them"):
+    for text in (
+        "commit .beads/notes.txt, or move them",
+        "do not commit .beads/config.yaml",
+        "`git checkout -- .beads/config.yaml`",
+    ):
         assert text in result.output
     assert (repo / ".beads" / "config.yaml").read_text() == MINE
     assert (repo / ".beads" / "notes.txt").read_text() == MINE
@@ -459,7 +463,7 @@ def test_what_holds_nothing_of_the_users_does_not_refuse(world):
     (repo / ".beads" / "config.yaml").unlink()
     (repo / ".beads" / "dolt").mkdir()
     server = ("dolt-server.log", "dolt-server-config.yaml", "dolt/LOCK")
-    for name in (".local_version", "dolt.gate.lock", ".config.yaml.0a1b2c3d4e5f.tmp", *server):
+    for name in (".local_version", "dolt.gate.lock", ".config.yaml.bh-0a1b2c3d4e5f.tmp", *server):
         (repo / ".beads" / name).write_text("x")
     assert safety.uncommitted_beads(repo, jsonl_is_source=False) == []
     (repo / ".beads" / "README.md").write_text(MINE)  # a team's to edit
@@ -541,11 +545,13 @@ def _failing_clone(self, cwd, url, *, env=None, extra_env=None, tracked_scaffold
     return subprocess.CompletedProcess(["bd"], 1, stdout="", stderr="clone failed")
 
 
-@pytest.mark.parametrize("cloned", [True, False])
+@pytest.mark.parametrize("cloned", [True, False, None])
 def test_cli_clone_puts_back_only_what_it_rewrites(world, monkeypatch, cloned):
-    """An export and a hidden edit may be the only copy; metadata.json and config.yaml get
-    their bytes back and a deleted tracked file comes back from git."""
+    """An export and a hidden edit may be the only copy; what a setup rewrites gets its bytes
+    back, also after Ctrl-C (None), and a deleted tracked file comes back from git."""
     repo = _hive(world, beads=("config.yaml", "issues.jsonl", "README.md", "gone.txt"))
+    (repo / ".beads" / ".gitignore").write_text("*.lock\n")
+    git("add", "-f", ".beads/.gitignore", cwd=repo)
     beads = repo / ".beads"
     metadata = '{"dolt_mode":"server","dolt_database":"widget"}'
     (beads / "metadata.json").write_text(metadata)
@@ -567,16 +573,22 @@ def test_cli_clone_puts_back_only_what_it_rewrites(world, monkeypatch, cloned):
     def clone(self, cwd, url, *, env=None, extra_env=None, tracked_scaffold=False):
         (beads / "metadata.json").write_text("{}")
         (beads / "config.yaml").write_text("bd: 1\n")
+        with (beads / ".gitignore").open("a") as rules:
+            rules.write("# Added by bd (missing required patterns)\n")
+        if cloned is None:
+            raise KeyboardInterrupt
         return subprocess.CompletedProcess(["bd"], 0 if cloned else 1, stdout="", stderr="no")
 
     monkeypatch.setattr(engine.BdEngine, "clone_remote", clone)
     result = CliRunner().invoke(app, ["hive", "init"])
-    assert (result.exit_code == 0) is cloned, result.output
+    assert (result.exit_code == 0) is bool(cloned), result.output
     assert (beads / "README.md").read_text() == MINE
     assert (beads / "issues.jsonl").read_text() == MINE
     assert (beads / "config.yaml").read_text() == "mine: 1\n"
     assert (beads / "metadata.json").read_text() == metadata
     assert (beads / "gone.txt").is_file()
+    rules = (beads / ".gitignore").read_text()  # bh's own later backup rules may follow
+    assert rules.startswith("*.lock\n") and "Added by bd" not in rules
 
 
 # ---- what was moved aside is never committed ----------------------------------
@@ -613,27 +625,35 @@ def test_moved_skills_stay_out_of_git_and_the_commit(world, linked, rules):
     hive._link_skills_claude(True, tree)
     hive._commit_scaffolding(tree)
     assert STAMP not in _tracked(tree)
-    assert (tree / ".claude" / f"skills.{STAMP}" / "private" / "SKILL.md").read_text() == MINE
-    lines = exclude.read_text().splitlines()
-    assert all(line in lines for line in EXCLUDES[rules].splitlines())  # theirs untouched
-    assert f".claude/skills.{STAMP}" in lines
+    aside = tree / ".claude" / "skills.bak" / f"skills.{STAMP}"
+    assert (aside / "private" / "SKILL.md").read_text() == MINE
+    assert exclude.read_text() == EXCLUDES[rules]  # theirs untouched, and nothing needed
 
 
-def test_a_moved_folder_git_still_sees_is_not_committed(world, capsys):
+@pytest.mark.parametrize("taken", [None, "file", "folder"])
+def test_no_rule_of_theirs_brings_a_moved_folder_back_into_git(world, taken):
     repo = _hive(world)
     (repo / ".gitignore").write_text("!.claude/**\n")
     _private_skill(repo)
+    holder = repo / ".claude" / "skills.bak"
+    if taken == "file":
+        holder.write_text(MINE)
+    elif taken == "folder":
+        holder.mkdir()
+        (holder / "note").write_text(MINE)
     hive._link_skills_claude(True, repo)
-    assert "git still sees" in capsys.readouterr().err
-    hive._commit_scaffolding(repo)
+    git("add", "-A", cwd=repo)
     assert STAMP not in _tracked(repo) and ".claude/skills" in _tracked(repo)
-    assert "left out of the commit" in capsys.readouterr().err
+    name = "skills.bak" if taken is None else "skills.bak-2"
+    assert (repo / ".claude" / name / f"skills.{STAMP}" / "private" / "SKILL.md").is_file()
+    if taken == "folder":
+        assert not (holder / ".gitignore").exists()
 
 
 def test_a_killed_writes_temporary_is_not_committed(world):
     repo = _hive(world)
     (repo / ".claude").mkdir()
-    (repo / ".claude" / ".settings.json.0a1b2c3d4e5f.tmp").write_text("half")
+    (repo / ".claude" / ".settings.json.bh-0a1b2c3d4e5f.tmp").write_text("half")
     (repo / ".claude" / "settings.json").write_text("{}")
     hive._commit_scaffolding(repo)
     assert _tracked(repo).split() == [".claude/settings.json"]
@@ -669,7 +689,8 @@ def test_force_moves_an_edited_skill_aside(tmp_path, monkeypatch, capsys, where)
     aside = tmp_path / f"{where}.bak" / f"one.{STAMP}"
     assert (aside / "SKILL.md").read_text() == MINE
     assert edited.read_text() == "bundled one\n" and same.stat().st_ino == inode
-    assert sorted(p.name for p in (tmp_path / f"{where}.bak").iterdir()) == [aside.name]
+    held = sorted(p.name for p in (tmp_path / f"{where}.bak").iterdir())
+    assert held == [".gitignore", aside.name]
     assert str(aside) in capsys.readouterr().out
 
 
@@ -695,9 +716,9 @@ def test_a_new_private_file_is_never_readable_by_others(tmp_path, monkeypatch):
 
 
 def test_the_next_write_removes_a_dead_temporary_and_leaves_a_live_one(tmp_path):
-    dead = tmp_path / ".s.json.0a1b2c3d4e5f.tmp"
-    live = tmp_path / ".s.json.f5e4d3c2b1a0.tmp"
-    other = tmp_path / ".other.json.0a1b2c3d4e5f.tmp"
+    dead = tmp_path / ".s.json.bh-0a1b2c3d4e5f.tmp"
+    live = tmp_path / ".s.json.bh-f5e4d3c2b1a0.tmp"
+    other = tmp_path / ".other.json.bh-0a1b2c3d4e5f.tmp"
     for path in (dead, live, other):
         path.write_text("half")
     with live.open() as held:
@@ -732,3 +753,53 @@ def test_a_name_that_is_not_utf8_is_listed_not_crashed_on(world):
     repo = _hive(world, beads=("config.yaml",))
     Path(os.fsdecode(os.fsencode(repo) + b"/.beads/caf\xe9")).write_text(MINE)
     assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [".beads/caf\\udce9"]
+
+
+@pytest.mark.parametrize("kind", ["claude", "opencode", "steer"])
+def test_force_moves_an_edited_bundled_file_aside(tmp_path, monkeypatch, capsys, kind):
+    src = tmp_path / "bundle"
+    src.mkdir()
+    (src / "one.md").write_text("---\nname: one\n---\nbundled\n")
+    (src / "bh-steer.js").write_text("// bundled\n")
+    monkeypatch.setattr(hive.config, "agents_src", lambda: src)
+    monkeypatch.setattr(hive.config, "asset", lambda name: src)
+    install, path = {
+        "claude": (hive._install_agents_claude, ".claude/agents/one.md"),
+        "opencode": (hive._install_agents_opencode, ".opencode/agents/one.md"),
+        "steer": (hive._install_bd_steer_opencode, ".opencode/plugins/bh-steer.js"),
+    }[kind]
+    install(False, tmp_path)
+    target = tmp_path / path
+    bundled, inode = target.read_bytes(), target.stat().st_ino
+    install(True, tmp_path)
+    assert target.stat().st_ino == inode and not list(tmp_path.rglob("*.bak"))
+    target.write_text(MINE)
+    install(True, tmp_path)
+    folder = target.parent
+    aside = folder.with_name(f"{folder.name}.bak") / f"{target.name}.{STAMP}"
+    assert aside.read_text() == MINE and target.read_bytes() == bundled
+    assert f"differs from the bundled one moved to {aside}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name", [".s.json.202612291033.tmp", ".s.json.deadbeefcafe.tmp", ".s.json.old.tmp"]
+)
+def test_a_persons_file_is_never_swept(tmp_path, name):
+    (tmp_path / name).write_text(MINE)
+    userfile.write_text(tmp_path / "s.json", "new")
+    assert (tmp_path / name).read_text() == MINE
+
+
+def test_bds_runtime_state_does_not_refuse_but_secrets_do(world):
+    repo = _hive(world, beads=("config.yaml",))
+    names = (
+        "push-state.json sync-state.json last_pull export-state/a backup/b dolt-backup.json "
+        "dolt-backup-2.json http_target.json http_local_metadata.json"
+    ).split()
+    for name in (*names, ".env", ".beads-credential-key"):
+        (repo / ".beads" / name).parent.mkdir(exist_ok=True)
+        (repo / ".beads" / name).write_text("x")
+    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [
+        ".beads/.beads-credential-key",
+        ".beads/.env",
+    ]

@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -822,6 +823,17 @@ def _non_hive_dirty_paths(repo_path: str) -> list[str] | None:
 # noted under `.git`, by content, so a second try is not refused over bh's own files.
 
 _NOTE = "bh-onboard-left.json"
+#: What a store setup rewrites in checked-out scaffolding: put back after it, and never to be
+#: committed as a run cut short leaves them (config.yaml then names the internal remote).
+SETUP_REWRITES = (".beads/config.yaml", ".beads/metadata.json", ".beads/.gitignore")
+# bd's own runtime state, beside what ``precious`` lists. Never .env or .beads-credential-key.
+_RUNTIME = re.compile(
+    r"\.beads/("
+    r"(push-state|sync-state|http_target|http_local_metadata)\.json|last_pull"
+    r"|dolt-backup[^/]*\.json|(export-state|backup|dolt)/.*"
+    # a server bd started here: bd 1.3.4 does it for a read, during our own preflight
+    r"|dolt-server[^/]*)\Z"
+)
 # bd rewrites these from its store after writes; `hub-sync` itself dirties a tracked copy.
 _EXPORTS = (".beads/issues.jsonl", ".beads/interactions.jsonl")
 
@@ -871,8 +883,7 @@ def _dirty_beads(base: Path, jsonl_is_source: bool) -> dict[str, str]:
         for p in paths
         if os.path.lexists(base / p)
         and p not in rewritten
-        # a server bd started here: bd 1.3.4 does it for a read, during our own preflight
-        and not p.startswith((".beads/dolt/", ".beads/dolt-server"))
+        and not _RUNTIME.match(p)
         and not userfile.is_temporary(os.path.basename(p))
     ]
     if not jsonl_is_source:

@@ -449,6 +449,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive_forward.py", "root_problems", ".dolt")
     | _owned("hive.py", "cleanup_failed_bd_init", ".beads")
     | _owned("hive.py", "keeping_beads", ".beads")
+    | _owned("hive.py", "_holder", ".gitignore")
     | _owned("hive_migrate.py", "<module>", ".beads")
     | _owned("hive_ready.py", "_deprecation_checks", ".beads/PRIME.md")
     | _owned("hive_ready.py", "_schema_version_check", ".beads")

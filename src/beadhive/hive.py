@@ -134,20 +134,37 @@ def _same_tree(one: Path, other: Path) -> bool:
     return other.is_dir() and entries(one) == entries(other)
 
 
+def _holder(folder: Path) -> Path:
+    """The folder beside ``folder`` that holds what is moved out of it: ``<folder>.bak``, or a
+    numbered one where that name is taken by something else. Its own ``.gitignore`` of ``*``
+    keeps it out of git whatever rules are above it."""
+    if folder.is_symlink():  # beside where it really is: a rename stays on one disk
+        folder = folder.resolve()
+    count = 1
+    while True:
+        holder = folder.with_name(f"{folder.name}.bak" + (f"-{count}" if count > 1 else ""))
+        rules = holder / ".gitignore"
+        if not os.path.lexists(holder):
+            holder.mkdir(parents=True)
+        elif not holder.is_dir() or not (
+            rules.read_bytes() == b"*\n" if rules.is_file() else not any(holder.iterdir())
+        ):
+            count += 1
+            continue
+        if not rules.is_file():
+            userfile.write_text(rules, "*\n")
+        return holder
+
+
 def _replace_skill(skill: Path, target: Path) -> Path | None:
     """Put the bundled ``skill`` at ``target``. A copy there that differs from it is moved into
-    ``<folder>.bak/`` (outside the folder agents load skills from), and returned."""
+    :func:`_holder` (outside the folder agents load skills from), and returned."""
     if not os.path.lexists(target):
         shutil.copytree(skill, target)
         return None
     if _same_tree(skill, target):
         return None
-    folder = target.parent
-    if folder.is_symlink():  # beside where the skills really are: a rename stays on one disk
-        folder = folder.resolve()
-    holder = folder.with_name(f"{folder.name}.bak")
-    holder.mkdir(exist_ok=True)
-    aside = userfile.move_aside(target, into=holder)
+    aside = userfile.move_aside(target, into=_holder(target.parent))
     try:
         shutil.copytree(skill, target)
     except BaseException:
@@ -155,6 +172,29 @@ def _replace_skill(skill: Path, target: Path) -> Path | None:
         os.rename(aside, target)
         raise
     return aside
+
+
+def _replace_file(content: bytes, target: Path) -> Path | None:
+    """:func:`_replace_skill` for one bundled file."""
+    if target.is_file() and target.read_bytes() == content:
+        return None
+    if not os.path.lexists(target):
+        userfile.write_bytes(target, content)
+        return None
+    aside = userfile.move_aside(target, into=_holder(target.parent))
+    try:
+        userfile.write_bytes(target, content)
+    except BaseException:
+        os.rename(aside, target)
+        raise
+    return aside
+
+
+def _report_moved(flag: str, moved: list[Path]) -> None:
+    for aside in moved:
+        typer.echo(
+            f"• {flag}: a copy that differs from the bundled one moved to {aside} (nothing deleted)"
+        )
 
 
 def _install_skills(force=False, base=None):
@@ -175,10 +215,7 @@ def _install_skills(force=False, base=None):
         added.append(skill.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
-    if moved:
-        _git_exclude("/skills.bak/", base)
-    for aside in moved:
-        typer.echo(f"• --skills: your changed copy moved to {aside} (nothing deleted)")
+    _report_moved("--skills", moved)
     typer.echo(f"✓ --skills: skills/ (+{len(added)}: {detail}{kept})")
 
 
@@ -205,21 +242,13 @@ def _link_skills_claude(force=False, base=None):
 
 def _replace_skills_with_link(base: Path, link: Path, want: Path) -> None:
     """Put the link where the user's own ``.claude/skills`` is, keeping theirs beside it."""
-    aside = userfile.move_aside(link)
+    aside = userfile.move_aside(link, into=_holder(link))
     try:
         link.symlink_to(want)
     except OSError:
         os.rename(aside, link)
         raise
-    name = f".claude/{aside.name}"
-    _git_exclude(name, base)  # whatever was ignored before: the new name stays out of git
     typer.echo(f"• --skills+--claude: your .claude/skills moved to {aside} (nothing deleted)")
-    if run(["git", "check-ignore", "-q", name], cwd=str(base), check=False).returncode == 1:
-        typer.echo(
-            f"⚠ --skills+--claude: git still sees {name} (an ignore rule of yours re-includes "
-            "it) — bh will not commit it; check before you do",
-            err=True,
-        )
     typer.echo("✓ --skills+--claude: .claude/skills -> ../skills")
 
 
@@ -228,16 +257,19 @@ def _install_agents_claude(force=False, base=None):
     src = config.agents_src()
     dst = _base(base) / ".claude" / "agents"
     dst.mkdir(parents=True, exist_ok=True)
-    added, skipped = [], []
+    added, skipped, moved = [], [], []
     for agent in sorted(p for p in src.iterdir() if p.suffix == ".md"):
         target = dst / agent.name
         if target.exists() and not force:
             skipped.append(agent.name)
             continue
-        userfile.copy(agent, target)
+        aside = _replace_file(agent.read_bytes(), target)
+        if aside:
+            moved.append(aside)
         added.append(agent.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
+    _report_moved("--claude", moved)
     typer.echo(f"✓ --claude: .claude/agents/ (+{len(added)}: {detail}{kept})")
 
 
@@ -409,16 +441,19 @@ def _install_agents_opencode(force=False, base=None):
     src = config.agents_src()
     dst = _base(base) / ".opencode" / "agents"
     dst.mkdir(parents=True, exist_ok=True)
-    added, skipped = [], []
+    added, skipped, moved = [], [], []
     for agent in sorted(p for p in src.iterdir() if p.suffix == ".md"):
         target = dst / agent.name
         if target.exists() and not force:
             skipped.append(agent.name)
             continue
-        userfile.write_text(target, _translate_agent_md(agent.read_text()))
+        aside = _replace_file(_translate_agent_md(agent.read_text()).encode(), target)
+        if aside:
+            moved.append(aside)
         added.append(agent.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
+    _report_moved("--opencode", moved)
     typer.echo(f"✓ --opencode: .opencode/agents/ (+{len(added)}: {detail}{kept})")
 
 
@@ -441,8 +476,7 @@ def _install_skills_opencode(force=False):
         added.append(skill.name)
     detail = ", ".join(added) if added else "none"
     kept = f"; {len(skipped)} kept" if skipped else ""
-    for aside in moved:
-        typer.echo(f"• --opencode: your changed copy moved to {aside} (nothing deleted)")
+    _report_moved("--opencode", moved)
     typer.echo(f"✓ --opencode: {dst} (+{len(added)}: {detail}{kept})")
 
 
@@ -460,7 +494,8 @@ def _install_bd_steer_opencode(force=False, base=None):
     if dst.exists() and not force:
         typer.echo(f"✓ --opencode: .opencode/plugins/{_BD_STEER_ASSET} (kept)")
         return
-    userfile.write_text(dst, src.read_text())
+    aside = _replace_file(src.read_bytes(), dst)
+    _report_moved("--opencode", [aside] if aside else [])
     typer.echo(f"✓ --opencode: .opencode/plugins/{_BD_STEER_ASSET} (bd-steer)")
 
 
@@ -950,9 +985,10 @@ def restore_tracked_beads(base=None) -> None:
     """Put back what a store setup rewrote in a furnished hive's checked-out ``.beads/``.
 
     For the one caller that cloned a store under that scaffolding (bh-ky918): bd re-serialises
-    ``metadata.json`` and the clone hint touches ``config.yaml``. Both get back the bytes they
-    had when :func:`keeping_beads` opened, and a tracked file that was missing then comes from
-    git. No other file there is touched: it may hold the only copy of the user's work."""
+    ``metadata.json``, appends to ``.gitignore``, and the clone hint touches ``config.yaml``.
+    Each gets back the bytes it had when :func:`keeping_beads` opened, and a tracked file that was
+    missing then comes from git. No other file there is touched: it may hold the only copy of
+    the user's work."""
     base = _base(base)
     if not _tracked_beads_files(base):
         return
@@ -976,7 +1012,7 @@ def _put_back(contents: dict[Path, bytes]) -> None:
 
 
 #: What ``.beads`` held before the running store setup (:func:`keeping_beads`): every path, and
-#: the bytes of the two files a setup rewrites in place.
+#: the bytes of the files a setup rewrites in place (``safety.SETUP_REWRITES``).
 _BEADS_BEFORE: ContextVar[tuple[frozenset[Path], dict[Path, bytes]] | None] = ContextVar(
     "beads_before", default=None
 )
@@ -984,11 +1020,15 @@ _BEADS_BEFORE: ContextVar[tuple[frozenset[Path], dict[Path, bytes]] | None] = Co
 
 @contextlib.contextmanager
 def keeping_beads(base=None):
-    """While open, :func:`cleanup_failed_bd_init` keeps what ``.beads`` already holds."""
-    beads = _base(base) / ".beads"
+    """While open, :func:`cleanup_failed_bd_init` keeps what ``.beads`` already holds. A run
+    cut short (an error or Ctrl-C) gets the rewritten files put back."""
+    from . import safety
+
+    root = _base(base)
+    beads = root / ".beads"
     before = None
     if beads.is_dir():
-        rewritten = (beads / "config.yaml", beads / "metadata.json")
+        rewritten = (root / name for name in safety.SETUP_REWRITES)
         before = (
             frozenset(beads.rglob("*")),
             {p: p.read_bytes() for p in rewritten if p.is_file()},
@@ -996,6 +1036,11 @@ def keeping_beads(base=None):
     token = _BEADS_BEFORE.set(before)
     try:
         yield
+    except BaseException:
+        restore_tracked_beads(base)
+        if before is not None:
+            _put_back(before[1])
+        raise
     finally:
         _BEADS_BEFORE.reset(token)
 

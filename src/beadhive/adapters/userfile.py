@@ -24,8 +24,8 @@ _NOT_REPLACEABLE = frozenset(
     {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV, errno.ENAMETOOLONG}
 )
 
-# A temporary of ours: ``.<name>.<12 hex>.tmp``.
-_TEMPORARY = re.compile(r"\A\..+\.[0-9a-f]{12}\.tmp\Z", re.DOTALL)
+# A temporary of ours: ``.<name>.bh-<12 hex>.tmp``. The marker keeps a person's file out.
+_TEMPORARY = re.compile(r"\A\..+\.bh-[0-9a-f]{12}\.tmp\Z", re.DOTALL)
 # Longest part of a file's name used in its temporary's name, so that one fits wherever it does.
 _STEM_BYTES = 200
 
@@ -78,7 +78,7 @@ def write_bytes(
 
 
 def _prefix(target: Path) -> str:
-    return f".{os.fsdecode(os.fsencode(target.name)[:_STEM_BYTES])}."
+    return f".{os.fsdecode(os.fsencode(target.name)[:_STEM_BYTES])}.bh-"
 
 
 def _sweep(target: Path) -> None:
