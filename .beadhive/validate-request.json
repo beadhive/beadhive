@@ -1,0 +1,18 @@
+{
+  "bead": "bh-lx768n",
+  "commit": "f8b881a521f291025383ba6836bdf4294479aeb6",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "c770cc7925bdd2d1d1a904971b7bda89c3279d1e"
+}
