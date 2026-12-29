@@ -235,6 +235,35 @@ The key is read by the `bh` that `just bump` runs (`BH_EXEC`, the installed `bh`
 only after the installed `bh` includes this change. Rollback: `bh config unset
 release.preflight_defers_to_push --scope host`.
 
+## After the push: one local `rust` run of the release tree (bh-mv65ha)
+
+A release tree is proven on GitHub, and [carries](ATTEST-KEYS.md) read local runs only, so without
+a run of its own the first changes after a release run `rust` again. When the push succeeds,
+`just release` therefore starts `scripts/release_seed_rust.py`: one background clean-checkout run
+of the `rust` key's own command on the release commit. Later changes that do not touch `rust`
+carry from it at `check`, `submit` and `merge`; a change that does runs it as before. A refused or
+failed push starts nothing, and nothing here can fail the release.
+
+- **Output.** The step prints the process id and the log, under
+  `<main checkout>/.bh/release/seed-rust/`.
+- **Nothing to do.** It starts no run when the tree already has a local `rust` run (green or
+  red), the host is not Linux (a result counts only on the host that ran it), the host is quiet,
+  the validation bypass is on, or the hive runs no `rust` attest key.
+- **Limits.** The run takes one host validation slot (`work.validation_slots`), cargo's default of
+  four build jobs, and no release or landing lock. A landing that starts meanwhile is not told to
+  wait: if it needs `rust` proof it runs `rust` itself, as before this step, beside this run. It
+  waits for this run only when it needs a host slot and every slot is held, or when it validates
+  the release tree itself (the two share that one run). Either wait is at most the rest of this run.
+  Under `work.validation_broker.engine: local` the broker's CPU budget does not count this run.
+- **Host runtime switch.** The run shows in `bh host quiesce status`. `bh host runtime switch`
+  neither waits for it nor interrupts it. If you wait for the host to be idle first, you wait up
+  to the length of one full `rust` run, plus any time it queued for a slot.
+- **Red.** Recorded as red and kept in the log; the release stays published.
+- **Stopping and starting again.** `kill -TERM -<pid>` stops it with no result recorded, as a
+  reboot does. Start it again with `scripts/release_seed_rust.py start <tag>`.
+- **Age.** A carried result keeps the run's time, so it counts for `work.ledger_ttl` (default one
+  day) from this run.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's

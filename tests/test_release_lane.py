@@ -757,7 +757,7 @@ def _release_recipe() -> str:
 def test_the_push_line_ends_the_lane_however_the_push_ends(tmp_path, code):
     import re
 
-    line = _release_recipe().splitlines()[-1].strip()
+    line = next(x for x in _release_recipe().splitlines() if "push-main.sh" in x).strip()
     assert "scripts/push-main.sh" in line and "release_lane.py end" in line
     line = re.sub(r"\{\{ remote \}\}", "origin", re.sub(r"\{\{ if .*? \}\}", "v0.1.1", line))
     log = tmp_path / "calls"
