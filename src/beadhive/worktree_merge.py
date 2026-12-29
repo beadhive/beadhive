@@ -30,6 +30,7 @@ from beadhive_worktrees import (
 )
 
 from . import registry, worktree
+from .adapters import userfile
 from .modules.work.adapters.operator_files import operator_file_issue
 from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths
 
@@ -513,11 +514,11 @@ def merge_with_union(entry, branch, base, union_globs, **idkw) -> tuple[int, str
     try:
         # Rendering is `beadhive_worktrees.union_attributes_text` (bh-qdezo.8, moved
         # verbatim); writing the transient file and the merge itself stay git-plumbing mechanics.
-        attrs.write_text(union_attributes_text(union_globs))
+        userfile.write_text(attrs, union_attributes_text(union_globs))
         return merge_no_ff(entry, branch, base, **idkw)
     finally:
         if had:
-            attrs.write_text(saved or "")
+            userfile.write_text(attrs, saved or "")
         else:
             attrs.unlink(missing_ok=True)
 

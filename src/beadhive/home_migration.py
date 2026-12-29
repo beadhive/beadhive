@@ -11,11 +11,15 @@ monkeypatching ``config._DEFAULT_HOME_OLD``/``_NEW`` still steers the migration.
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import MutableMapping
 from pathlib import Path
 
+import typer
+
 from . import config
+from .adapters import userfile
 
 
 def _home_migrated() -> bool:
@@ -98,6 +102,36 @@ def _repair_worktrees_after_move(cfg, new_home: Path) -> list[str]:
     return repaired
 
 
+def _set_stray_home_aside() -> Path | None:
+    """Move the config-less new home out of the way, never delete it: it may hold host.yaml and
+    backups. None when what moved turned out to be a concurrent bh's finished migration."""
+    new = config._DEFAULT_HOME_NEW
+    aside = userfile.move_aside(new)
+    if (aside / "config.yaml").exists():
+        os.rename(aside, new)
+        return None
+    typer.echo(
+        f"• {config.BINARY_ALIAS}: {new} had no config.yaml; moved it to {aside} "
+        f"(nothing deleted) to migrate {config._DEFAULT_HOME_OLD}",
+        err=True,
+    )
+    return aside
+
+
+def _move_old_home(aside: Path | None) -> str:
+    """The move itself; a failure puts the set-aside folder back where it was."""
+    try:
+        return shutil.move(str(config._DEFAULT_HOME_OLD), str(config._DEFAULT_HOME_NEW))
+    except OSError:
+        if aside is not None and not os.path.lexists(config._DEFAULT_HOME_NEW):
+            os.rename(aside, config._DEFAULT_HOME_NEW)
+            typer.echo(
+                f"⚠ {config.BINARY_ALIAS}: the move failed; put {config._DEFAULT_HOME_NEW} back",
+                err=True,
+            )
+        raise
+
+
 def migrate_home_if_needed() -> None:
     """One-time move of the pre-rebrand ~/.ws/ to ~/.beadhive/, including
     the two follow-on repairs a bare directory move can't do for free:
@@ -114,7 +148,7 @@ def migrate_home_if_needed() -> None:
     operator already made a deliberate choice, so migration stays out of the way. A genuinely
     migrated (or deliberately fresh) new home is a cheap no-op check (``_home_migrated``); a
     *stray* new home (no ``config.yaml`` — some code path wrote a cache file before migration
-    ever ran) is cleared first so the real move isn't silently skipped forever.
+    ever ran) is moved aside first so the real move isn't silently skipped forever.
 
     The exists-check-then-move above is still a TOCTOU window: two ``bh`` invocations can
     both pass the guards (neither has landed ``config.yaml`` at ``_DEFAULT_HOME_NEW`` yet) and
@@ -134,8 +168,20 @@ def migrate_home_if_needed() -> None:
         return
     if _home_migrated():
         return
+    aside: Path | None = None
     if config._DEFAULT_HOME_NEW.exists():
-        shutil.rmtree(config._DEFAULT_HOME_NEW)
+        try:
+            aside = _set_stray_home_aside()
+        except OSError as exc:
+            typer.echo(
+                f"⚠ {config.BINARY_ALIAS}: could not move {config._DEFAULT_HOME_NEW} aside "
+                f"({exc.strerror or exc}); {config._DEFAULT_HOME_OLD} was not migrated and "
+                "both folders are as they were",
+                err=True,
+            )
+            return
+        if aside is None:
+            return  # a concurrent bh finished the migration first
 
     from . import log  # lazy: keep config free of the log<->config import cycle
 
@@ -147,7 +193,7 @@ def migrate_home_if_needed() -> None:
             # into an *existing* directory is a silent "nest old inside new", not an error,
             # for shutil.move. Force it through the same collision handling below instead.
             raise FileExistsError(f"{config._DEFAULT_HOME_NEW} reappeared before the move")
-        dest = shutil.move(str(config._DEFAULT_HOME_OLD), str(config._DEFAULT_HOME_NEW))
+        dest = _move_old_home(aside)
     except FileNotFoundError as exc:
         # The likely race shape: a concurrent bh's os.rename(old, new) landed first, in the
         # gap between our guards and this move — old vanished out from under shutil.move's

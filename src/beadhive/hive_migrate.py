@@ -20,6 +20,7 @@ from pathlib import Path
 import typer
 
 from . import config, registry
+from .adapters import userfile
 from .hive import _AGF_MARK_END, _AGF_MARK_START  # the current (bh) marker pair
 
 _OLD_MARK_START = "<!-- ws:agf:start"
@@ -159,7 +160,7 @@ def migrate_repo(base: Path, dry_run: bool = False) -> list[_Change]:
         if dry_run:
             _echo_diff(change)
         else:
-            change.path.write_text(change.new)
+            userfile.write_text(change.path, change.new)
             typer.echo(f"  ✓ {change.rel}")
     return changes
 

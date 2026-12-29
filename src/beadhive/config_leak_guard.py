@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import bd, dolt_remote
+from .adapters import userfile
 
 _REL = ".beads/config.yaml"
 _COMMIT_SUBJECT = "bd: update sync.remote"
@@ -131,13 +132,15 @@ def scrub(snap: Snapshot | None) -> str:
         if now != snap.content:
             if _without_sync_remote(now).rstrip() == _without_sync_remote(snap.content).rstrip():
                 # Only sync.remote moved: put the original bytes back.
-                path.write_text(snap.content)
+                userfile.write_text(path, snap.content)
                 notes.append("reverted tracked sync.remote")
             elif _sync_remote_text(now) != _sync_remote_text(snap.content):
                 # bd (or a concurrent editor) also changed other lines; restore only the key.
                 old = _sync_remote_text(snap.content)
                 rest = _without_sync_remote(now)
-                path.write_text(rest + ("" if rest.endswith("\n") or not rest else "\n") + old)
+                userfile.write_text(
+                    path, rest + ("" if rest.endswith("\n") or not rest else "\n") + old
+                )
                 notes.append("reverted tracked sync.remote")
     except (OSError, subprocess.SubprocessError) as exc:
         return (

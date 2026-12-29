@@ -31,6 +31,7 @@ Two-phase execution
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections.abc import Callable, Iterable, Sequence
@@ -41,8 +42,16 @@ from typing import Any, NamedTuple
 import typer
 
 from . import bd as bd_mod
-from . import config, jsonout, registry, safety, store_identity, store_locator
+from . import (
+    config,
+    jsonout,
+    registry,
+    safety,
+    store_identity,
+    store_locator,
+)
 from . import plugins as _plugins
+from .adapters import userfile
 from .storage_migrate import SHARED_SERVER_CONFIG_KEY, SHARED_SERVER_FLAG
 from .storage_migrate import origin_has_dolt_data as _probe_origin_has_dolt_data
 
@@ -238,6 +247,9 @@ def _topo_order(steps: Sequence[Step]) -> list[Step]:
     return out
 
 
+_BEADS_CHECK_ID = "beads-uncommitted"
+
+
 class _OnboardRejected(Exception):
     """Internal structured short-circuit after a failed preflight batch."""
 
@@ -342,8 +354,14 @@ def execute_onboard(
     plan.cloned = ctx.cloned
 
     # ---- Phase B: execute the remaining enabled steps in topological order ----
-    for step in phase_b:
-        _run_action(step, ctx, dry_run)
+    try:
+        for step in phase_b:
+            _run_action(step, ctx, dry_run)
+    finally:
+        # Only a run that checked `.beads` first knows that what is left is its own.
+        if not dry_run and any(c.id == _BEADS_CHECK_ID for s in ordered for c in s.checks):
+            with contextlib.suppress(OSError):  # a note only: never mask the run's result
+                safety.note_beads_leftovers(ctx.base, jsonl_is_source=_jsonl_is_source(ctx))
 
     plan.prefix = ctx.prefix
     plan.kind = ctx.kind
@@ -1025,6 +1043,54 @@ def _chk_dirty_tree(ctx: Ctx) -> tuple[bool, str]:
     return (not dirty), "clean" if not dirty else "working tree has uncommitted changes"
 
 
+def _jsonl_is_source(ctx: Ctx) -> bool:
+    from . import hive  # lazy: hive imports onboard
+
+    return hive._jsonl_is_authoritative(ctx.base)
+
+
+def _uncommitted_beads(ctx: Ctx) -> list[str]:
+    return safety.uncommitted_beads(ctx.base, jsonl_is_source=_jsonl_is_source(ctx))
+
+
+# Credentials bd keeps there: never to be committed, ignored or not.
+_BEADS_SECRETS = (".beads/.env", ".beads/.beads-credential-key")
+
+
+def _chk_beads_committed(ctx: Ctx) -> tuple[bool, str]:
+    paths = _uncommitted_beads(ctx)
+    if not paths:
+        return True, "clean"
+    ours = [p for p in paths if p in safety.SETUP_REWRITES]
+    head = (
+        safety.git_paths(ctx.base, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *ours)
+        if ours
+        else []
+    )
+    restorable = [p for p in ours if p in head]
+    # moved out rather than committed or restored: secrets, and ours with nothing to go back to
+    away = [p for p in paths if p in _BEADS_SECRETS or (p in ours and p not in head)]
+    theirs = [p for p in paths if p not in ours and p not in away]
+    advice = []
+    if theirs:
+        advice.append(f"commit {', '.join(theirs)}, or move them out of .beads")
+    if away:
+        advice.append(
+            f"do not commit {', '.join(away)}; move out of .beads (if staged, unstage first "
+            f"with `git rm --cached -f --ignore-unmatch -- {' '.join(away)}`)"
+        )
+    if restorable:
+        advice.append(
+            f"do not commit {', '.join(restorable)} (a run cut short can leave your internal "
+            "remote's address there): copy out any edit of your own, then restore with "
+            f"`git checkout HEAD -- {' '.join(restorable)}`"
+        )
+    return False, (
+        f"uncommitted changes under .beads ({', '.join(paths)}) that onboarding could revert "
+        f"or delete — nothing was touched. To go on: {'; '.join(advice)}; then re-run"
+    )
+
+
 def _chk_on_default_branch(ctx: Ctx) -> tuple[bool, str]:
     return safety.on_default_branch(str(ctx.base))
 
@@ -1149,23 +1215,24 @@ def _act_bd_init(ctx: Ctx) -> None:
         else:
             _bootstrap_from_origin_or_mint(ctx, env)
 
-    if tracked_scaffold:
-        typer.echo(
-            "• beads: .beads/ is checked-out scaffolding without its store — "
-            "cloning from the HQ remote."
-        )
-    if stores_entry is None:
-        operational_store()
-    else:
-        _bootstrap_stores(
-            ctx,
-            stores_entry,
-            descriptor=descriptor,
-            legacy=operational_store,
-            # `.beads/` here is only checked-out scaffolding, never a store (bh-ky918).
-            internal_present=False if tracked_scaffold else None,
-        )
-        hq_sourced = hq_sourced or descriptor is not None
+    with hive.keeping_beads(ctx.base):  # a failed store setup removes only what it added
+        if tracked_scaffold:
+            typer.echo(
+                "• beads: .beads/ is checked-out scaffolding without its store — "
+                "cloning from the HQ remote."
+            )
+        if stores_entry is None:
+            operational_store()
+        else:
+            _bootstrap_stores(
+                ctx,
+                stores_entry,
+                descriptor=descriptor,
+                legacy=operational_store,
+                # `.beads/` here is only checked-out scaffolding, never a store (bh-ky918).
+                internal_present=False if tracked_scaffold else None,
+            )
+            hq_sourced = hq_sourced or descriptor is not None
     # One call site for every fresh-store path above (never reached by the existing-hive skip
     # branch): persist dolt_mode for real. Automatic Dolt backup stays at bd's shared-server
     # default (off); opting into a backup is an explicit operator decision.
@@ -1647,7 +1714,7 @@ def _stamp_clone_identity(ctx: Ctx) -> str | None:
     current = store_locator._read_metadata(ctx.base)  # a tracked file keeps its other keys
     stamp = dict(current, dolt_database=database, dolt_mode="server")
     if stamp != current or not path.is_file():  # unchanged tracked metadata stays byte-identical
-        path.write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n")
+        userfile.write_text(path, json.dumps(stamp, indent=2, sort_keys=True) + "\n")
     return database
 
 
@@ -1718,7 +1785,7 @@ def _bootstrap_adopted(ctx: Ctx, env: dict) -> None:
         # already exists. Nothing to do" — e.g. hydrated by the hub cache) writes no
         # config.yaml, and every later `bd config set` then refuses with "run 'bd init' first".
         # Seed the one key that keeps the checkout on the shared server without the env var.
-        config_yaml.write_text("dolt:\n    shared-server: true\n")
+        userfile.write_text(config_yaml, "dolt:\n    shared-server: true\n")
 
 
 def _adopted_store_problem(ctx: Ctx, database: str) -> str:
@@ -2522,6 +2589,15 @@ def build_steps(ctx: Ctx) -> list[Step]:
         requires=["identity"],
         checks=[
             Check("dirty-tree", "dirty tree", True, _chk_dirty_tree, applies=unclean_applies),
+            # Not overridable: skipping it would revert or delete the files it names. Listed
+            # only when it refuses, so a clean onboard prints what it always did.
+            Check(
+                _BEADS_CHECK_ID,
+                ".beads changes",
+                False,
+                _chk_beads_committed,
+                applies=lambda c: unclean_applies(c) and bool(_uncommitted_beads(c)),
+            ),
             Check(
                 "on-default-branch",
                 "on default branch",

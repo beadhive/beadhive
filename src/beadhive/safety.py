@@ -21,9 +21,11 @@ Public API
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -33,7 +35,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from .adapters import dolt_offline
+from .adapters import dolt_offline, userfile
 from .modules.work.adapters.operator_files import switch_back_issue
 
 
@@ -813,6 +815,122 @@ def _non_hive_dirty_paths(repo_path: str) -> list[str] | None:
         if not all(_is_hive_state_path(p) for p in paths):
             real_dirt.append(path)
     return real_dirt
+
+
+# ---- the user's own `.beads` changes (bh-5kbyhv) ------------------------------
+# In a repo that tracks files under `.beads`, onboarding restores them and removes untracked ones
+# when it clones or cleans up a failed store, so it starts only when nothing there is uncommitted.
+# (With nothing tracked, it removes only what it added.) What a run itself leaves uncommitted is
+# noted under `.git`, by content, so a second try is not refused over bh's own files.
+
+_NOTE = "bh-onboard-left.json"
+#: What a store setup rewrites in checked-out scaffolding: put back after it, and never to be
+#: committed as a run cut short leaves them (config.yaml then names the internal remote).
+SETUP_REWRITES = (".beads/config.yaml", ".beads/metadata.json", ".beads/.gitignore")
+# bd's own runtime state, beside what ``precious`` lists. Never .env or .beads-credential-key.
+_RUNTIME = re.compile(
+    r"\.beads/("
+    r"(push-state|sync-state|http_target|http_local_metadata)\.json|last_pull"
+    r"|dolt-backup[^/]*\.json|(export-state|backup|dolt)/.*"
+    # a server bd started here: bd 1.3.4 does it for a read, during our own preflight
+    r"|dolt-server[^/]*)\Z"
+)
+# bd rewrites these from its store after writes; `hub-sync` itself dirties a tracked copy.
+_EXPORTS = (".beads/issues.jsonl", ".beads/interactions.jsonl")
+
+
+def _beads_git(base: Path, *args: str) -> str | None:
+    res = subprocess.run(  # noqa: S603
+        ["git", "--no-optional-locks", "-C", str(base), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",  # a file name need not be valid UTF-8
+        env=_clean_env(),
+    )
+    return res.stdout if res.returncode == 0 else None
+
+
+def git_paths(base: Path, *args: str) -> list[str]:
+    """The paths a ``git ... -z`` query names, whatever bytes they hold."""
+    return [p for p in (_beads_git(base, *args) or "").split("\0") if p]
+
+
+def _rewritten() -> frozenset[str]:
+    """bd's runtime files under ``.beads``, as ``precious`` knows them."""
+    from .precious import PURGE_REWRITTEN
+
+    kept = {".beads/.gitignore", ".beads/README.md"}  # a team's to edit
+    return frozenset(p for p in PURGE_REWRITTEN if p.startswith(".beads/")) - kept
+
+
+def _digest(path: Path) -> str:
+    if path.is_symlink():
+        return f"link:{os.readlink(path)}"
+    if not path.is_file():
+        return "not a file"
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _dirty_beads(base: Path, jsonl_is_source: bool) -> dict[str, str]:
+    """``{path: digest}`` of every uncommitted or untracked path under ``.beads``."""
+    out = _beads_git(
+        base, "status", "--porcelain=v1", "-z", "--no-renames", "-uall", "--", ".beads"
+    )  # fmt: skip
+    paths = [entry[3:] for entry in (out or "").split("\0") if len(entry) > 3]
+    # Nothing to lose in a deleted path, in what bh or bd writes again, or in our own leftovers.
+    rewritten = _rewritten()
+    paths = [
+        p
+        for p in paths
+        if os.path.lexists(base / p)
+        and p not in rewritten
+        and not _RUNTIME.match(p)
+        and not userfile.is_temporary(os.path.basename(p))
+    ]
+    if not jsonl_is_source:
+        paths = [p for p in paths if p not in _EXPORTS]
+    return {p: _digest(base / p) for p in paths}
+
+
+def _note_path(base: Path) -> Path | None:
+    out = (_beads_git(base, "rev-parse", "--git-path", _NOTE) or "").strip()
+    return base / out if out else None
+
+
+def _noted(base: Path) -> dict:
+    note = _note_path(base)
+    try:
+        data = json.loads(note.read_text()) if note else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def uncommitted_beads(base: Path, *, jsonl_is_source: bool) -> list[str]:
+    """The ``.beads`` paths holding changes that are not an earlier onboarding's own."""
+    if not _beads_git(base, "ls-files", "--", ".beads"):
+        return []
+    dirty = _dirty_beads(base, jsonl_is_source)
+    if not dirty:
+        return []
+    noted = _noted(base)
+    return sorted(
+        path.encode("utf-8", "backslashreplace").decode()  # for showing
+        for path, digest in dirty.items()
+        if noted.get(path) != digest
+    )
+
+
+def note_beads_leftovers(base: Path, *, jsonl_is_source: bool) -> None:
+    """After a run that started with nothing of the user's uncommitted: note what it left."""
+    note = _note_path(base)
+    if note is None:
+        return
+    left = _dirty_beads(base, jsonl_is_source)
+    if left:
+        userfile.write_text(note, json.dumps(left, sort_keys=True) + "\n")
+    else:
+        note.unlink(missing_ok=True)
 
 
 @dataclass

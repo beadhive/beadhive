@@ -11,12 +11,12 @@ Crucially both stacks now run compose with the ``.env`` overlay applied (previou
 from __future__ import annotations
 
 import os
-import shutil
 from typing import NoReturn
 
 import typer
 
 from . import config
+from .adapters import userfile
 from .run import ok, run
 
 #: Marker baked into the Beadhive image (docker/Dockerfile). An EXPLICIT signal, not a sniff of
@@ -128,6 +128,6 @@ def run_compose(backend, compose_file, template, *args, stack: str):
         _refuse_in_container(stack)
     if not compose_file.exists():
         compose_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(config.template(template), compose_file)
+        userfile.copy(config.template(template), compose_file)
     cmd = compose_cmd(backend) + ["-f", str(compose_file), *args]
     run(cmd, cwd=str(config.home()), env=read_env())

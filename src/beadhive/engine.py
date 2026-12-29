@@ -25,6 +25,7 @@ from typing import Protocol
 
 from . import bd as bd_mod
 from . import config
+from .adapters import userfile
 
 FEDERATION_TIMEOUT = 60.0  # seconds — federation status is a real network fetch per peer
 # seconds — dolt push/pull is a real bead-data transfer, so this is deliberately generous
@@ -335,7 +336,7 @@ def _drop_hint(config_path: Path, url: str, prior: str | None) -> None:
     if prior is None and not "".join(lines).strip():
         config_path.unlink()
         return
-    config_path.write_text("".join(lines))
+    userfile.write_text(config_path, "".join(lines))
 
 
 def _int(val) -> int:
@@ -1413,7 +1414,7 @@ class BdEngine:
         if kept and not kept[-1].endswith("\n"):
             kept[-1] += "\n"
         beads.mkdir(parents=True, exist_ok=True)
-        config_path.write_text("".join(kept) + _hint_line(url))
+        userfile.write_text(config_path, "".join(kept) + _hint_line(url))
         try:
             result = self.invoke(
                 args,

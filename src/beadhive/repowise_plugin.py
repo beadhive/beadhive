@@ -6,6 +6,7 @@ the other optional plugins: an absent binary, disabled flag, or unindexed clone 
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import typer
 from ruamel.yaml import YAML
 
 from . import gitworkspace, plugins, registry, run
+from .adapters import userfile
 from .config_consumer_ports import plugin_settings as config
 from .identity import workspace_root
 
@@ -230,8 +232,9 @@ def _backfill_vscode_config(path: Path, *, workspace: bool) -> None:
         if not isinstance(editor_files, dict) or editor_files.get("vscode") is False:
             continue
         editor_files["vscode"] = False
-        with config_path.open("w") as stream:
-            yaml.dump(data, stream)
+        stream = io.StringIO()
+        yaml.dump(data, stream)
+        userfile.write_text(config_path, stream.getvalue())
 
 
 def _index(path: Path, *, workspace: bool) -> int:

@@ -19,7 +19,18 @@ from pathlib import Path
 
 import typer
 
-from . import bd, cache_store, config, engine, gitworkspace, guard, hive, registry, store_locator
+from . import (
+    bd,
+    cache_store,
+    config,
+    engine,
+    gitworkspace,
+    guard,
+    hive,
+    registry,
+    store_locator,
+)
+from .adapters import userfile
 from .run import ChildTimeout, run
 from .run import bounded as run_bounded
 
@@ -543,7 +554,7 @@ def _adopt_cache_identity(cache: Path, database: str) -> str:
     for stale in ("project_id", store_locator.SERVER_DATABASE_KEY):
         data.pop(stale, None)
     beads.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    userfile.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     return f"{before} -> server/{database}"
 
 
