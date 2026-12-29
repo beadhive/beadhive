@@ -38,8 +38,14 @@ from beadhive.modules.work.application.attested_store import (
 )
 from beadhive.modules.work.application.impact import FailClosedResolver
 from beadhive.modules.work.application.trust_policy import keyless_factory
-from beadhive.modules.work.contracts.trust_seam import COLUMNS, Accepted, FinishCandidate
+from beadhive.modules.work.contracts.trust_seam import (
+    COLUMNS,
+    Accepted,
+    FinishCandidate,
+    LedgerFacts,
+)
 from beadhive.modules.work.domain.impact import BackendImpact
+from beadhive.modules.work.domain.landing_boundary import release_label
 
 # The world fixtures, resolved by name (test_trust_policy's own; autouse included).
 _routed_remotes_offline = _tp._routed_remotes_offline
@@ -50,6 +56,7 @@ world = _tp.world
 
 _REAL_REUSE_FILTER = attested_validation.reuse_filter
 EXACT = "finish-exact"
+RELEASE = "release-exact"
 BEAD = "wt/bead/issue/bh-x"
 CONTAINER = "wt/bead/epic/bh-e"
 UNIT, DOCS = "just attest-unit", "just attest-docs"
@@ -117,10 +124,15 @@ class Gate:
     def plant(self, rev: str, column: str = EXACT, *, at: float | None = None, **run) -> None:
         """A remote result of ``unit`` at ``rev``'s tree, accepted and recorded at ``column``."""
         self.world.tree, self.world.commit = self.tree(rev), rev
+        if column == RELEASE:
+            run["bead"] = release_label(rev)
         result = self.world.run(**run)
+        if column == RELEASE:
+            facts = LedgerFacts(RELEASE, "gate", release_label(rev))
+            result = replace(result, ledger=facts)
         if column == EXACT:
             result = replace(result, ledger=replace(FACTS, merge=rev))
-        rule = self.world.rule(accept_at=["submit", "merge", EXACT])
+        rule = self.world.rule(accept_at=["submit", "merge", EXACT, RELEASE])
         policy = self.world.policy(
             rule, recorder=AttestedStore(self.root, clock=lambda: NOW), shared_land=False
         )
@@ -202,6 +214,16 @@ def test_unaffected_key_is_carried_from_the_base_result_of_another_gate(gate, ph
     ran, out = gate.run(gate.c0, head, phase=phase, target=target)
     assert ran == [DOCS]
     assert f"{CARRIED} {gate.tree(gate.c0)[:12]}" in out
+
+
+def test_a_release_result_is_carried_from_the_base_and_used_at_its_own_tree(gate):
+    gate.plant(gate.c0, RELEASE)
+    head = gate.docs("1")
+    ran, out = gate.run(gate.c0, head)
+    assert ran == [DOCS] and CARRIED in out
+    gate.plant(head, RELEASE)
+    ran, out = gate.run(gate.c0, head, phase="submit")
+    assert ran == [DOCS] and REUSED in out
 
 
 def test_a_base_without_a_record_carries_from_a_recent_attested_tree(gate):
