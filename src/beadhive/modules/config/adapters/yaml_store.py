@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import fcntl
-import os
-import tempfile
+import io
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -14,6 +13,7 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 
+from ....adapters import userfile
 from ..domain.ports import ConfigDocument, ConfigScope, EditResult
 
 
@@ -86,30 +86,11 @@ class RoundTripYamlStore:
     def save_path(self, document: Mapping[str, Any], path: Path) -> None:
         """Replace *path* atomically; a failed dump never truncates live bytes."""
 
-        path = Path(os.path.realpath(path))  # a linked config stays a link
         path.parent.mkdir(parents=True, exist_ok=True)
-        mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
-        temporary: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                delete=False,
-            ) as stream:
-                temporary = stream.name
-                with self._parser() as yaml:
-                    yaml.dump(document, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.chmod(temporary, mode)
-            os.replace(temporary, path)
-            temporary = None
-            self._fsync_directory(path.parent)
-        finally:
-            if temporary is not None:
-                Path(temporary).unlink(missing_ok=True)
+        buffer = io.StringIO()
+        with self._parser() as yaml:
+            yaml.dump(document, buffer)
+        userfile.write_text(path, buffer.getvalue(), new_mode=0o600, replaces=True)
 
     def edit_document(
         self,
@@ -123,17 +104,6 @@ class RoundTripYamlStore:
             result = edit(document)
             self.save_document(scope, document)
             return result
-
-    @staticmethod
-    def _fsync_directory(directory_path: Path) -> None:
-        try:
-            directory = os.open(directory_path, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            pass
 
 
 __all__ = ("RoundTripYamlStore", "round_trip_yaml")

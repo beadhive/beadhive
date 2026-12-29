@@ -247,7 +247,7 @@ def fix_settings(cfg=None) -> bool:
     settings["autoRenameBranchFromWork"] = False
     data = {**data, "settings": settings}
 
-    userfile.write_text(path, json.dumps(data, indent=2))
+    userfile.write_text(path, json.dumps(data, indent=2), replaces=True)
     typer.echo(f"✓ orca: settings.autoRenameBranchFromWork set to false in {path}")
     return True
 

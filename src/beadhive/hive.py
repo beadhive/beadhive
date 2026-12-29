@@ -984,8 +984,12 @@ def cleanup_failed_bd_init(base=None) -> None:
     if _tracked_beads_files(base):
         # A furnished hive's checkout TRACKS `.beads/` scaffolding (bh-ky918): the precondition
         # above does not hold for those files, so restore them and drop only untracked debris.
-        restore_tracked_beads(base)
-        run(["git", "clean", "-fdq", "--", ".beads"], cwd=str(base), check=False, capture=True)
+        if before is None:
+            restore_tracked_beads(base)
+            run(["git", "clean", "-fdq", "--", ".beads"], cwd=str(base), check=False, capture=True)
+        else:  # not `git clean`: what was there before may be untracked, and stays
+            _remove_added(beads_dir, before[0])
+            restore_tracked_beads(base)
     elif before is not None:
         _remove_added(beads_dir, before[0])
     elif beads_dir.exists():

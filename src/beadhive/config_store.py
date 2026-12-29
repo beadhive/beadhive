@@ -21,6 +21,7 @@ from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
 from . import config_paths, config_publish_signal
+from .adapters import userfile
 from .modules.config.adapters import validation_verdicts
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
@@ -1664,26 +1665,10 @@ def save_host_legacy_migration(api, data, *, original_bytes: bytes) -> None:
 
 def _restore_host_bytes(api, original: bytes, *, written: bytes) -> None:
     """Restore the exact prior HOST carrier only if our own write still owns it."""
-    path = Path(os.path.realpath(api.config_path()))  # keep a linked HOST linked
+    path = api.config_path()
     if path.read_bytes() != written:
         raise api.ConfigError("HOST changed during selector readback; manual recovery required")
-    old_mode = path.stat().st_mode & 0o777
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=path.parent, prefix=f".{path.name}.", delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(original)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, old_mode)
-        os.replace(temporary, path)
-        temporary = None
-        RoundTripYamlStore._fsync_directory(path.parent)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    userfile.write_bytes(path, original, replaces=True)
     clear_load_cache()
 
 
@@ -1835,24 +1820,8 @@ def save_host_after_verified_export(api, data, receipt, mirror_plan) -> None:
             # A post-save failure restores the original selected SQL bootstrap.
             # The external writer freeze is still required across this boundary.
             if api.config_path().read_bytes() != original_bytes:
-                path = Path(os.path.realpath(api.config_path()))
-                old_mode = path.stat().st_mode & 0o777
-                temporary = None
-                try:
-                    with tempfile.NamedTemporaryFile(
-                        mode="wb", dir=path.parent, prefix=f".{path.name}.", delete=False
-                    ) as stream:
-                        temporary = Path(stream.name)
-                        stream.write(original_bytes)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.chmod(temporary, old_mode)
-                    os.replace(temporary, path)
-                    temporary = None
-                    RoundTripYamlStore._fsync_directory(path.parent)
-                finally:
-                    if temporary is not None:
-                        temporary.unlink(missing_ok=True)
+                path = api.config_path()
+                userfile.write_bytes(path, original_bytes, replaces=True)
                 clear_load_cache()
             if isinstance(exc, TransitionError):
                 raise api.ConfigError(str(exc)) from None

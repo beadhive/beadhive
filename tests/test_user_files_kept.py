@@ -116,6 +116,90 @@ def test_new_file_gets_the_umask_mode_and_read_only_is_refused(tmp_path):
         assert fresh.read_text() == "x"
 
 
+def _no_temporaries(folder):
+    assert not list(folder.glob(".*.tmp"))
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root ignores folder permissions")
+def test_writable_file_in_a_read_only_folder_is_still_saved(tmp_path):
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    target = folder / "settings.json"
+    target.write_text("old and much longer than the new text")
+    folder.chmod(0o555)
+    try:
+        userfile.write_text(target, "new")
+        assert target.read_text() == "new"
+    finally:
+        folder.chmod(0o755)
+
+
+def _refuse(monkeypatch, name, code):
+    def refuse(*args, **kwargs):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, name, refuse)
+
+
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EXDEV, errno.EPERM, errno.EROFS])
+def test_a_file_that_cannot_be_replaced_is_written_in_place(tmp_path, monkeypatch, code):
+    target = tmp_path / "settings.json"
+    target.write_text("old")
+    inode = target.stat().st_ino
+    _refuse(monkeypatch, "replace", code)
+    userfile.write_text(target, "new and longer")
+    assert target.read_text() == "new and longer" and target.stat().st_ino == inode
+    _no_temporaries(tmp_path)
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+def test_no_room_is_reported_and_never_written_in_place(tmp_path, monkeypatch, code):
+    target = tmp_path / "settings.json"
+    target.write_text("old")
+    _refuse(monkeypatch, "replace", code)
+    with pytest.raises(OSError) as raised:
+        userfile.write_text(target, "new and longer")
+    assert raised.value.errno == code and target.read_text() == "old"
+    _no_temporaries(tmp_path)
+
+
+def test_a_hard_link_keeps_both_names(tmp_path):
+    target, other = tmp_path / "settings.json", tmp_path / "other.json"
+    target.write_text("old")
+    os.link(target, other)
+    userfile.write_text(target, "new and longer")
+    assert other.read_text() == "new and longer" and target.samefile(other)
+    userfile.write_text(target, "s")
+    assert other.read_text() == "s"
+
+
+def test_full_disk_in_place_keeps_every_old_byte(tmp_path, monkeypatch):
+    target = tmp_path / "settings.json"
+    target.write_text("old")
+    os.link(target, tmp_path / "other.json")
+    _refuse(monkeypatch, "fsync", errno.ENOSPC)
+    with pytest.raises(OSError, match="No space"):
+        userfile.write_text(target, "new and longer")
+    assert target.read_text() == "old"
+
+
+def test_config_save_stays_possible_where_it_was(tmp_path):
+    """The config writer has always replaced: a read-only file, and now a link whose target's
+    folder takes no new file."""
+    store = RoundTripYamlStore(path_for=lambda scope: link)
+    link, real = _linked(tmp_path, "config.yaml", "providers: []\n", 0o600)
+    if os.getuid() != 0:
+        real.parent.chmod(0o555)
+        try:
+            store.save_document(ConfigScope.HOST, {"providers": ["github"]})
+        finally:
+            real.parent.chmod(0o755)
+        assert link.is_symlink() and "github" in real.read_text()
+    real.chmod(0o400)
+    store.save_document(ConfigScope.HOST, {"providers": ["gitlab"]})
+    assert "gitlab" in real.read_text() and stat.S_IMODE(real.stat().st_mode) == 0o400
+
+
 def test_cli_hive_init_on_a_full_disk_keeps_claude_settings(world, monkeypatch):
     repo = _hive(world)
     settings = repo / ".claude" / "settings.json"
@@ -391,8 +475,9 @@ def test_failed_clone_over_checked_out_beads_keeps_what_was_there(
     if tracked:
         git("add", ".beads/metadata.json", cwd=repo)
     git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
-    (repo / ".git" / "info" / "exclude").write_text(".beads/\n")
+    (repo / ".git" / "info" / "exclude").write_text(".beads/backup/\n")
     (beads / "backup" / "only.jsonl").write_text(MINE)
+    (beads / "issues.jsonl").write_text(MINE)  # untracked, not ignored, never refused over
 
     fake: FakeEngine = wired[0]
 
@@ -407,9 +492,9 @@ def test_failed_clone_over_checked_out_beads_keeps_what_was_there(
         onboard._act_bd_init(_ctx(repo, _cfg({"url": URL})))
 
     assert (beads / "backup" / "only.jsonl").read_text() == MINE
+    assert (beads / "issues.jsonl").read_text() == MINE
     assert (beads / "metadata.json").read_text() == metadata
-    if not tracked:  # tracked scaffolding leaves ignored debris to git, as before
-        assert not (beads / "half-cloned").exists()
+    assert not (beads / "half-cloned").exists()
 
 
 def test_cli_onboarding_that_fails_half_way_keeps_what_was_there(world, monkeypatch):
