@@ -33,10 +33,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1134,6 +1136,49 @@ def hive_derived_ids(hq_dir: Path) -> list[str]:
     return sorted(str(b["id"]) for b in beads if not str(b.get("id", "")).startswith(native))
 
 
+def _export_doomed(hq_dir: Path, ids: list[str], dest: Path) -> int:
+    """Write what ``bd delete`` of *ids* destroys to *dest* (0600, ``bd import`` JSONL): those
+    records, and HQ's other records that name one, whose links and text the delete rewrites.
+    Returns the count of the latter. Raises ``OSError``/``ValueError`` if it cannot be complete."""
+    named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, ids))})(?![\w-]|\.\w)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".pruning-") as scratch:
+        whole = Path(scratch) / "all.jsonl"
+        res = _bd(["export", "--all", "-o", str(whole)], hq_dir)
+        if res.returncode:
+            raise OSError(f"bd export failed: {err_line(res)}")
+        kept, missing, rewritten = [], set(ids), 0
+        for line in whole.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            key = str(json.loads(line).get("id", ""))
+            if key in missing:
+                missing.discard(key)
+            elif named.search(line):
+                rewritten += 1
+            else:
+                continue
+            kept.append(line)
+        if missing:
+            raise ValueError(f"the export lacks {len(missing)} of them, e.g. {min(missing)}")
+        partial = Path(scratch) / "doomed.jsonl"
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{line}\n" for line in kept))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(partial, dest)  # never over an earlier copy
+    return rewritten
+
+
+def _pruned_copy_path() -> Path:
+    """A FILE beside the dated HQ backup sets, so no retention (which counts directories) and
+    no ``hq restore`` listing ever takes it."""
+    from . import backup as backup_mod  # lazy: backup imports this module's BackupTarget shape
+
+    return backup_mod.hq_root() / f"pruned-{backup_mod.stamp()}-{secrets.token_hex(3)}.jsonl"
+
+
 def prune_aggregate(*, dry_run: bool = False, confirm: bool = False) -> None:
     """Delete the hive-derived beads a pre-split HQ accumulated, leaving HQ holding only its
     own hq-prefixed beads plus the git half.
@@ -1156,13 +1201,27 @@ def prune_aggregate(*, dry_run: bool = False, confirm: bool = False) -> None:
     typer.echo(
         f"HQ at {hq_dir} carries {len(ids)} hive-derived bead(s) (e.g. {', '.join(ids[:5])})"
     )
+    copy = _pruned_copy_path()
     if dry_run or not confirm:
         typer.echo(
             f"  DRY-RUN: would `bd delete` all {len(ids)}. Re-run with --confirm to apply.\n"
-            "  Nothing is lost: every one of them is a derived copy of a bead that lives in its "
-            f"own hive, and `{config.BINARY_ALIAS} sync` rebuilds the cross-hive view in the hub."
+            f"  Would delete: {', '.join(ids)}\n"
+            f"  They are first copied to a new pruned-*.jsonl file in {copy.parent}.\n"
+            "  Each is meant to be a derived copy of a bead that lives in its own hive "
+            f"(`{config.BINARY_ALIAS} sync` rebuilds the cross-hive view); an edit made only on "
+            "HQ's copy survives only in that file."
         )
         return
+    try:
+        rewritten = _export_doomed(hq_dir, ids, copy)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        typer.echo(f"✗ could not copy them first, so nothing was deleted: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"  copy of what is deleted: {copy}"
+        + (f" (with {rewritten} HQ bead(s) the delete rewrites)" if rewritten else "")
+        + f"\n  to undo: bd -C {hq_dir} import --allow-stale {copy}"
+    )
     res = _bd(["delete", *ids, "--force"], hq_dir)
     if res.returncode:
         typer.echo(f"✗ bd delete failed: {err_line(res)}", err=True)

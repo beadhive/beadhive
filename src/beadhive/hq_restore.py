@@ -29,6 +29,10 @@ names. Restore reads BOTH generations — location and filename — because a ba
 took before the relocation is still the only pre-push copy of their HQ, and a restore path
 that silently stops seeing it is worse than no relocation at all.
 
+The ``native`` level therefore takes a pre-restore snapshot of the live store first
+(:func:`native_backup.take_snapshot`, as ``bh backup restore`` does, bh-hpe1z1) and overwrites
+nothing if that fails.
+
 Safety follows the ``bh hive retire`` convention already in the codebase: ``--dry-run``
 previews with zero mutation, a real run needs ``--confirm``. The ``tar`` artifact moves the
 existing store aside rather than deleting it, so a failed extract is recoverable; the
@@ -40,6 +44,7 @@ it's actually usable (see ``resolve_level``'s ``tar_usable`` gate).
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import tarfile
 from dataclasses import dataclass, field
@@ -246,7 +251,7 @@ def _run_tar(hq_dir, backup, out, *, dry_run, confirm):
 
 
 def _run_native(cfg, hq_dir, backup, out, *, dry_run, confirm):
-    _plan_native(hq_dir, backup, out)
+    _plan_native(cfg, hq_dir, backup, out)
     if dry_run:
         out.ok = True
         return out
@@ -297,14 +302,69 @@ def _apply_tar(hq_dir: Path, backup: BackupSet, out: RestoreResult) -> RestoreRe
 # ---- native level: full-fidelity restore over the connection (non-embedded HQ) -
 
 
-def _plan_native(hq_dir: Path, backup: BackupSet, out: RestoreResult) -> None:
+def _hq_slug() -> str:
+    return f"{registry.HQ_PROVIDER}/{registry.HQ_ORG}/{registry.HQ_REPO}"
+
+
+def _plan_native(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult) -> None:
+    from . import backup as backup_mod
+
     out.actions.append(
         f"bd backup restore {backup.native} --force (Dolt-native, over the connection — no "
         "move-aside step: unlike the tar level, this overwrites the live store in place)"
     )
+    if not (hq_dir / ".beads").is_dir():
+        out.actions.append(f"no HQ store at {hq_dir}, so there is nothing to snapshot first")
+        return
+    out.actions.append(
+        f"lost from the live store: every bead, edit and Dolt commit made in HQ since "
+        f"{backup.label} was taken"
+    )
+    out.actions.append(
+        "a pre-restore snapshot of the live store is taken first, as a new set under "
+        f"{backup_mod.migrate_hive_root(_hq_slug(), cfg)} (no snapshot, no restore)"
+    )
+
+
+def _snapshot_live(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult) -> bool:
+    """Save the live store before :func:`_apply_native` overwrites it. False = do not restore."""
+    from . import native_backup
+
+    if not (hq_dir / ".beads").is_dir():
+        return True
+    shot = native_backup.take_snapshot(
+        cfg,
+        hq_dir,
+        slug=_hq_slug(),
+        prefix=registry.HQ_PREFIX,
+        attest_restore=False,
+        purpose="pre-restore",
+        allow_empty=True,  # a fresh HQ is what a restore is often run into
+    )
+    if shot.set_dir is not None:
+        # It holds HQ's bead text and real remote URLs: the owner's alone.
+        with contextlib.suppress(OSError):
+            shot.set_dir.chmod(0o700)
+    if not shot.ok:
+        out.actions.append(
+            "✗ pre-restore snapshot of the live store failed; nothing was overwritten: "
+            + "; ".join(shot.errors)
+        )
+        out.actions.append(
+            "if the live store is too broken to snapshot and you accept losing it: "
+            f"bd -C {hq_dir} backup restore {backup.native} --force"
+        )
+        return False
+    out.actions.append(f"✓ pre-restore snapshot of the live store: {shot.set_dir}")
+    out.actions.append(
+        f"to undo: {config.BINARY_ALIAS} backup restore {shot.set_dir} --hq --confirm {_hq_slug()}"
+    )
+    return True
 
 
 def _apply_native(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult) -> RestoreResult:
+    if not _snapshot_live(cfg, hq_dir, backup, out):
+        return out
     res = engine.get_engine(cfg).backup_restore(hq_dir, backup.native)
     if res.returncode:
         from .bd import err_line

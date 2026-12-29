@@ -427,9 +427,11 @@ def take_snapshot(
     dry_run: bool = False,
     attest_restore: bool = True,
     purpose: str = "",
+    allow_empty: bool = False,
 ) -> SnapshotResult:
     """Take a snapshot set and attest it. Never raises on an operational failure: the result
-    carries ``ok`` and ``errors``. ``dry_run`` plans only (zero mutation)."""
+    carries ``ok`` and ``errors``. ``dry_run`` plans only (zero mutation). ``allow_empty`` takes
+    a store with no beads too (its export is empty); the count check below still applies."""
     from . import engine as engine_mod
 
     hive_dir = Path(hive_dir)
@@ -493,7 +495,7 @@ def take_snapshot(
     if exp.returncode != 0 or not jsonl.is_file():
         return abort(f"JSONL export failed: {(getattr(exp, 'stderr', '') or '').strip()[-200:]}")
     issue_records, _other = _jsonl_counts(jsonl)
-    if issue_records == 0 and jsonl.stat().st_size == 0:
+    if issue_records == 0 and jsonl.stat().st_size == 0 and not allow_empty:
         return abort("JSONL export is empty")
 
     try:

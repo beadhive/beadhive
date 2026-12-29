@@ -358,7 +358,7 @@ No Dolt surgery, and nothing to hand-edit. Two halves:
 - **The HQ half** drops the rows that were never HQ's:
 
 ```sh
-bh hq prune-aggregate              # dry run: how many, and a sample
+bh hq prune-aggregate              # dry run: which beads, and where the copy goes
 bh hq prune-aggregate --confirm    # bd delete them, then re-assert HQ is clean
 bh hq push                         # publish the now-single-purpose database
 ```
@@ -369,8 +369,18 @@ own copy. The alternative (export the `hq-` beads, re-init, re-import) was rejec
 discards HQ's Dolt lineage and leaves every other host's clone diverged from a store it can no
 longer fast-forward to.
 
-Nothing is lost either way. Every pruned bead is a derived copy of a bead that still lives in
-its own hive, and `bh sync` puts the cross-hive view back in the hub where it belongs.
+Every pruned bead is meant to be a derived copy of a bead that still lives in its own hive, and
+`bh sync` puts the cross-hive view back in the hub where it belongs. An edit made only on HQ's
+copy is not in the hive, so `--confirm` first writes what it deletes (and the HQ beads whose
+links or text the delete rewrites) to `$BH_HOME/backups/hq/pruned-<instant>-<id>.jsonl`, mode
+0600, and prints the `bd import --allow-stale` that puts them back. If that copy fails, nothing
+is deleted. No retention removes the file.
+
+`bh hq restore` of a Dolt-native backup overwrites the live store in place, so it first takes a
+pre-restore snapshot of that store under `$BH_HOME/backups/migrate/local/factory/hq/`, as
+`bh backup restore` does, and prints the command that brings it back. If the snapshot fails,
+nothing is overwritten. The migrate root's retention (`backup.migrate_keep`) can later remove
+it.
 
 ## Authority modes {#authority-modes}
 

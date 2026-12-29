@@ -70,6 +70,13 @@ def _write_backup(root, label, *, tar_from=None, issues=None, native_from=None):
     return d
 
 
+@pytest.fixture
+def no_snapshot(monkeypatch):
+    """The pre-restore snapshot of the live store (bh-hpe1z1) has its own tests, in
+    test_hq_keep_copy.py; these fake engines serve the restore alone."""
+    monkeypatch.setattr(hq_restore, "_snapshot_live", lambda cfg, hq_dir, backup, out: True)
+
+
 # ---- discovery ----------------------------------------------------------------
 
 
@@ -259,7 +266,9 @@ def test_a_failed_extract_rolls_the_previous_store_back(backup_root, hq_dir):
 # ---- native round trip: connection-oriented, non-embedded HQ (bh-areg.1) ------
 
 
-def test_native_round_trip_restores_over_the_connection(backup_root, tmp_path, monkeypatch):
+def test_native_round_trip_restores_over_the_connection(
+    backup_root, tmp_path, monkeypatch, no_snapshot
+):
     """The OTHER headline of this bead: a server-mode backup restores into a server-mode HQ —
     a real round trip through the `Engine.backup_restore` seam, not just a green gate."""
     hq = tmp_path / "hq"
@@ -283,7 +292,7 @@ def test_native_round_trip_restores_over_the_connection(backup_root, tmp_path, m
     assert out.moved_aside is None  # no move-aside step for the connection-oriented level
 
 
-def test_native_restore_reports_a_bd_failure(backup_root, tmp_path, monkeypatch):
+def test_native_restore_reports_a_bd_failure(backup_root, tmp_path, monkeypatch, no_snapshot):
     hq = tmp_path / "hq"
     _write_metadata(hq, dolt_mode="server")
     monkeypatch.setattr(hq_restore.config, "hq_dir", lambda: hq)
@@ -302,7 +311,7 @@ def test_native_restore_reports_a_bd_failure(backup_root, tmp_path, monkeypatch)
 
 
 def test_native_level_is_usable_even_though_the_current_engine_is_embedded(
-    backup_root, hq_dir, monkeypatch
+    backup_root, hq_dir, monkeypatch, no_snapshot
 ):
     """The connection-oriented artifact restores over the connection, so it is never gated by
     `tar_usable` the way the `.tar.gz` artifact is — this is what makes `auto` correct
