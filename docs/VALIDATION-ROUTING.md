@@ -66,6 +66,7 @@ work:
       mode: off                 # off | shadow | accept
       accept_at: []             # subset of [submit, merge]
       accept_keys: []           # keys whose verdicts may count
+      share: false              # a result recorded at any gate counts at submit and merge
       validator_digests: []     # empty refuses accept mode
       pins: {identity: "", source_ref: "", trusted_root_sha256: "", repository_id: null}
       # every pin above is required to verify
@@ -96,6 +97,23 @@ locally. A local entry counts at every column.
 
 An accepted key leaves no local `runs/`, `verdicts/` or `carried/` record; its record is in the
 attested store, `<git-private>/validation/attested/`, and is re-verified at every use.
+
+### Shared results (`share: true`)
+
+Off by default (trust ADR [Amendment PE](design/remote-verdict-trust-adr.md), step 1). With
+`share: true` on a trust entry, `check`, `submit` and a merge into an epic branch take that
+entry's results whatever gate recorded them, `finish-exact` and `release-exact` included. They
+also carry one to later code when the impact receipt lists the key as unaffected: from the base
+tree, or (with `work.gate.carry.high_water`) from at most `work.gate.carry.max_roots` of the
+newest attested trees for the same command. Every check above runs again at each read and nothing
+is written.
+
+A red for the same tree and command wins: any retained local run that ended red (exit 75 is not
+red), or a remote run this host recorded as not passing, at the head, the base or the source. The
+gate then runs the key and says why. The merge onto the integration branch is unchanged.
+
+Publish the setting only once every host runs a release that knows it: an older `bh` refuses the
+unknown key.
 
 ## `bh doctor`
 

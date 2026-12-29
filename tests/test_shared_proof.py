@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import replace
 
 import pytest
 from tests import test_trust_policy as _tp
 from tests.test_trust_finish_exact import FACTS
 from tests.test_trust_policy import (
+    BACKEND,
     CMD_HASH,
     DAY,
     ENTRY,
@@ -36,7 +38,7 @@ from beadhive.modules.work.application.attested_store import (
 )
 from beadhive.modules.work.application.impact import FailClosedResolver
 from beadhive.modules.work.application.trust_policy import keyless_factory
-from beadhive.modules.work.contracts.trust_seam import Accepted, FinishCandidate
+from beadhive.modules.work.contracts.trust_seam import COLUMNS, Accepted, FinishCandidate
 from beadhive.modules.work.domain.impact import BackendImpact
 
 # The world fixtures, resolved by name (test_trust_policy's own; autouse included).
@@ -117,8 +119,6 @@ class Gate:
         self.world.tree, self.world.commit = self.tree(rev), rev
         result = self.world.run(**run)
         if column == EXACT:
-            from dataclasses import replace
-
             result = replace(result, ledger=replace(FACTS, merge=rev))
         rule = self.world.rule(accept_at=["submit", "merge", EXACT])
         policy = self.world.policy(
@@ -544,3 +544,78 @@ def test_share_is_off_by_default_and_refused_values_are_refused(world):
     assert world.rule().share is False
     with pytest.raises(ValueError):
         world.rule(share="sometimes")
+
+
+# ---- the guards behind the guards ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("column", COLUMNS)
+def test_only_submit_and_merge_share(world, column):
+    """The column list, asked directly: the exact columns also have F1 and R1 behind it."""
+    policy = world.policy(world.rule(accept_at=["submit", "merge", EXACT], share=True))
+    assert policy.shares(ENTRY, column) is (column in ("submit", "merge"))
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_only_an_accept_entry_shares(world, mode):
+    assert not world.policy(world.rule(mode=mode, share=True)).shares(ENTRY, "submit")
+
+
+def _reuse(gate, **trust):
+    """The read filter at ``submit`` over the hive's store, with ``trust`` entries by name."""
+    policy = gate.world.policy()
+    policy.trust = {name: gate.world.rule(share=share) for name, share in trust.items()}
+    policy.routed = {name: replace(ENTRY, name=name) for name in trust}
+    return attested_validation.AttestedReuse(
+        policy=policy,
+        store=AttestedStore(gate.root),
+        boundary="submit",
+        local_red=lambda _tree, _hash: "",
+    )
+
+
+def test_a_non_sharing_entrys_record_is_no_source_even_beside_a_sharing_entry(gate):
+    gate.plant(gate.c0, "submit")
+    tree = gate.tree(gate.c0)
+    both = _reuse(gate, **{BACKEND: False, "other": True})
+    assert both.sharing
+    assert both.lookup(KEY, CMD_HASH, tree) is not None  # its own exact-tree read, as before
+    assert both.lookup(KEY, CMD_HASH, tree, source=True) is None
+    assert _reuse(gate, **{BACKEND: True}).lookup(KEY, CMD_HASH, tree, source=True) is not None
+
+
+def test_without_sharing_nothing_is_a_source(gate):
+    gate.plant(gate.c0, "submit")
+    assert (
+        _reuse(gate, **{BACKEND: False}).lookup(KEY, CMD_HASH, gate.tree(gate.c0), source=True)
+        is None
+    )
+
+
+def test_without_a_reader_of_local_reds_nothing_is_shared(gate):
+    gate.plant(gate.c0, "submit")
+    reuse = replace(_reuse(gate, **{BACKEND: True}), local_red=None)
+    assert not reuse.sharing and reuse.red(KEY, CMD_HASH, gate.tree(gate.c0))
+
+
+def test_shared_carry_refuses_an_affected_key_handed_to_it(gate):
+    gate.plant(gate.c0, "submit")
+    head = gate.commit({"unit/a.txt": "1"})
+    cfg = gate.cfg()
+    keys = selective_validation.required_keys(gate.entry, cfg, "check")
+    resolver = FailClosedResolver(_Backend(), GitTreeDiff())
+    receipt = resolver.resolve(str(gate.repo), gate.c0, head, keys)
+    assert (
+        selective_validation.shared_carry(
+            _reuse(gate, **{BACKEND: True}),
+            gate.entry,
+            cfg,
+            resolver=resolver,
+            repo=str(gate.repo),
+            head_rev=head,
+            receipt=receipt,
+            keys=[key for key in keys if key.name == KEY],
+            scope=keys,
+        )
+        == ()
+    )
