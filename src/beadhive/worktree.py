@@ -73,6 +73,7 @@ from . import (
 from .config_consumer_ports import work_settings as config
 from .identity import resolve_actor, workspace_identity
 from .modules.work.adapters import tracked_edits
+from .modules.work.adapters.operator_files import git_reader
 from .modules.worktrees import (
     BATCH_BRANCH_PREFIX as _BATCH_BRANCH_PREFIX,
 )
@@ -1520,7 +1521,11 @@ def _merge_refresh(
         capture=True,
     )
     theirs = (theirs_res.stdout or "").strip() if theirs_res.returncode == 0 else ""
-    seat = _TierSeat(entry, workdir, branch, head, theirs) if head and theirs else None
+    seat = (
+        _TierSeat(entry, workdir, branch, head, theirs, _untracked(workdir))
+        if head and theirs
+        else None
+    )
     proceed = " — provisioning from the stale base"
 
     def merge(*flags: str):
@@ -1802,15 +1807,52 @@ class _TierSeat:
     branch: str
     head: str
     theirs: str
+    #: What the seat held beside its tracked files before the merge (:func:`_untracked`): none
+    #: of it is the tier's to remove. ``None`` when it could not be listed.
+    before: frozenset[str] | None = None
 
     @property
     def ref(self) -> str:
         return f"refs/heads/{self.branch}"
 
+    def held(self, path: str) -> bool:
+        """Whether the untracked ``path`` was there before the merge."""
+        before = self.before or frozenset()
+        return path in before or path.startswith(tuple(p for p in before if p.endswith("/")))
+
+
+def _untracked(workdir: Path) -> frozenset[str] | None:
+    """Every untracked path in ``workdir``, ignored or not; a directory git tracks nothing of is
+    one entry, with a slash at the end."""
+    listed = git_reader(workdir)(
+        "ls-files", "--others", "--directory", "--no-empty-directory", "-z"
+    )
+    return frozenset(_nul_paths(listed.stdout)) if listed.returncode == 0 else None
+
+
+def _remove_made(seat: _TierSeat) -> None:
+    """Remove the untracked, non-ignored files that appeared since the merge began. Not `git
+    clean`: what hid a file then need not hide it now (a command may have removed an untracked
+    `.gitignore`), and nothing that was already there is removed."""
+    if seat.before is None:
+        return
+    made = git_reader(seat.workdir)("ls-files", "--others", "--exclude-standard", "-z")
+    for path in _nul_paths(made.stdout):
+        # A trailing slash is a repository of its own, which `git clean -fd` leaves too.
+        if path.endswith("/") or seat.held(path):
+            continue
+        target = seat.workdir / path
+        with contextlib.suppress(OSError):
+            target.unlink()
+            for parent in target.parents:
+                if parent == seat.workdir:
+                    break
+                parent.rmdir()  # stops at the first directory that still holds something
+
 
 def _tier_cleanup(seat: _TierSeat) -> bool:
-    """A1.5 abort and cleanup: abort the merge, hard-reset to the recorded `head`, remove
-    untracked non-ignored output (`git clean -fd`, no `-x`), then assert the seat is clean, on
+    """A1.5 abort and cleanup: abort the merge, hard-reset to the recorded `head`, remove the
+    untracked non-ignored output (:func:`_remove_made`), then assert the seat is clean, on
     the container branch, at `head`. A command that switched or detached `HEAD` is undone first,
     so the reset moves the container branch and no other ref."""
     workdir = seat.workdir
@@ -1820,7 +1862,7 @@ def _tier_cleanup(seat: _TierSeat) -> bool:
         _tier_git(workdir, "symbolic-ref", "HEAD", seat.ref, check=False)
     _tier_git(workdir, "merge", "--abort", check=False)
     _tier_git(workdir, "reset", "-q", "--hard", seat.head, check=False)
-    _tier_git(workdir, "clean", "-q", "-fd", check=False)
+    _remove_made(seat)
     at = _tier_git(workdir, "rev-parse", "--verify", "HEAD", check=False)
     return (
         is_clean(workdir)
@@ -2063,6 +2105,9 @@ def _tier_bubble(
 ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
     """Run `tier`, stage and commit the bubble; returns ``(regenerated, retired)``."""
     regenerated = tier.run()
+    # Staged, such a file would be removed by the cleanup's ``reset --hard``.
+    if held := [path for _name, path in regenerated if seat.held(path)]:
+        raise _TierAbort(f"{', '.join(held)} was in the seat before the merge and is not tracked")
     tier.stage(regenerated)
     message = refresh_message(subject, regenerated, tier.retired)
     _commit_bubble(seat, message, tier.entries)

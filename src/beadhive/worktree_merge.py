@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import tempfile
-from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +30,8 @@ from beadhive_worktrees import (
 )
 
 from . import registry, worktree
-from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths, submodules
+from .modules.work.adapters.operator_files import operator_file_issue
+from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths
 
 
 class MergePreconditionError(RuntimeError):
@@ -127,111 +127,8 @@ def _edit_issue(clone: Path, wrote: str, back: str) -> str:
 
 
 def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
-    """The untracked and ignored files half of :func:`merge_workspace_issue`.
-
-    An ignored file that already holds, byte for byte, what would be written over it is no loss
-    and is left out. Git refuses over an untracked file it does not ignore, whatever it holds, so
-    that one stays in the answer."""
-    git = _reader(main)
-    listings = (
-        ("--others", "--exclude-standard"),
-        ("--others", "--ignored", "--exclude-standard"),
-    )
-    # ``--directory`` names a directory git would not look into (a virtualenv, a cache) once
-    # instead of file by file. It is opened below only where the operation reaches into it.
-    listed = [git("ls-files", *options, "--directory", "-z") for options in listings]
-    if any(result.returncode != 0 for result in listed):
-        return f"cannot inspect operator files in {main}"
-    if not any((result.stdout or "").strip("\0") for result in listed):
-        return ""
-
-    base_tree = git("ls-tree", "-r", "-z", base)
-    merged = git("merge-tree", "--write-tree", base, branch)
-    tree = (merged.stdout or "").splitlines()[:1]
-    if (
-        base_tree.returncode != 0
-        or merged.returncode not in (0, 1)
-        or not tree
-        or not re.fullmatch(r"[0-9a-f]{40,64}", tree[0])
-    ):
-        return f"cannot inspect incoming paths for {branch} onto {base}"
-    changed = git("diff", "--name-only", "-z", base, tree[0])
-    result_tree = git("ls-tree", "-r", "-z", tree[0])
-    if changed.returncode != 0 or result_tree.returncode != 0:
-        return f"cannot inspect incoming paths for {branch} onto {base}"
-    written = _blobs(result_tree.stdout or "")
-    held = _blobs(base_tree.stdout or "")
-    incoming_paths = set((changed.stdout or "").split("\0")) & set(written)
-    if replay:
-        touched = git("log", "--format=", "--name-only", "-z", f"{base}..{branch}")
-        if touched.returncode != 0:
-            return f"cannot inspect incoming paths for {branch} onto {base}"
-        incoming_paths |= set((touched.stdout or "").split("\0"))
-    touched_paths = incoming_paths | set(held)
-    touched_paths.discard("")
-    sorted_touched = sorted(touched_paths)
-
-    def reaches(local: str, *, left_behind=frozenset()) -> bool:
-        if local in touched_paths and local not in left_behind:
-            return True
-        parts = local.split("/")
-        if any("/".join(parts[:index]) in touched_paths for index in range(1, len(parts))):
-            return True
-        prefix = local + "/"
-        index = bisect_left(sorted_touched, prefix)
-        return index < len(sorted_touched) and sorted_touched[index].startswith(prefix)
-
-    # A repository inside this one is a single entry, with a slash at the end.
-    repositories: set[str] = set()
-    found: list[set[str]] = []
-    for options, result in zip(listings, listed, strict=True):
-        entries = [path for path in (result.stdout or "").split("\0") if path]
-        opened = [path for path in entries if path.endswith("/") and reaches(path.rstrip("/"))]
-        entries = [path for path in entries if not path.endswith("/")]
-        if opened:
-            inside = git("--literal-pathspecs", "ls-files", *options, "-z", "--", *opened)
-            if inside.returncode != 0:
-                return f"cannot inspect operator files in {main}"
-            entries += [path for path in (inside.stdout or "").split("\0") if path]
-        repositories |= {path.rstrip("/") for path in entries if path.endswith("/")}
-        found.append({path.rstrip("/") for path in entries})
-    untracked, ignored = found
-    # Git leaves the checkout of a submodule behind that a tree does without, and writes nothing
-    # into it where `base` has the submodule. It is in the way only of anything else there.
-    left_behind = (repositories & submodules(base_tree.stdout or "")) - incoming_paths
-
-    def same(local: str) -> bool:
-        """The ignored file ``local`` already holds what would be written there."""
-        path = main / local
-        blob = written.get(local)
-        if replay or blob is None or held.get(local, blob) != blob:
-            return False
-        if path.is_symlink() or not path.is_file():
-            return False
-        hashed = git("hash-object", "--no-filters", "--", local)
-        return hashed.returncode == 0 and (hashed.stdout or "").strip() == blob
-
-    collisions = sorted(
-        local
-        for local in untracked | ignored
-        if reaches(local, left_behind=left_behind) and not (local in ignored and same(local))
-    )
-    if collisions:
-        return (
-            "untracked path collides with the incoming merge: "
-            + ", ".join(
-                f"{local} (ignored, so git status does not show it)" if local in ignored else local
-                for local in collisions[:10]
-            )
-            + "; git would overwrite it: move it away or delete it first"
-        )
-    return ""
-
-
-def _blobs(listing: str) -> dict[str, str]:
-    """``path -> object id`` of a ``git ls-tree -r -z`` listing."""
-    entries = (line.partition("\t") for line in listing.split("\0") if line)
-    return {path: meta.split()[-1] for meta, _, path in entries}
+    """The untracked and ignored files half of :func:`merge_workspace_issue`."""
+    return operator_file_issue(main, base, branch, replay=replay)
 
 
 def merged_tip(clone: Path, base: str, pre: str) -> str:

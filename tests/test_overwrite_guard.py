@@ -10,16 +10,23 @@ tmp hive; every planted file holds a dummy value.
 | container refresh (assign/claim, ``work refresh``) | ``*_refresh_*`` |
 | shared-integration fast-forward of the local branch | ``*_shared_*`` |
 | ``work refine``'s rebase | ``*_refine_*`` |
-| What is no loss, or out of the way, blocks nothing | ``*_nothing_*``, ``*_holds_already*`` |
+| The same content: a later abort or reset would remove it | ``*_same_content``, ``*_data_*`` |
+| The tier's cleanup after its merge | ``*_tier_cleanup_*`` |
+| ``hive retire``'s snapshot of a dirty branch | ``*_snapshot_*`` |
+| What is out of the way blocks nothing | ``*_nothing_ignored_*``, ``*_out_of_the_way`` |
 """
 
 from __future__ import annotations
 
+import os
+from types import SimpleNamespace
+
 import pytest
 import typer
+from tests.test_config_regenerate import GENERATOR
 from tests.test_worktree import _ensure_hive, _git, _gitout
 
-from beadhive import work, work_refine, work_shared_land, worktree, worktree_merge
+from beadhive import safety, work, work_refine, work_shared_land, worktree, worktree_merge
 
 MINE = "dummy-only-copy\n"
 CONTAINER = "wt/bead/epic/mr-e"
@@ -100,6 +107,22 @@ def test_nothing_ignored_and_untracked_upstream_blocks_a_refresh(tmp_path, monke
     assert (seat / ".venv/lib/a.py").read_text() == MINE
 
 
+def test_a_name_that_is_not_utf_8_is_named_not_crashed_over(tmp_path, monkeypatch, capsys):
+    entry, repo, seat = _seat(tmp_path, monkeypatch)
+    name = os.fsdecode(b"caf\xe9.env")
+    _plant(repo, seat, name, ignore="*.env")
+
+    _commit(repo, "other.txt")
+    assert worktree.refresh_container(entry, CONTAINER, "main").status == "refreshed"
+
+    _commit(repo, name)
+    outcome = worktree.refresh_container(entry, CONTAINER, "main")
+
+    assert outcome.status == "dirty" and "caf\\xe9.env" in outcome.detail
+    assert (seat / name).read_text() == MINE
+    assert "caf\\xe9.env" in _said(capsys)
+
+
 def test_refresh_sees_an_ignored_file_inside_an_ignored_directory(tmp_path, monkeypatch):
     entry, repo, seat = _seat(tmp_path, monkeypatch)
     _plant(repo, seat, "cache/deep/mine.txt", ignore="cache/")
@@ -111,28 +134,149 @@ def test_refresh_sees_an_ignored_file_inside_an_ignored_directory(tmp_path, monk
     assert (seat / "cache/deep/mine.txt").read_text() == MINE
 
 
-def test_refresh_goes_on_over_an_ignored_file_that_holds_already_what_is_written(
-    tmp_path, monkeypatch
-):
-    entry, repo, seat = _seat(tmp_path, monkeypatch)
-    _plant(repo, seat, "local.env", "upstream\n")
-    _commit(repo, "local.env")
-
-    assert worktree.refresh_container(entry, CONTAINER, "main").status == "refreshed"
+# ---- the same content is still refused: once tracked, a later abort or reset removes the file ----
 
 
-def test_the_same_content_is_still_refused_where_the_way_there_writes_something_else(
-    tmp_path, monkeypatch
-):
-    """A checkout of ``base`` writes its bytes first, and a merge that then fails leaves them."""
-    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
-    _commit(repo, "local.env", "of-main\n")
+def _conflicting(tmp_path, monkeypatch):
+    """``main`` and ``incoming`` conflict in ``log.txt``; ``incoming`` also tracks ``local.env``,
+    which ``main`` holds as an ignored file with the same content."""
+    _cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "log.txt", "0\n")
     _git("checkout", "-qb", "incoming", cwd=repo)
-    _commit(repo, "local.env", "upstream\n")
-    _git("checkout", "-qb", "side", "main~1", cwd=repo)
+    _commit(repo, "local.env")
+    _commit(repo, "log.txt", "incoming\n")
+    _git("checkout", "-q", "main", cwd=repo)
+    _commit(repo, "log.txt", "main\n")
+    _plant(repo, repo, "local.env", "upstream\n")
+    return entry, repo
+
+
+def test_a_merge_that_would_abort_is_refused_over_the_same_content(tmp_path, monkeypatch):
+    entry, repo = _conflicting(tmp_path, monkeypatch)
+
+    with pytest.raises(worktree.MergePreconditionError, match="local.env"):
+        worktree_merge.merge_no_ff(entry, "incoming", "main")
+
+    assert (repo / "local.env").read_text() == "upstream\n"
+
+
+def test_a_merge_that_could_be_undone_is_refused_over_the_same_content(tmp_path, monkeypatch):
+    """A red re-validation resets the merge away, and with it what the merge made tracked."""
+    _cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _git("checkout", "-qb", "incoming", cwd=repo)
+    _commit(repo, "local.env")
+    _git("checkout", "-q", "main", cwd=repo)
+    head = _gitout("rev-parse", "HEAD", cwd=repo)
     _plant(repo, repo, "local.env", "upstream\n")
 
-    assert "local.env" in worktree_merge.merge_workspace_issue(repo, "main", "incoming")
+    with pytest.raises(worktree.MergePreconditionError, match="local.env"):
+        worktree_merge.merge_no_ff(entry, "incoming", "main")
+
+    assert _gitout("rev-parse", "HEAD", cwd=repo) == head
+    assert (repo / "local.env").read_text() == "upstream\n"
+
+
+def test_a_refresh_that_would_abort_is_refused_over_the_same_content(tmp_path, monkeypatch):
+    entry, repo, seat = _seat(tmp_path, monkeypatch)
+    _commit(seat, "log.txt", "seat\n")
+    _commit(repo, "log.txt", "main\n")
+    _commit(repo, "local.env")
+    _plant(repo, seat, "local.env", "upstream\n")
+
+    outcome = worktree.refresh_container(entry, CONTAINER, "main")
+
+    assert outcome.status == "dirty" and "local.env" in outcome.detail
+    assert (seat / "local.env").read_text() == "upstream\n"
+
+
+def _hidden_data(seat):
+    (seat / "data").mkdir()
+    (seat / "data/.gitignore").write_text("*\n")
+    (seat / "data/only-copy.db").write_text(MINE)
+
+
+def test_a_refresh_keeps_a_directory_that_hides_itself_when_upstream_tracks_its_data_rule(
+    tmp_path, monkeypatch
+):
+    """Overwritten, ``data/.gitignore`` would be removed by the abort, and the cleanup after it
+    would see the rest of ``data/`` as output of the merge."""
+    entry, repo, seat = _seat(tmp_path, monkeypatch)
+    entry["work"] = {"conflict": {"regenerate": [GENERATOR]}}
+    _commit(seat, "log.txt", "seat\n")
+    _commit(repo, "log.txt", "main\n")
+    _commit(repo, "data/.gitignore", "*\n")
+    _hidden_data(seat)
+
+    outcome = worktree.refresh_container(entry, CONTAINER, "main")
+
+    assert outcome.status == "dirty" and "data/.gitignore" in outcome.detail
+    assert (seat / "data/.gitignore").read_text() == "*\n"
+    assert (seat / "data/only-copy.db").read_text() == MINE
+
+
+@pytest.mark.parametrize("ignore", ["", "data/\n"], ids=["hides-itself", "excluded"])
+def test_the_tier_cleanup_removes_only_what_appeared_since_the_merge(tmp_path, monkeypatch, ignore):
+    _entry, repo, seat = _seat(tmp_path, monkeypatch)
+    (repo / ".git" / "info" / "exclude").write_text(ignore)
+    _hidden_data(seat)
+    head = _gitout("rev-parse", "HEAD", cwd=seat)
+    tier = worktree._TierSeat({}, seat, CONTAINER, head, head, worktree._untracked(seat))
+    # what a regenerate command might do: drop the rule that hid the data, and leave output
+    (seat / "data/.gitignore").unlink()
+    (seat / "out/deep").mkdir(parents=True)
+    (seat / "out/deep/made.txt").write_text("output")
+    (seat / "made.txt").write_text("output")
+
+    clean = worktree._tier_cleanup(tier)
+
+    assert (seat / "data/only-copy.db").read_text() == MINE
+    assert not (seat / "out").exists() and not (seat / "made.txt").exists()
+    assert clean == bool(ignore)  # unhidden, the kept data is named as dirt, not removed
+
+
+def test_the_tier_never_stages_a_file_that_was_there_before_the_merge(tmp_path, monkeypatch):
+    """A rule may hide it no longer by the end of the run; staged, a failed tier resets it away."""
+    _entry, _repo, seat = _seat(tmp_path, monkeypatch)
+    _hidden_data(seat)
+    head = _gitout("rev-parse", "HEAD", cwd=seat)
+    tier = worktree._TierSeat({}, seat, CONTAINER, head, head, worktree._untracked(seat))
+    staged: list = []
+    run = SimpleNamespace(run=lambda: (("gen", "data/only-copy.db"),), stage=staged.append)
+
+    with pytest.raises(worktree._TierAbort, match="data/only-copy.db"):
+        worktree._tier_bubble(tier, "subject", run)
+
+    assert not staged
+
+
+def test_a_retire_snapshot_refuses_before_it_writes_over_an_ignored_file(tmp_path, monkeypatch):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "local.env", "of-main\n")
+    _git("rm", "-q", "--cached", "local.env", cwd=repo)
+    _plant(repo, repo, "local.env")
+    head = _gitout("rev-parse", "HEAD", cwd=repo)
+    status = _gitout("status", "--porcelain", cwd=repo)
+
+    with pytest.raises(RuntimeError) as refused:
+        safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (repo / "local.env").read_text() == MINE
+    assert _gitout("rev-parse", "HEAD", cwd=repo) == head
+    assert _gitout("status", "--porcelain", cwd=repo) == status
+    assert _gitout("branch", "--list", "wip/x", cwd=repo) == ""
+    _named(str(refused.value), "local.env")
+
+
+def test_a_retire_snapshot_goes_on_past_ignored_files_out_of_the_way(tmp_path, monkeypatch):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _plant(repo, repo, "local.env")
+    (repo / "new.txt").write_text("wip")
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (repo / "local.env").read_text() == MINE
+    assert _gitout("show", "wip/x:new.txt", cwd=repo) == "wip"
+    assert _gitout("status", "--porcelain", cwd=repo) == ""
 
 
 def test_shared_fast_forward_refuses_before_it_touches_anything(tmp_path, monkeypatch, capsys):
