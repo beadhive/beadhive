@@ -15,6 +15,8 @@
   ``test_a_send_that_fails_*``, ``test_ctrl_c_*``, ``test_sigterm_*`` |
 | GitHub red: the local run decides, whatever ``on_remote_red`` says |
   ``test_a_github_red_*`` |
+| push-main's missing keys, the release's local runs, attest, epic finish: run here as today |
+  ``test_another_caller_*``, ``test_the_releases_own_local_runs_*``, ``test_only_the_bead_*`` |
 
 The gate half uses ``test_shared_proof``'s real repository, ledger, store and verifier; the
 router half the in-memory fake remote on an injected clock.  Planted dummy values only.
@@ -23,8 +25,10 @@ router half the in-memory fake remote on an injected clock.  Planted dummy value
 from __future__ import annotations
 
 import os
+import re
 import signal
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from tests import test_shared_proof as _sp
@@ -33,12 +37,13 @@ from tests import test_validation_remote_red_router as _rr
 from tests.test_shared_proof import DOCS, EXACT, REUSED, UNIT
 from tests.test_trust_policy import ENTRY, KEY
 
-from beadhive import selective_validation
+from beadhive import release, selective_validation, validation_key_runner
 from beadhive.bootstrap import attested_validation, validation_routing
 from beadhive.modules.work.application.attested_store import AttestedStore
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.contracts.remote_backend import RemoteBackendError
 from beadhive.modules.work.contracts.trust_seam import Accepted
+from beadhive.modules.work.domain.landing_boundary import release_label
 
 _routed_remotes_offline = _tp._routed_remotes_offline
 git_env = _tp.git_env
@@ -336,3 +341,74 @@ def test_an_ignored_signal_stays_ignored():
             assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     finally:
         signal.signal(signal.SIGHUP, previous)
+
+
+# ---- every other caller of the evaluator at the integration branch -------------------------------
+
+#: How each caller other than the merge of one bead names its gate onto ``main``.
+OTHER_CALLERS = {
+    "push-main hook's missing keys": {"phase": "push-main"},
+    "release bump's local run": {"phase": "release"},
+    "release attest (routed)": {"phase": "release", "bead": "bh-x"},
+    "epic finish": {"phase": "molecule", "bead": "bh-x"},
+    "epic finish, after the land": {"phase": "postland", "bead": "bh-x"},
+    "union": {"phase": "union", "bead": "bh-x"},
+}
+
+
+def _perfect_green(gate) -> str:
+    """A head whose every remote result is there, at the columns a reader could take it from."""
+    head = _merged(gate)
+    gate.plant(head, "submit")
+    gate.plant(head)  # finish-exact
+    gate.plant(head, _sp.RELEASE)
+    return head
+
+
+@pytest.mark.parametrize("how", OTHER_CALLERS)
+def test_another_caller_with_finish_accepted_runs_here_as_today(gate, monkeypatch, tmp_path, how):
+    head = _perfect_green(gate)
+    sent = _sends(monkeypatch, tmp_path)
+    _forbid_reads(monkeypatch)
+    args = {"target": "main", **OTHER_CALLERS[how]}
+    today, _out = gate.run(gate.c0, head, gate.cfg(share=True), **args)
+    listed, out = gate.run(gate.c0, head, _listed(gate, share=True), **args)
+    assert sorted(listed) == sorted(today) == [DOCS, UNIT]
+    assert sent == [] and REUSED not in out and _sp.CARRIED not in out
+
+
+@pytest.mark.parametrize("caller", ["_attest_remote_local", "_release_push_local"])
+def test_the_releases_own_local_runs_take_no_remote_result(gate, monkeypatch, tmp_path, caller):
+    head = _perfect_green(gate)
+    sent = _sends(monkeypatch, tmp_path)
+    ran: list[str] = []
+
+    class Runner:
+        def __init__(self, *_a, **_k):
+            self.kwargs = {}
+
+        def __call__(self, cmd: str) -> int:
+            ran.append(cmd)
+            return 0
+
+    monkeypatch.setattr(validation_key_runner, "CheckoutKeyRunner", Runner)
+    gate.wire()
+    cfg = _listed(gate, share=True)
+    label = release_label(head)
+    if caller == "_attest_remote_local":
+        rc = release._attest_remote_local(gate.entry, cfg, "just check", gate.repo, head, label)
+    else:
+        rc = release._release_push_local(gate.entry, cfg, "just check", gate.repo, head)
+    assert rc == 0 and sorted(ran) == [DOCS, UNIT] and sent == []
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
+def test_only_the_bead_merge_marks_a_gate():
+    """The mark is how ``finish`` accepts anything, so only the merge of one bead sets it."""
+    root = Path(__file__).resolve().parents[1] / "src" / "beadhive"
+    marking = {
+        path.name
+        for path in root.rglob("*.py")
+        if re.search(r"lands_bead=True|\"lands_bead\": True", path.read_text())
+    }
+    assert marking == {"work_merge.py", "selective_validation.py"}

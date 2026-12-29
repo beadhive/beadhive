@@ -147,11 +147,8 @@ class Gate:
     def record(self, rev: str, rc: int, cmd: str = UNIT) -> None:
         validation_ledger.record(self.entry, rev, cmd, rc, cfg=self.cfg())
 
-    def run(
-        self, base: str, head: str, cfg=None, *, phase="check", target=BEAD, candidate=None, **more
-    ) -> tuple[list[str], str]:
-        """One gate; what it ran and everything it said."""
-        cfg = cfg if cfg is not None else self.cfg()
+    def wire(self) -> None:
+        """The reuse filter on the planted verifier and clock, and the two-directory impact."""
         material = Material({hashlib.sha256(self.world.root).hexdigest(): self.world.root})
         factory = keyless_factory(repo=self.world.repo, integration_branch="main")
         self.monkeypatch.setattr(
@@ -166,6 +163,13 @@ class Gate:
             "impact_resolver",
             lambda *a, **k: FailClosedResolver(_Backend(), GitTreeDiff()),
         )
+
+    def run(
+        self, base: str, head: str, cfg=None, *, phase="check", target=BEAD, candidate=None, **more
+    ) -> tuple[list[str], str]:
+        """One gate; what it ran and everything it said."""
+        cfg = cfg if cfg is not None else self.cfg()
+        self.wire()
         ran: list[str] = []
 
         def runner(cmd: str) -> int:
