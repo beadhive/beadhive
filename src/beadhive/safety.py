@@ -831,9 +831,15 @@ def _beads_git(base: Path, *args: str) -> str | None:
         ["git", "--no-optional-locks", "-C", str(base), *args],  # noqa: S607
         capture_output=True,
         text=True,
+        errors="surrogateescape",  # a file name need not be valid UTF-8
         env=_clean_env(),
     )
     return res.stdout if res.returncode == 0 else None
+
+
+def git_paths(base: Path, *args: str) -> list[str]:
+    """The paths a ``git ... -z`` query names, whatever bytes they hold."""
+    return [p for p in (_beads_git(base, *args) or "").split("\0") if p]
 
 
 def _rewritten() -> frozenset[str]:
@@ -894,7 +900,11 @@ def uncommitted_beads(base: Path, *, jsonl_is_source: bool) -> list[str]:
     if not dirty:
         return []
     noted = _noted(base)
-    return sorted(path for path, digest in dirty.items() if noted.get(path) != digest)
+    return sorted(
+        path.encode("utf-8", "backslashreplace").decode()  # for showing
+        for path, digest in dirty.items()
+        if noted.get(path) != digest
+    )
 
 
 def note_beads_leftovers(base: Path, *, jsonl_is_source: bool) -> None:

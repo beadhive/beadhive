@@ -724,3 +724,9 @@ def test_a_very_long_name_can_be_made_and_rewritten(tmp_path):
     userfile.write_text(target, "new")
     userfile.write_text(target, "newer")
     assert target.read_text() == "newer" and list(tmp_path.iterdir()) == [target]
+
+
+def test_a_name_that_is_not_utf8_is_listed_not_crashed_on(world):
+    repo = _hive(world, beads=("config.yaml",))
+    Path(os.fsdecode(os.fsencode(repo) + b"/.beads/caf\xe9")).write_text(MINE)
+    assert safety.uncommitted_beads(repo, jsonl_is_source=False) == [".beads/caf\\udce9"]

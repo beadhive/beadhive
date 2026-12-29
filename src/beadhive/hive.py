@@ -960,10 +960,10 @@ def restore_tracked_beads(base=None) -> None:
     if before is None:  # there was no `.beads` folder, so nothing to lose
         run(["git", "checkout", "--", ".beads"], cwd=str(base), check=False, capture=True)
         return
-    listed = run(
-        ["git", "ls-files", "-z", "--", ".beads"], cwd=str(base), check=False, capture=True
-    )
-    gone = [p for p in (listed.stdout or "").split("\0") if p and base / p not in before[0]]
+    from . import safety
+
+    listed = safety.git_paths(base, "ls-files", "-z", "--", ".beads")
+    gone = [p for p in listed if base / p not in before[0]]
     if gone:
         run(["git", "checkout", "--", *gone], cwd=str(base), check=False, capture=True)
     _put_back(before[1])
@@ -1126,16 +1126,13 @@ _MOVED_ASIDE = re.compile(r"\.bak-\d{8}-\d{6}(-\d+)?(/|$)")
 def _unstage_leftovers(base: Path) -> None:
     """Take out of the index what bh moved aside, or left behind when killed: the user's own
     content, or half a file, is never committed by us, whatever the ignore rules say."""
-    staged = run(
-        ["git", "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A"],
-        cwd=str(base),
-        check=False,
-        capture=True,
+    from . import safety
+
+    staged = safety.git_paths(
+        base, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A"
     )
     held = [
-        p
-        for p in (getattr(staged, "stdout", "") or "").split("\0")
-        if p and (_MOVED_ASIDE.search(p) or userfile.is_temporary(os.path.basename(p)))
+        p for p in staged if _MOVED_ASIDE.search(p) or userfile.is_temporary(os.path.basename(p))
     ]
     if not held:
         return
