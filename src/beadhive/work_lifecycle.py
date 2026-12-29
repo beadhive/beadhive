@@ -32,10 +32,12 @@ package statically (``scripts/check_package_imports.py``).
 
 from __future__ import annotations
 
+import functools
 import importlib
 import os
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -439,7 +441,7 @@ def claim(
             raise typer.Exit(1)
         if refresh:
             _refresh_batch(cfg, hive, collapse)
-        work.work_group.claim_collapsed(cfg, hive, collapse, as_)
+        _naming_unupgraded_store(work.work_group.claim_collapsed)(cfg, hive, collapse, as_)
         return
     if group:
         if bead:
@@ -447,7 +449,7 @@ def claim(
             raise typer.Exit(1)
         if refresh:
             _refresh_batch(cfg, hive, work.work_group._members(group)[0])
-        work.work_group.claim_group(cfg, hive, group, as_)
+        _naming_unupgraded_store(work.work_group.claim_group)(cfg, hive, group, as_)
         return
     if not bead:
         typer.echo("✗ pass a bead <id> (or --group <ids> for a batch)", err=True)
@@ -471,6 +473,32 @@ def _refresh_batch(cfg: Any, hive: str, member: str) -> None:
     work._pull_state(cfg, work.worktree.locate(cfg, hive, member)[1], refresh=True)
 
 
+def _naming_unupgraded_store(attempt):
+    """When a claim fails on a store this bd cannot use until it is upgraded, say so after bd's
+    own error (bh-63drij). Only a failed claim pays for the check; the exit is unchanged."""
+
+    @functools.wraps(attempt)
+    def named(cfg, hive, ids, *args, **kwargs):
+        try:
+            return attempt(cfg, hive, ids, *args, **kwargs)
+        except Exception:
+            try:
+                from . import dolt_health
+
+                # Silent: a claim that failed on the hive itself has already said so.
+                with redirect_stderr(StringIO()):
+                    main = _work().worktree.locate(cfg, hive, ids.split(",")[0].strip())[1]
+                advice = dolt_health.store_upgrade_advice(main)
+            except Exception:  # the claim's own failure is what must reach the user
+                advice = None
+            if advice:
+                typer.echo(f"✗ {advice}", err=True)
+            raise
+
+    return named
+
+
+@_naming_unupgraded_store
 def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str, *, refresh: bool = False) -> Any:
     """Claim one bead and return its structured ``ClaimResult`` envelope (no success output)."""
     work = _work()

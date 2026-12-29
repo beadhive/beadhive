@@ -8,6 +8,7 @@ enabled (otherwise the line is N/A, never probed).
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -732,6 +733,17 @@ def _schema_version_check(entry, root: Path) -> Check:
     )
 
 
+_STORE_UPGRADE_LABEL = "bd store upgrade"
+
+
+def _store_upgrade_check(root: Path) -> Check | None:
+    """A warning, in place of the recorded schema line, when this bd cannot use this hive's store
+    until it is upgraded (bh-63drij). Unlike `_schema_version_check` it reads the store itself, so
+    it speaks with no HQ too; ``None`` in every other case, including an unreadable store."""
+    advice = dolt_health.store_upgrade_advice(root)
+    return Check(_STORE_UPGRADE_LABEL, False, "warn", advice) if advice else None
+
+
 def _hint_check(label: str, path: Path) -> Check:
     ok = path.exists() and AGF_MARKER in path.read_text(errors="ignore")
     return Check(
@@ -744,7 +756,7 @@ def _hint_check(label: str, path: Path) -> Check:
     )
 
 
-def scan(cfg, ident, entry, root: Path) -> list[Check]:
+def scan(cfg, ident, entry, root: Path, *, store_upgrade: bool = False) -> list[Check]:
     provider, org, repo = ident
     checks: list[Check] = []
 
@@ -850,7 +862,8 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_state_published_check(root))
     checks.append(_remote_behind_check(cfg, root))
     checks.append(_push_lock_check(root))
-    checks.append(_schema_version_check(entry, root))
+    upgrade = _store_upgrade_check(root) if store_upgrade else None
+    checks.append(upgrade or _schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)
     if seat_programs is not None:
         checks.append(seat_programs)
@@ -880,8 +893,14 @@ def _verbose_text(checks: list[Check]) -> str:
     return "\n".join(required) + "\n\n" + "\n".join(optional) + "\n\n"
 
 
-def probe_readiness(verbose: bool = False, cwd=None) -> ReadinessResult:
-    """Return transport-neutral readiness facts for the hives application service."""
+def probe_readiness(
+    verbose: bool = False, cwd=None, *, store_upgrade: bool = False
+) -> ReadinessResult:
+    """Return transport-neutral readiness facts for the hives application service.
+
+    ``store_upgrade`` also reads the store for the not-upgraded case. Only the person running
+    ``bh hive ready`` asks for it: the heartbeat wants ``.ready`` alone, which that warning never
+    changes, and the read can take many seconds on a slow server."""
 
     cfg = config.load()
     ident = workspace_identity(cwd)
@@ -902,7 +921,7 @@ def probe_readiness(verbose: bool = False, cwd=None) -> ReadinessResult:
     root = _repo_root(cwd)
     label = str(entry["prefix"]) if entry else repo
 
-    checks = scan(cfg, ident, entry, root)
+    checks = scan(cfg, ident, entry, root, store_upgrade=store_upgrade)
     failed = sum(1 for c in checks if c.required and c.state != "ok")
     return ReadinessResult(
         failed == 0,
@@ -920,6 +939,12 @@ def _readiness_payload(result: ReadinessResult, *, verbose: bool) -> dict:
     else:
         failed = sum(1 for check in result.checks if check.required and check.state != "ok")
         text = _verbose_text(list(result.checks)) if verbose else ""
+        if not verbose:  # named without -v too: the store cannot be used at all
+            text += "".join(
+                f"! {check.detail}\n"
+                for check in result.checks
+                if check.label == _STORE_UPGRADE_LABEL
+            )
         if failed:
             tail = "" if verbose else " (run -v for the breakdown)"
             text += (
@@ -965,7 +990,7 @@ def run_check(verbose: bool = False, cwd=None, *, as_json: bool = False) -> None
 
     result = hive_services.readiness_result(
         ReadinessRequest(verbose=verbose, cwd=str(cwd) if cwd is not None else None),
-        probe=probe_readiness,
+        probe=functools.partial(probe_readiness, store_upgrade=True),
     )
     payload = _readiness_payload(result, verbose=verbose)
     if as_json:

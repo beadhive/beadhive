@@ -199,7 +199,8 @@ one source. **Nix is not required.**
    **If your store is not migrated (schema v66), pin before you upgrade or use another source.**
    `brew upgrade` moves `bd` to 1.4.2, which refuses an unmigrated store until you run an explicit
    migration, and that migration is one way. `brew pin beads dolt` stops `brew upgrade` from moving
-   the versions you have installed; it does not select a version.
+   the versions you have installed; it does not select a version. To move the store, follow
+   [Upgrade one store](docs/UPGRADING.md#upgrade-one-store-from-bd-13x-to-14x).
 2. **Your own `bd` and `dolt` on `PATH`**, for example the
    [beads](https://github.com/gastownhall/beads/releases) and
    [Dolt](https://github.com/dolthub/dolt/releases/tag/v2.7.7) release binaries. `command -v bd dolt`
@@ -211,8 +212,10 @@ Whichever you choose:
 
 - **`bd` 1.3.4 or newer**, a released version, never a build from HEAD.
 - **`bd` must match the store.** A 1.4.x `bd` cannot read a store that has not been migrated
-  (schema v66), and a 1.3.x `bd` cannot open a migrated one (v74). Migration is one way: read
-  [the upgrade note](docs/UPGRADING.md) and back up before you move a store to 1.4.
+  (schema v66), and a 1.3.x `bd` cannot open a migrated one (v74). Migration is one way: before you
+  move a store to 1.4, follow
+  [Upgrade one store](docs/UPGRADING.md#upgrade-one-store-from-bd-13x-to-14x), which starts with a
+  push and a backup.
 - **Dolt 2.7.7** ([supported Dolt version](#supported-dolt-version)). 2.3.5 is best effort.
   `bd` 1.4.x needs Dolt 2.6 or newer.
 

@@ -834,3 +834,10 @@ def test_install_docs_name_all_three_bd_dolt_choices(path):
     assert re.search(r"own\W+`bd`\W+and\W+`dolt`\W+on\W+`PATH`", text)
     assert "Nix flake" in text
     assert "Nix is not required" in text
+
+
+def test_setup_check_carries_the_unupgraded_store_advisory(ws_home, monkeypatch):
+    _probe(monkeypatch)
+    monkeypatch.setattr(setup_mod, "store_upgrade_advisory", lambda line: f"upgrade: {line}")
+    found = {a["id"]: a["message"] for a in setup_mod.check_payload()["advisories"]}
+    assert found["bd-store-not-upgraded"] == "upgrade: bd version 1.3.4 (abc123)"

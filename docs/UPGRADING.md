@@ -134,6 +134,200 @@ anything, and never call `gh` to make up a name.
 - `--dry-run` refuses the same way when the real run would.
 - `bh hq init --create` is unchanged.
 
+## Upgrade one store from bd 1.3.x to 1.4.x
+
+For one person with one machine and one bead store. If more than one machine uses the store, stop
+and follow [the full runbook](#bd-134--140--the-store-migration) instead: two copies upgraded
+separately cannot be merged again. If one shared server holds several of your stores, read
+[that section](#several-stores-on-one-shared-server) before you start.
+
+**The upgrade is one way.** bd 1.3.x cannot open an upgraded store. The only way back is to
+restore the copy from step 3, and everything written after that copy is lost. `bh` never upgrades
+a store by itself.
+
+Run every step in one shell, in the main checkout of the repository (not in a git worktree, which
+holds only part of `.beads`). This command takes you there from any checkout or worktree:
+
+```sh
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+```
+
+An embedded store (made by a plain `bd init`) has no server: skip every `bd dolt start`,
+`bd dolt stop` and `bd sql` below, except in the first command of step 3, which works as it is.
+
+### 1. Check
+
+```sh
+bd version
+bd dolt start                      # "already running" is fine
+bd count
+```
+
+If bd is 1.4.x and the store is not upgraded, `bd count` refuses with
+`database is at v66, binary expects v74`. `bh setup check`, `bh hive ready` and a failed
+`bh work claim` say that the store needs an upgrade. bd may also print
+`Smart gate (BD_SMART_GATE): auto-applying ... migrations` above its refusal: the store is still
+not upgraded. If bd is 1.3.x, `bd count` prints a number.
+
+### 2. Push, with bd 1.3.x
+
+Stop everything that writes to the store first, such as agents and `bh work` sessions.
+
+bd 1.4.x cannot push a store that is not upgraded. If it is already installed, download bd 1.3.4
+from the [beads release page](https://github.com/gastownhall/beads/releases/tag/v1.3.4), unpack it
+into its own folder and point `OLD_BD` at that file. Otherwise your `bd` is the old one.
+
+```sh
+OLD_BD=bd                          # or: OLD_BD=/path/to/unpacked/bd
+"$OLD_BD" dolt commit -m 'before the bd 1.4 upgrade'    # "Nothing to commit." is fine
+"$OLD_BD" count                    # write the number down
+"$OLD_BD" list --limit 1           # and one bead you know
+"$OLD_BD" dolt remote list
+"$OLD_BD" dolt push                # skip if no remote is listed
+```
+
+If the push is rejected, stop here and sort that out first. With no remote at all, the copy from
+step 3 is your only backup.
+
+### 3. Back up
+
+The copy must be made with the server stopped. Ask bd where the data is, then stop the server:
+
+**A Dolt server that you run yourself** (a service or a container): skip `bd dolt start` and
+`bd dolt stop` in every step. Here, stop your server, set `DATA` to its data folder by hand in
+place of the first two commands below, and start it again after the copy.
+
+```sh
+DATA=$({ bd dolt start || bd dolt status; } 2>&1 | sed -n 's/^ *Data: *//p')
+bd dolt stop
+bd dolt status
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
+```
+
+`bd dolt status` must say `not running`, `not reachable` or `embedded`. If it says `running`, or
+`ps` lists a server for this store (one in a container does not show there), do not go on.
+
+```sh
+DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' .beads/metadata.json)
+BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
+mkdir "$BK" && cp -a .beads "$BK/beads" && cp -a "${DATA:?}" "$BK/data" &&
+  test -d "$BK/data/${DB:?}/.dolt" && echo "backup is complete" || echo "DO NOT GO ON"
+```
+
+Go on only after `backup is complete`. Keep that folder until you are sure of the upgrade, and
+note `BK` and `DATA`.
+
+### 4. Upgrade
+
+Install bd 1.4.x if you have not (`brew upgrade beads`, or the way you installed it), then:
+
+```sh
+bd version                         # 1.4.x
+bd dolt start                      # step 3 stopped the server
+bd migrate schema
+```
+
+`✓ Schema already at v74` is success, also on the run that did the upgrade. bd may refuse first:
+
+- `pending schema migrations alter pre-existing dirty tables`: run
+  `bd dolt commit -m 'before the bd 1.4 upgrade'`, then `bd migrate schema` again.
+- `refusing to auto-apply ... schema migrations to a remote-backed database`: usual for a store
+  with a remote. bd cannot tell whether another machine shares it. **Only if this machine is the
+  only one**, run:
+
+  ```sh
+  bd migrate schema --force
+  ```
+
+### 5. Verify
+
+```sh
+bd sql 'SELECT MAX(version) FROM schema_migrations'    # 74
+bd count                                               # the number from step 2
+bd list --limit 1                                      # the bead from step 2
+bd dolt push                                           # skip if you have no remote
+bh hive ready -v
+```
+
+### Way back
+
+This restores the copy from step 3. Writes made since are lost. Use the same shell, or set `BK`
+and `DATA` again, and go to the main checkout. Stop the server (or your own service):
+
+```sh
+bd dolt stop
+bd dolt status                     # must not say "running"
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
+```
+
+A server in a container does not show in `ps`. Only when no server for this store is running:
+
+```sh
+mv .beads "${BK:?}/beads-upgraded" && cp -a "$BK/beads" .beads
+mv "${DATA:?}" "${BK:?}/data-upgraded" && cp -a "$BK/data" "$DATA"
+```
+
+Then put bd 1.3.x first on `PATH` again (with Homebrew, use the unpacked release from step 2),
+and:
+
+```sh
+bd dolt start                      # or start your own service
+bd count                           # the number from step 2
+```
+
+If you pushed the upgraded store, the remote still holds it, and a `bd dolt pull` would upgrade you
+again. To overwrite the remote with the restored store, run `bd dolt push --force` with bd 1.3.x,
+before any pull.
+
+### Several stores on one shared server
+
+The stores share one data folder, so make **one** copy before the first upgrade and use only that
+one to go back. Going back takes every store back.
+
+1. Do steps 1 and 2 in the main checkout of every store.
+2. In one of them, set `DATA` and stop the server as in step 3. Then make the one copy, with the
+   main checkouts listed in `STORES`:
+
+   ```sh
+   STORES=(/path/to/first /path/to/second)
+   BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
+   COPIED=no
+   mkdir "$BK" && cp -a "${DATA:?}" "$BK/data" && COPIED=yes
+   n=0
+   for s in "${STORES[@]}"; do
+     n=$((n+1))
+     DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' "$s/.beads/metadata.json")
+     test $COPIED = yes && cp -a "$s/.beads" "$BK/beads-$n" && test -d "$BK/data/${DB:?}/.dolt" &&
+       echo "backup is complete: $s" || echo "DO NOT GO ON: $s"
+   done
+   ```
+
+   Go on only when every store has printed `backup is complete`.
+
+3. Do steps 4 and 5 in each checkout.
+
+To go back, stop the server once and check that it is down:
+
+```sh
+bd dolt stop
+bd dolt status                     # must not say "running"
+ps ax -o pid,command | grep '[d]olt sql-server'    # no server for this store may be listed
+```
+
+A server in a container does not show in `ps`. Only when no server for these stores is running:
+
+```sh
+n=0
+for s in "${STORES[@]}"; do
+  n=$((n+1))
+  mv "$s/.beads" "${BK:?}/upgraded-$n" && cp -a "$BK/beads-$n" "$s/.beads"
+done
+mv "${DATA:?}" "${BK:?}/data-upgraded" && cp -a "$BK/data" "$DATA"
+```
+
+Put bd 1.3.x back, run `bd dolt start` once, then `bd count` in each checkout, and
+`bd dolt push --force` in each one you had pushed after its upgrade.
+
 ## bd 1.4.0 → 1.4.2 — a binary swap
 
 **Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
@@ -255,9 +449,10 @@ have. `stable` is promoted by fast-forward from released tags of `main`, so the 
 both: bh therefore never compares `bd` versions to decide anything but the store. It refuses a
 tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the bd, the store
 schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew error; on a v66
-store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.0 on a v66
+store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.x on a v66
 store is bd's own refusal (reads fail with `database is at v66, binary expects v74`; migrate and
-pull refuse on a remote-backed store), which bh does not intercept.
+pull refuse on a remote-backed store), after which `bh setup check`, `bh hive ready` and a failed
+claim say how to upgrade ([one machine](#upgrade-one-store-from-bd-13x-to-14x)).
 `scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
 1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It was
 rehearsed on copies of all 39 databases of the factory's shared server

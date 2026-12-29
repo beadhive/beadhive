@@ -29,6 +29,12 @@ store, not the version: a tagged 1.3.x bd is refused BY NAME when the hive's sto
 v74 or later (:data:`MIGRATED_STORE_SCHEMA`), before bd fails with its own schema-skew error. On
 a v66 store a 1.3.x bd keeps working, and a store whose schema cannot be read is not judged.
 
+The other direction (bh-63drij): a bd 1.4.x on a store still at v66 refuses to read or write it
+until the store is upgraded, which bh never does.
+:func:`~beadhive.bd_version.store_fit` is the one judgement of "this bd against this store", used
+by the claim refusal here and by :func:`beadhive.dolt_health.store_upgrade_advice` (``bh setup
+check``, ``bh hive ready`` and a failed claim).
+
 A version that is not a plain tagged release (a dev, HEAD or rc build, or no bd on PATH) is
 allowed: it cannot be judged against a tag, and a missing bd fails the claim itself with its own
 error. The parse rule is shared with ``setup.py`` via :mod:`beadhive.bd_version`, so
@@ -37,14 +43,15 @@ error. The parse rule is shared with ``setup.py`` via :mod:`beadhive.bd_version`
 
 from __future__ import annotations
 
-from .bd_version import MIN_ATOMIC_CLAIM_BD, RELEASED_BD_ADVICE, tagged_release
-
-#: The store schema bd 1.4.0 migrates to (v66 -> v74, one way): a store at or past it can only
-#: be opened by a bd that knows it.
-MIGRATED_STORE_SCHEMA = 74
-
-#: The first bd release that opens a store at :data:`MIGRATED_STORE_SCHEMA`.
-MIN_BD_FOR_MIGRATED_STORE = (1, 4, 0)
+from .bd_version import (
+    MIGRATED_STORE_SCHEMA,  # noqa: F401  (also part of this module's surface)
+    MIN_ATOMIC_CLAIM_BD,
+    MIN_BD_FOR_MIGRATED_STORE,
+    RELEASED_BD_ADVICE,
+    StoreFit,
+    store_fit,
+    tagged_release,
+)
 
 
 class BdTooOldError(RuntimeError):
@@ -101,7 +108,7 @@ def require_atomic_claim(
     if found >= MIN_BD_FOR_MIGRATED_STORE or hive_dir is None:
         return
     schema = store_schema(hive_dir)
-    if schema is not None and schema >= MIGRATED_STORE_SCHEMA:
+    if store_fit(found, schema) is StoreFit.BD_TOO_OLD:
         needed = ".".join(str(n) for n in MIN_BD_FOR_MIGRATED_STORE)
         raise BdTooOldError(
             f"bd {shown} cannot open this hive's store: it is at schema v{schema} (migrated by "
