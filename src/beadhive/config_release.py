@@ -73,6 +73,21 @@ def release_preflight_defers_to_push(host=None) -> bool:
     return isinstance(section, dict) and section.get("preflight_defers_to_push") is True
 
 
+def release_local_confirm_keys(host=None) -> tuple[str, ...]:
+    """``release.local_confirm_keys`` (bh-wzlj6i; default none): the attest keys THIS host's
+    ``just release`` runs itself on the release commit before the push.  HOST layer only, as
+    :func:`release_preflight_defers_to_push`.  Unlike it, an unreadable host document raises:
+    a release must not push past a confirmation the operator may have asked for."""
+    host = host if host is not None else _config.load_host()
+    section = host.get("release") if isinstance(host, dict) else None
+    value = section.get("local_confirm_keys") if isinstance(section, dict) else None
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or not all(isinstance(name, str) for name in value):
+        raise ValueError("release.local_confirm_keys must be a list of attest key names")
+    return tuple(dict.fromkeys(value))
+
+
 def _host_release(host=None) -> dict:
     """The HOST document's ``release`` section (``{}`` when absent or unreadable)."""
     try:
@@ -273,6 +288,7 @@ __all__ = [
     "release_channel_stale_days",
     "release_channel_stale_releases",
     "release_preflight_defers_to_push",
+    "release_local_confirm_keys",
     "RELEASE_LANE_MAX_HOLD_DEFAULT",
     "release_lane_enabled",
     "release_lane_root",

@@ -4925,6 +4925,18 @@ class ReleaseConfig(_Section):
             "and a per-hive `release` override do not set it."
         ),
     )
+    local_confirm_keys: list[str] = Field(
+        default_factory=list,
+        description=(
+            "HOST-scoped (bh-wzlj6i). Attest key names `just release` runs on this host, on the "
+            "release commit, before the push (trust ADR Amendment PE, PE.6): a key with a local "
+            "green for that tree and command is reused, every other one executes here (never "
+            "carried, never taken from a remote result). A red, an unfinished run, or a name "
+            "that is not an enabled attest key refuses the release with nothing pushed. Empty "
+            "(the default) runs nothing. Read from the HOST config document only; a fleet "
+            "document (fleet.yaml or SQL) and a per-hive `release` override do not set it."
+        ),
+    )
     lane: bool = Field(
         True,
         description=(

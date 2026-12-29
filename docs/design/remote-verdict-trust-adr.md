@@ -3359,11 +3359,14 @@ integration branch. A host setting may require a local run of the remote keys on
 - **Step 2a** (`finish` in `accept_at`, PE.4, for the merge of one bead): built by `bh-op1a3u`.
   No published config names `finish`, and none may before the PE.5 bar is met and the operator
   says so.
+- **The local run of the remote keys at release** (PE.6): built by `bh-wzlj6i`, the host key
+  `release.local_confirm_keys` (default empty). It proves the release commit, not its parent, by
+  runs that execute on this host; see `docs/RELEASE-BUMP.md`, "The local confirm before the
+  push".
 - **Not built yet.** Runs sent at `submit` for the predicted merge tree (PE.4): built by
-  `bh-l7z0dv`. The local run of the remote keys at release (PE.6): built by `bh-wzlj6i`. The
-  report of the PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact`
-  and `release-exact` read as before, and so does every gate at `finish` but the merge of one
-  bead.
+  `bh-l7z0dv`. The report of the
+  PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact` and
+  `release-exact` read as before, and so does every gate at `finish` but the merge of one bead.
 - **The other readers** (`bh-cm0sa6`) are listed below. None was changed.
 
 ### Step 1 as built

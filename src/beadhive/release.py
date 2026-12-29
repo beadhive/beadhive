@@ -1416,6 +1416,127 @@ def bump_tree_gate(
     return 0 if taken else BUMP_GATE_NOT_TAKEN
 
 
+# ---- the local confirm before the push (bh-wzlj6i) -----------------------------------------
+
+
+def release_local_confirm(tag: str, hive: str = "") -> int:
+    """``just release``'s optional confirm (trust ADR Amendment PE, PE.6), before the push,
+    through ``scripts/release_local_confirm.py``: the host's ``release.local_confirm_keys``
+    hold a local green for the release commit B, the commit ``tag`` names, or the release is
+    refused (:data:`REFUSED`).  0 with nothing printed when the key is unset.
+
+    A local green of the same tree and command is reused; every other key executes here from a
+    clean checkout, never carried and never remote.  They run as one gate group (side by side
+    under engine ``local``).  Under release-exact step 2 the group also takes the local-only
+    release keys ``prepare`` would otherwise run after it, so the release has one local suite,
+    not two; ``prepare`` then reuses them."""
+    names = config.release_local_confirm_keys()
+    if not names:
+        return 0
+
+    from . import config_work_settings, selective_validation, validation_bypass
+    from .bootstrap.impact import attest_keys
+    from .modules.work.application import host_quiesce
+    from .modules.work.domain.landing_boundary import release_label
+    from .validation_key_runner import CheckoutKeyRunner
+
+    def refused(why: str) -> int:
+        typer.echo(f"✗ release local confirm: {why} — NOTHING WAS PUSHED", err=True)
+        return REFUSED
+
+    entry, _gate, refusal = _resolve(hive, "")
+    if refusal:
+        return refused(refusal)
+    cfg = config.load()
+    main = registry.hive_dir(entry)
+    sha = _commit_of(main, f"refs/tags/{tag}")
+    if not sha:
+        return refused(f"tag {tag!r} does not name a commit")
+    if validation_bypass.enabled(cfg, entry):
+        typer.echo("· release local confirm: the validation bypass is on; nothing is run")
+        return 0
+    if not (
+        config.gate_model(cfg, entry) == "keys" and selective_validation.configured(cfg, entry)
+    ):
+        return refused("release.local_confirm_keys needs a hive on attest keys")
+    attest = attest_keys(config_work_settings.attest_config(cfg, entry))
+    catalog = {key.name: key for key in attest if not key.is_disabled()}
+    if unknown := [name for name in names if name not in catalog]:
+        return refused(f"not an enabled attest key: {', '.join(unknown)}")
+
+    wanted = list(names)
+    if _release_push_on(cfg, entry):
+        parent = _commit_of(main, f"{sha}^")
+        receipt = _release_metadata_receipt(entry, main, parent, sha, attest) if parent else None
+        wanted += [
+            name
+            for name in _release_push_local_only(entry, cfg)
+            # one the release receipt marks unaffected is left to ``prepare``, which carries it
+            if name in catalog
+            and name not in wanted
+            and not (receipt and receipt.is_unaffected(name))
+        ]
+
+    def green(name: str) -> bool:
+        cmd = catalog[name].cmd
+        return validation_ledger.green_verdict(entry, sha, cmd, cfg=cfg) is not None
+
+    pending = [name for name in wanted if not green(name)]
+    if reused := [name for name in wanted if name not in pending]:
+        typer.echo(f"· release local confirm: already green on {sha[:12]}: {', '.join(reused)}")
+    ended: dict[str, int] = {}
+    if pending:
+        if quiet := host_quiesce.check("the release local confirm"):
+            return refused(f"{', '.join(pending)} not run\n{quiet}")
+        typer.echo(
+            f"→ release local confirm: running {', '.join(pending)} on B {sha[:12]} ({tag}), "
+            "on this host, before the push"
+        )
+        runner = CheckoutKeyRunner(
+            worktree, entry, sha, cfg=cfg, reuse=True, phase="release", bead=release_label(sha)
+        )
+        left = [catalog[name] for name in pending]
+        try:
+            engine = selective_validation._side_by_side_engine(runner, cfg, entry)
+            if engine is not None and len(left) > 1:
+                result = selective_validation._run_side_by_side(
+                    engine,
+                    runner,
+                    left,
+                    {},
+                    entry=entry,
+                    cfg=cfg,
+                    fail_fast=False,
+                    on_result=lambda name, rc, _wall: ended.__setitem__(name, rc),
+                )
+                left = [key for key in left if key.name in result.fallback]
+            for key in left:
+                ended[key.name] = runner(key.cmd)
+                if ended[key.name] != 0:
+                    break
+        except typer.Exit as exc:  # refused before it ran: the memory or disk floor
+            return refused(f"{', '.join(pending)} could not run (exit {exc.exit_code})")
+    if missing := [name for name in wanted if not green(name)]:
+        said = ", ".join(
+            f"{name} (exit {ended[name]})" if ended.get(name) else f"{name} (no green result)"
+            for name in missing
+        )
+        return refused(f"B {sha[:12]} is not green on this host: {said}")
+    typer.echo(f"✓ release local confirm: {', '.join(wanted)} green on {sha[:12]}")
+    return 0
+
+
+def release_local_confirm_abandoned(tag: str, hive: str = "") -> None:
+    """A confirm that refused, or was interrupted, stops the release before the push line's own
+    trap exists, so end B's release lane here."""
+    try:
+        entry, _gate, refusal = _resolve(hive, "")
+        sha = "" if refusal else _commit_of(registry.hive_dir(entry), f"refs/tags/{tag}")
+    except Exception:  # noqa: BLE001 -- an unresolved B ends whichever release holds the lane
+        sha = ""
+    lane_end(sha or None, why="the release local confirm refused (nothing was pushed)")
+
+
 # ---- the release lane (bh-7yqvzp) ---------------------------------------------------------
 #
 # From `just bump`'s dispatch of B's release-exact run until the release push ends, this frame's

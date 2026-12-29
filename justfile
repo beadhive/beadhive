@@ -1512,6 +1512,10 @@ release-preview *flags:
 # line's trap ends it however the push ends (success, failure, interrupt); a refused step 2 ends
 # it too. Abandoning a release ends it with `bh release recover --apply` or by hand with
 # `scripts/release_lane.py end`; a lane whose keeper is gone is cleared as stale.
+# THE LOCAL CONFIRM (bh-wzlj6i, host key release.local_confirm_keys, default empty): before the
+# push, scripts/release_local_confirm.py runs those attest keys on the bump commit on this host,
+# while B's release-exact run goes on; a red or unfinished run stops the release here. Unset, it
+# prints nothing. See docs/RELEASE-BUMP.md.
 # THE RUST RUN AFTER THE PUSH (bh-mv65ha): only when the push line succeeded, the last line starts
 # one background `rust` run of the release tree on this host and returns at once, so later changes
 # that do not touch rust carry from it (scripts/release_seed_rust.py; docs/RELEASE-BUMP.md). It
@@ -1521,6 +1525,7 @@ release tag="" remote="origin":
     @just _await-bump-gate
     @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    @BH_VALIDATION_RELEASE=1 uv run --locked python scripts/release_local_confirm.py "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
     @uv run --locked python scripts/release_push_gate.py prepare "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" || [ $? -ne 5 ]
     trap 'uv run --locked python scripts/release_lane.py end --rev "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" --why "the release push ended"' EXIT; trap 'exit 130' INT TERM HUP; ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"

@@ -275,6 +275,7 @@ def get_value(api, dotted: str, cfg=None, scope: str | None = None) -> dict:
 _HOST_RELEASE_KEYS: dict[tuple[str, ...], str] = {
     ("preflight_defers_to_push",): "each frame opts in for its own bump preflight",
     ("lane",): "each frame holds its own release lane",
+    ("local_confirm_keys",): "each frame chooses what its own releases run",
     ("lane_max_hold_seconds",): "each frame bounds its own release lane",
 }
 
