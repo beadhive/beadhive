@@ -346,6 +346,11 @@ def land(api, cfg, entry, main, built: Built, *, base: str, mol_branch: str) -> 
         _note(api, "M not landed; today's local finish")
         return False
     clone = api.worktree.clone_for_branch(entry, base)
+    # Again here, after the long gate: a file ignored now may have appeared during it, and both
+    # the checkout and the ``read-tree -u`` below would overwrite it without a word.
+    if issue := api.worktree.merge_workspace_issue(clone, branch, built.merge):
+        _note(api, f"in {clone}, {issue}; M not landed, today's local finish")
+        return False
     if not _on_branch(api, clone, head_ref):
         checkout = _git(api, clone, "checkout", "-q", branch)
         if checkout.returncode != 0 or not _on_branch(api, clone, head_ref):

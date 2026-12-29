@@ -1282,6 +1282,27 @@ def test_recover_apply_refuses_dirty_main_without_mutating_refs(hive):
     assert not _recovery_backups(hive)
 
 
+def test_recover_apply_refuses_before_writing_over_an_ignored_file(hive, monkeypatch):
+    """``git status`` is silent about an ignored file, and the install's ``reset --merge`` is not
+    (bh-mq1elp). The bump's own file set cannot plant one, so the shared check answers here."""
+    bumped = _bump(hive)
+    refs_before = _git("rev-parse", "HEAD", "v0.1.1", cwd=hive["repo"])
+    asked: list[tuple] = []
+
+    def in_the_way(main, base, branch, **_kwargs):
+        asked.append((base, branch))
+        return "untracked path collides with the incoming merge: local.env"
+
+    monkeypatch.setattr(release.worktree, "merge_workspace_issue", in_the_way)
+
+    res = _recover(hive, bumped, "--apply")
+
+    assert res.exit_code == 1
+    assert "recovery install refused" in res.output and "local.env" in res.output
+    assert asked and asked[0][1] == bumped
+    assert _git("rev-parse", "HEAD", "v0.1.1", cwd=hive["repo"]) == refs_before
+
+
 def _tree_files(version: str, *, cargo: bool = True, **over: str) -> dict[str, str]:
     """The real release file set at `version`: what a Cargo-aware `cz bump` leaves behind."""
     files = {

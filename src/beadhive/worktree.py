@@ -938,6 +938,14 @@ def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
             err=True,
         )
         return
+    if issue := merge_workspace_issue(target, "HEAD", base):
+        typer.echo(
+            f"WARNING: child {branch} is {behind} commit(s) behind {base} and was not re-pointed, "
+            f"reusing it as-is: in {target}, {issue}. Then re-run `bh work assign` / "
+            "`bh work claim`",
+            err=True,
+        )
+        return
     if reset_hard(target, base, submodules=True) == 0:
         typer.echo(f"✓ re-pointed stale child {branch} to refreshed {base} ({behind} commit(s))")
 
@@ -1466,6 +1474,15 @@ def refresh_container(
         return stopped(
             "dirty",
             f"{stale} but its seat worktree is dirty" + (f" ({hidden})" if hidden else ""),
+            proceed,
+            behind=behind,
+            workdir=workdir,
+        )
+    if issue := merge_workspace_issue(workdir, "HEAD", merge_ref):
+        return stopped(
+            "dirty",
+            f"{stale} but its seat worktree is dirty: in {workdir}, {issue}. Then run "
+            f"{refresh_verb(branch)}",
             proceed,
             behind=behind,
             workdir=workdir,

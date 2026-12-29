@@ -2825,6 +2825,9 @@ def _apply_recovery(
     status = _git(main, "status", "--porcelain=v1", "--untracked-files=normal")
     if status.returncode != 0 or status.stdout:
         preinstall_errors.append("main worktree/index are no longer clean")
+    # ``status`` is silent about an ignored file, and ``reset --merge`` below writes over one.
+    if issue := worktree.merge_workspace_issue(main, new_head, str(plan["old_head"])):
+        preinstall_errors.append(issue)
     if preinstall_errors:
         return REFUSED, (
             f"✗ recovery install refused: {'; '.join(preinstall_errors)}. No planned ref was "
