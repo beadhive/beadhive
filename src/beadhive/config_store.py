@@ -1157,6 +1157,22 @@ def request_refresh() -> Refresh:
     return _refresh
 
 
+def refresh_applicable(host) -> bool:
+    """Whether this host has an entry to keep young: an SQL-route HQ in trusted mode, the
+    cross-process cache on, and no elected-tenure cache (which serves reads without one)."""
+    from . import hq_tenure_cache
+    from .hq_port import configured_route
+
+    hq = host.get("hq") or {}
+    return bool(
+        (hq.get("sql") or {}).get("enabled") is True
+        and configured_route(host) == "sql"
+        and _shared_enabled()
+        and _shared_key(host) is not None
+        and not hq_tenure_cache.enabled(host)
+    )
+
+
 @contextmanager
 def _refresh_epoch(directory: Path, *, create: bool) -> Iterator[int | None]:
     """The locked descriptor of :data:`REFRESH_EPOCH`, ``None`` when it is absent and not to be

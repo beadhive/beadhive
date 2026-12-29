@@ -60,35 +60,19 @@ def child_environment(environ: Mapping[str, str]) -> dict[str, str]:
 # ---- the verb ------------------------------------------------------------------------------
 
 
-def _applicable() -> bool:
-    """Whether this host has an entry to keep young: an SQL-route HQ in trusted mode, the
-    cross-process cache on, and no elected-tenure cache (which serves reads without one)."""
-    from . import config_store, hq_tenure_cache
-    from .config_consumer_ports import daemon_settings as config
-    from .hq_port import configured_route
-
-    try:
-        host = config.load_host()
-        hq = host.get("hq") or {}
-        return bool(
-            (hq.get("sql") or {}).get("enabled") is True
-            and configured_route(host) == "sql"
-            and config_store._shared_enabled()
-            and config_store._shared_key(host) is not None
-            and not hq_tenure_cache.enabled(host)
-        )
-    except Exception:  # noqa: BLE001 - no HOST file or any doubt: nothing to refresh
-        return False
-
-
 def run_refresh(command: Callable[[], None]) -> int:
     """``bh _config-refresh``: run :data:`COMMAND`'s own startup with a live read, its output
     discarded, and print one status line. *command* is the CLI entry point."""
-    if not _applicable():
+    from . import config_store
+    from .config_consumer_ports import daemon_settings as config
+
+    try:
+        applicable = config_store.refresh_applicable(config.load_host())
+    except Exception:  # noqa: BLE001 - no HOST file or any doubt: nothing to refresh
+        applicable = False
+    if not applicable:
         print("config-refresh: not applicable")
         return NOT_APPLICABLE
-
-    from . import config_store
 
     refresh = config_store.request_refresh()
     sys.argv[1:] = list(COMMAND)
