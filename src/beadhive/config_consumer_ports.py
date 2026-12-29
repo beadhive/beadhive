@@ -186,6 +186,21 @@ plugin_settings = CapabilitySettings(
     _SOURCE,
 )
 
+#: ``bh config get``, on its own import-lazy tree (bh-jll5jw), and the helpers it shares with
+#: the other ``config`` verbs.
+config_read_settings = CapabilitySettings(
+    "config-read",
+    {
+        "BINARY_ALIAS",
+        "SCOPE_FLEET",
+        "SCOPE_HOST",
+        "_split_key",
+        "get_value",
+        "load",
+    },
+    _SOURCE,
+)
+
 #: The trust-profile diagnostics and self-placement (``bh hq why``, ``bh host lease adopt``'s
 #: ``place`` check, bh-sfp9o): they read the effective config and HQ checkout location only.
 trust_settings = CapabilitySettings(
