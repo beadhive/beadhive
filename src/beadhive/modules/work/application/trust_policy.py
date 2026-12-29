@@ -254,6 +254,9 @@ _NOT_LOOSE = frozenset({"relaxed", "conservative"})
 #: hive re-runs every key at ``postland``, so it would save nothing).
 _FINISH_EXACT_VALIDATION = frozenset({"relaxed"})
 _TIMEDELTA = TypeAdapter(dt.timedelta)
+#: The reader columns a shared result may count at (Amendment PE.3, step 1): the two before the
+#: integration branch.  ``finish``, ``finish-exact`` and ``release-exact`` are never here.
+SHARE_COLUMNS: tuple[str, ...] = ("submit", "merge")
 
 
 def accepting_columns(entry_type: str, dispatch_shape: str) -> tuple[str, ...]:
@@ -647,6 +650,19 @@ class ConfiguredTrustPolicy:
             f"{shared.get(self.shared_land, 'an unknown shared land')}",
         )
 
+    def shares(self, entry: BackendEntry, boundary: str) -> bool:
+        """Amendment PE.3: may a reader at ``boundary`` take ``entry``'s results whatever gate
+        recorded them, and carry them?  Only ``share: true`` under ``mode: accept``, and only
+        before the integration branch.  It widens no other check."""
+        rule = self.trust.get(entry.name)
+        return (
+            boundary in SHARE_COLUMNS
+            and not entry.is_local
+            and self._mode(entry) == "accept"
+            and rule is not None
+            and rule.share is True
+        )
+
     def counts(self, entry: BackendEntry, key: str, boundary: Column) -> bool:
         if boundary not in COLUMNS:
             raise ValueError(f"counts boundary must be one of {COLUMNS}: {boundary!r}")
@@ -845,12 +861,16 @@ class ConfiguredTrustPolicy:
         ``release-exact`` (Amendment RX): the same ``recorded_boundary`` / ``ledger`` (R2 and
         R1), and ``release_commit`` the READER's own R (R1 at use: without one nothing counts at
         ``release-exact``).
+
+        **Shared** (Amendment PE.3, :meth:`shares`): at ``submit`` and ``merge`` a record
+        accepted at an exact column is read too, so ``column`` is not evaluated there.
         """
         check_identity(key, boundary, tree, cmd_hash)
         static = self.static_checks(entry, key, boundary) if not entry.is_local else ()
         rule = self.trust.get(entry.name)
         checks = list(static)
-        if (boundary in EXACT_COLUMNS or recorded_boundary in EXACT_COLUMNS) and not entry.is_local:
+        exact = boundary in EXACT_COLUMNS or recorded_boundary in EXACT_COLUMNS
+        if exact and not entry.is_local and not self.shares(entry, boundary):
             checks.append(_column_check(boundary, recorded_boundary))
         expected = expected_checks(boundary, at_use=True)
         if entry.is_local or rule is None or not all(check.ok for check in checks):

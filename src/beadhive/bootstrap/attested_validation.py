@@ -36,6 +36,10 @@ itself.  This module is where it meets the world (trust ADR sections 5, 6 and 8)
   reach the column; the filter then reads only records accepted at ``release-exact`` and
   re-verifies them against R (R1, R2).  With ``release-exact`` not configured the filter is
   ``None`` before anything is read, as at every column.
+* **Shared results** (trust ADR Amendment PE.3).  With ``share: true`` on a routed entry, a gate
+  at ``submit`` or ``merge`` reads that entry's records whatever column accepted them, and may
+  carry one (:meth:`AttestedReuse.lookup` with ``source``).  A red for the tree and command,
+  local (``local_red``) or reported, refuses it.  Nothing is written.
 """
 
 from __future__ import annotations
@@ -213,16 +217,62 @@ class AttestedReuse:
     candidate: FinishCandidate | None = None
     #: The gate's own release commit R (``release-exact`` only, R1 at use).
     release_commit: str | None = None
+    #: ``(tree, cmd_hash)`` to the local red that stands there, or ``""`` (Amendment PE.1).
+    #: ``None`` turns sharing off: without a way to see local reds nothing is shared.
+    local_red: Callable[[str, str], str] | None = None
 
-    def lookup(self, key: str, cmd_hash: str, tree: str) -> TrustReport | None:
+    @property
+    def sharing(self) -> bool:
+        """Whether some routed entry shares at this gate's column (Amendment PE.3)."""
+        return self.local_red is not None and any(
+            self.policy.shares(entry, self.boundary) for entry in self.policy.routed.values()
+        )
+
+    def red(self, key: str, cmd_hash: str, tree: str) -> str:
+        """Why a red bars every shared result of ``key`` at ``tree``, or ``""``."""
+        if self.local_red is None:
+            return "local reds cannot be read"
+        if found := self.local_red(tree, cmd_hash):
+            return found
+        return self.store.red_reported(tree, cmd_hash, key)
+
+    def recent_trees(self, cmd_hash: str, *, exclude: Iterable[str], limit: int) -> list[str]:
+        """At most ``limit`` of the newest attested trees of ``cmd_hash`` not in ``exclude``:
+        the places a shared carry may look (Amendment PE.2)."""
+        skipped = set(exclude)
+        trees = [t for t in self.store.attested_trees(cmd_hash) if t not in skipped]
+        return trees[: max(limit, 0)]
+
+    def lookup(
+        self,
+        key: str,
+        cmd_hash: str,
+        tree: str,
+        *,
+        source: bool = False,
+        why: list[str] | None = None,
+    ) -> TrustReport | None:
         """An accepted re-verification of a stored attested record of ``key`` at ``tree`` and
         ``cmd_hash`` (the local catalog's), at this gate's column; ``None`` when none counts.
-        Records on the other side of ``finish-exact`` are never read (F2)."""
-        for found in self.store.find(tree, cmd_hash, key, boundary=self.boundary):
+        Records on the other side of ``finish-exact`` are never read (F2), except by an entry
+        that shares at this column (Amendment PE.3).  A ``source`` of a carry is read from a
+        sharing entry only.  ``why``, under sharing only, receives what refused a record."""
+        sharing = self.sharing
+        side = None if sharing else self.boundary
+        refusals: list[str] = []
+        read = False
+        for found in self.store.find(tree, cmd_hash, key, boundary=side):
+            read = True
             entry = self.policy.routed.get(found.entry_name)
             if entry is None or found.record["entry"].get("type") != entry.type:
                 continue
+            shared = sharing and self.policy.shares(entry, self.boundary)
+            if source and not shared:
+                continue
             if not self.policy.counts(entry, key, self.boundary):
+                continue
+            if shared and (red := self.red(key, cmd_hash, tree)):
+                refusals.append(red)
                 continue
             report = self.policy.reverify(
                 entry,
@@ -240,6 +290,11 @@ class AttestedReuse:
             )
             if report.accepted:
                 return report
+            refusals.append(report.reason)
+        if sharing and why is not None:
+            if not read and self.store.holds_record(tree, cmd_hash):
+                refusals.append("a stored record is incomplete or unreadable")
+            why.extend(dict.fromkeys(refusals))
         return None
 
 
@@ -413,6 +468,7 @@ def reuse_filter(
     verifier_factory: VerifierFactory | None = None,
     finish: FinishCandidate | None = None,
     release_commit: str | None = None,
+    local_red: Callable[[str, str], str] | None = None,
 ) -> AttestedReuse | None:
     """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
 
@@ -424,7 +480,8 @@ def reuse_filter(
     ``release_commit`` is the release preflight's R (Amendment RX): with ``phase`` ``release`` onto
     the integration branch it is ``landing_boundary``'s ``candidate`` (row 1c), the filter reads
     only ``release-exact`` records (R2) and re-verifies them against R (R1).  A caller passing
-    both ``finish`` and ``release_commit`` is refused: a gate has one candidate."""
+    both ``finish`` and ``release_commit`` is refused: a gate has one candidate.
+    ``local_red`` is the caller's reader of local reds, required for sharing (Amendment PE)."""
     if not isinstance(phase, str) or not isinstance(cfg, Mapping):
         return None
     if finish is not None and release_commit is not None:
@@ -457,4 +514,5 @@ def reuse_filter(
         boundary=boundary,
         candidate=finish if boundary == "finish-exact" else None,
         release_commit=release_commit if boundary == "release-exact" else None,
+        local_red=local_red,
     )

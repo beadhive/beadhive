@@ -265,6 +265,9 @@ advisory. No condition has a default that passes.
     global-only and cannot see per-hive settings, so this condition is evaluated per hive,
     against that hive's effective config (section 8). Whether it is also a per-hive `problems()`
     refusal is an open operator decision ("Operator decisions").
+    **2026-12-29:** [Amendment
+    PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) keeps this
+    condition and ends the claim that a local run stands (PE.4).
 
 **Green only.** A remote red, `error` or `vacuous` verdict is never an attestation, and it
 never blocks. The boundary treats K as having no remote verdict and runs it locally, so a
@@ -300,6 +303,10 @@ cell, such as a `candidate-ref` dispatch shape (section 6, "The trust seam").
 | `gitea-act`, any other shape: `dispatch: candidate-ref`, released Gitea with no service, a runner-held key, or no signature | advisory | advisory | advisory | advisory | advisory | advisory |
 | `hyperqueue` / `k8s-kueue`, worker on this host, run recorded by this host's `bh` | attestation | attestation | attestation | attestation | attestation | attestation |
 | `hyperqueue` / `k8s-kueue`, worker on another host | advisory | advisory | advisory | advisory | advisory | advisory |
+
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes the
+`gh-actions` `finish` cell in step 2 (PE.4); until that is built the table holds as written.
 
 Why the columns fall where they do:
 
@@ -337,6 +344,9 @@ Why the columns fall where they do:
   that reuse find a remote `submit` attestation, and offloads a key run only where the reuse
   misses (an expired verdict, a changed command). So stage 1 gains at `submit`, and little more;
   a per-bead merge into a container gains only in a hive that runs `conservative`.
+- **Changed 2026-12-29 by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate):** the two
+  bullets here and "`finish` is never remote" below (PE.3, PE.4).
 - **Phase-sharing does not leak acceptance.** A `--no-ff` land onto an unmoved base reuses an
   exact-tree verdict (Attested Green Decision 4), and `bh work finish` reuses the last member
   merge's verdict for the same container tree (`work_merge.py:279-290`). A remote attestation
@@ -351,7 +361,9 @@ Why the columns fall where they do:
   before: the union driver's result, or the tip after a land whose base moved. No remote run
   has seen it, and both run while the merge slot is held. A remote round trip of minutes under
   that slot is the wrong trade, whatever the trust.
-- **`finish` is never remote under this ADR.** It is the local run that the argument above
+- **`finish` is never remote under this ADR** (until [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), PE.4, is built).
+  It is the local run that the argument above
   rests on, so opening it would need a different argument, not more evidence for this one. In
   this fleet's profiles `push-main` and `release` select every key (`all`), and the operator
   owns `main`. Opening `molecule` needs its own amendment, with the stage 2 evidence of
@@ -544,6 +556,11 @@ source is an attested record is itself written to the attested store, under the 
 never to `carried/` (d); it keeps `source.producer`, and the same column filter applies to
 it, so neither exact-tree reuse nor carry can move a remote verdict to a stricter boundary.
 Carries never chain (Amendment 1).
+
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes this for a
+trust entry with `share: true`: a `submit` or `merge` read takes a record of any column, and derives
+a carry at each read without writing it (PE.2, PE.3).
 
 **The trust seam.** This ADR owns the seam the router calls (`bh-c93ba` D10) and its real
 implementation. An entry is `{name, type, dispatch_shape}`, built from the routing entry, and
@@ -853,6 +870,10 @@ work:
         runner_versions: []
 ```
 
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) adds `share` (PE.3)
+and, in step 2, `finish` to `accept_at` (PE.4).
+
 **Note 2026-12-22:**
 [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red),
 **proposed and not accepted**, would add two fields to a trust entry, `on_remote_red` and
@@ -965,8 +986,8 @@ trust it is **superseded** by the per-type roots of section 3.
 | A verdict replayed against another tree, or naming W | the tree, key and `cmd_hash` in the signed bytes are compared with locally computed values (the tree is `attest`'s `tree` argument, from the run's `RunRef`); W is never a match (1.6) |
 | A verdict replayed from another repository or a fork | the numeric repository id pin (`bh-qpxui` E10 row 10) |
 | A verdict replayed later | the TTL from the Tlog or the service's signed time, and future-dated times refused (section 5) |
-| A verdict replayed at a stricter boundary | the column filter on reads, exact-tree reuse and carries (sections 2 and 6) |
-| A validation whose target is the integration branch under a non-`finish` phase string: a standalone bead's `merge` onto `main`, a batch `merge --group` onto `main` (phase `merge`, no main flag), a top-level `bh work finish` (phase `molecule`), union or `postland` on `main` | the column is the target's, so it is `finish`: the attested source is never consulted and the key runs locally (Terms; section 6, "The code gap this names") |
+| A verdict replayed at a stricter boundary | the column filter on reads, exact-tree reuse and carries (sections 2 and 6) [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) widens this for `share: true` below the integration branch (PE.3). |
+| A validation whose target is the integration branch under a non-`finish` phase string: a standalone bead's `merge` onto `main`, a batch `merge --group` onto `main` (phase `merge`, no main flag), a top-level `bh work finish` (phase `molecule`), union or `postland` on `main` | the column is the target's, so it is `finish`: the attested source is never consulted and the key runs locally (Terms; section 6, "The code gap this names") [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes this only in step 2 (PE.4). |
 | A caller that passes no target, or a target that cannot be normalised to `refs/heads/<name>` (a tag, a sha, a remote-tracking ref) | counts as `finish`; the attested source is not consulted |
 | `main` given as the target and `refs/heads/main` as the integration branch, or the other way round | both are normalised before the comparison, so it is the integration branch: `finish` |
 | Phase `merge` onto a ref that is not a `wt/bead/epic/<id>` container (a bead branch, any other branch), or any other phase-and-target pair outside the allow-list | `finish`: a container is recognised positively, never inferred from "not the integration branch" (Terms) |
@@ -979,7 +1000,7 @@ trust it is **superseded** by the per-type roots of section 3.
 | The JUnit report is missing, vacuous, or its digest is wrong | advisory (1.7) |
 | Shards are missing, or do not reconcile or are not disjoint | `error`, advisory (`remote_backend.py`, `reconcile_shards`) |
 | A cosign-key verdict without a signed time, or an old one | advisory (section 5) |
-| A remote red | never blocks; the key runs locally (section 1). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted) would make this the default `local` of an operator setting `on_remote_red` |
+| A remote red | never blocks; the key runs locally (section 1). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted) would make this the default `local` of an operator setting `on_remote_red`. Under [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), a recorded one also refuses a shared result (PE.3, as built). |
 | Trust config absent, invalid, or naming a refused column | off for that entry; a refused column is a config validation error, not a silent drop |
 | A `work.validation_trust` entry set in a per-hive or host layer, naming `local` as its `type`, or whose name matches a routed entry of a different `type` in a hive (checked per hive, on its effective config) | refused by `problems()`, loud (section 8; `bh-c93ba` failure row 25) |
 | A `work.validation_trust` entry whose name matches no routed entry in a hive | inert in that hive, never consulted and not refused; that hive's `bh doctor` notes it (section 8) |
@@ -1022,6 +1043,10 @@ trust it is **superseded** by the per-type roots of section 3.
 - **Rollback is one setting.** `mode: off` (or `accept_at: []`, or `accept_keys: []`) returns
   to today's behavior byte for byte. Attested records stay on disk, ignored.
 - **The advisory lane keeps working unchanged.** v1 verdicts still ingest as advisory records.
+
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes where a
+local run is sure to exist (PE.4, PE.6).
 
 ## Operator decisions (decided 2026-12-13)
 
@@ -1182,6 +1207,9 @@ remote run has seen (union and `postland` on `main`), a standalone bead's merge 
 after its land (`_postland_bead_rc`), and `push-main` and `release`, the gates before `main`
 leaves the factory. Opening them removes the last local run before publication.
 
+**2026-12-29:** reopened and accepted with a bar by [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.4, PE.5).
+
 **C. Accept an attestation of the container tip C at finish.** *Rejected.* C is not what lands.
 When `main` moved after the container's last refresh, the land writes T_M, a tree no run has
 seen, and today's `postland` stale arm then validates T_M locally under the slot
@@ -1243,6 +1271,9 @@ column `finish-exact`**, unchanged, and these hold as well:
   never counts at `finish-exact`, even for an equal tree. A `finish-exact` attestation never
   counts at any other column. Neither exact-tree reuse nor a carry moves a verdict into or out
   of `finish-exact`. Each finish dispatches its own run for its own M.
+  **2026-12-29:** F2 is struck by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1
+  only a sharing `submit` or `merge` read crosses it.
 - **F3. The same entry, the same pins, the same validator allow-list.** No new trust material
   is introduced. The entry is the one stage 1 uses; its pins (section 5: trusted root,
   repository id, exact identity, issuer, source ref, trigger) are unchanged; the validator
@@ -1823,6 +1854,9 @@ rule.
   await`, the pre-push hook, the bump-parent check and exact-tree reuse at every land never see
   it. Neither exact-tree reuse nor a carry moves a verdict into or out of `release-exact`, and
   that includes the bump tree (RX.7). Each proof is a run dispatched for that exact commit.
+  **2026-12-29:** R2 is struck by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1
+  only a sharing `submit` or `merge` read crosses it.
 - **R3. The same entry, the same pins, the same allow-lists.** No new trust material is
   introduced. The entry is the one stage 1 and stage 1b use. Its pins (section 5) are
   unchanged. The validator digest must be in the same `validator_digests` allow-list, with its
@@ -3271,3 +3305,84 @@ then remote.
 - Whether a gate red under `local` is recorded (open decision 5).
 - The reader floors of `shadow_at` and `release_push` (RR.7).
 - The leg condition that would let a leg-split key's red be decided ("Terms added").
+
+## Amendment PE (accepted 2026-12-29) — a verified result is proof at every gate
+
+**Status: Accepted** (operator, 2026-12-29). **Beads:** `bh-c996y0`, `bh-c1a5t4`, epic
+`bh-u2wlpn`. **Amends:** condition 13; section 2 (the `finish` column and the bullets on it);
+section 6, "Storage and reads"; section 8 (`accept_at`); section 11; S1B option B and F2; RX R2.
+Every other rule stands.
+
+**PE.1 The rule.** A result that passes every condition of section 1, for the same tree and the
+same `cmd_hash`, is proof at any gate, wherever it ran and whichever gate asked for it. It
+carries to a later tree when the impact receipt lists the key as unaffected. The tree and the
+command identify the proof; the commit and the column do not. Unsigned, unfenced (unless exempt),
+unverified-cache, `shadow` and partial runs are never proof, nor is an expired or revoked result.
+A local red for the same tree and command wins, and so does a local red at a carry's source.
+
+**PE.2 Carry from a result.** The source is an accepted record at the base tree, or at one of the
+newest attested trees for the same command. It is verified again at every read and nothing is
+stored, so it never chains, keeps the source's age, and stops counting when its record does.
+F1 and R1 bind a run to its commit when it is recorded; a later read asks for the tree only.
+F2 and R2 are struck.
+
+**PE.3 Step 1: before the integration branch.** `check`, `submit` and `merge` read any accepted
+result under PE.1. Set per trust entry: `share: true`. Default off.
+
+**PE.4 Step 2: the integration branch.** `accept_at` may name `finish`. A merge onto the
+integration branch may then stand on accepted results for the merged tree, and may send its keys
+to a remote runtime. A run may be started at `submit` for the predicted merge tree. A result that
+is missing, red or late gives way to a local run. `union` and `postland` send no remote run.
+Condition 13 still requires a local landing and `work.validation` other than `loose`; "a local
+run stands before the integration branch" no longer follows from it.
+
+**PE.5 Bar for adding `finish`.** All of:
+
+1. PE.3 on for at least 7 days and one release.
+2. The hosted runner and the landing host run the same bd minor version.
+3. At least 100 executed local and remote pairs per key for `stateful`, `root-composition` and
+   `rust`.
+4. 30 landings in a row with no remote-green, local-red pair. Each such pair needs a closed
+   root-cause bead before the count restarts.
+5. One rehearsal each of: result used, run waited for, remote red, timeout, `main` moved.
+
+**PE.6 Residual risk.** With `finish` accepted, no process on this host need run a remote key on
+a tree before it lands or before it is published. A false green, a difference between the hosted
+and local environments, or a candidate that forges its own shard verdict can reach the
+integration branch. A host setting may require a local run of the remote keys on R at release.
+
+**PE.7 Rollback.** Remove `finish` from `accept_at` (step 2). Set `share: false` (step 1).
+
+### What is built, and by which bead
+
+- **Step 1** (PE.1 to PE.3, and `share` in PE.7): built by `bh-fy971z`.
+- **Not built yet.** `finish` in `accept_at` (PE.4): built by `bh-op1a3u`. Runs sent at `submit`
+  for the predicted merge tree (PE.4): built by `bh-l7z0dv`. The local run of the remote keys at
+  release (PE.6): built by `bh-wzlj6i`. The readers that ask the local ledger only (the release
+  predicate, the pre-push hook, `bh release await`): built by `bh-cm0sa6`. The report of the
+  PE.5 pairs: built by `bh-5la01g`. Until then `finish`, `union`, `postland`, `molecule`,
+  `finish-exact` and `release-exact` read as before.
+
+### Step 1 as built
+
+- `share` counts only under `mode: accept`, at a column in `accept_at`, for a key in
+  `accept_keys`. A source of a carry is read from a sharing entry only.
+- The sources are the receipt's base tree, then (with `work.gate.carry.high_water`) at most
+  `work.gate.carry.max_roots` of the newest attested trees of the command, per key.
+- A red is stricter than PE.1 asks. Any retained local run of the tree and command that ended
+  red bars a shared result, whenever it ran; exit 75 is unknown, not red. So does a remote run
+  that ended other than `pass`, as this host recorded it: a trust report of the tree and command,
+  or an advisory shard record of the tree and key, signed or not. Either is asked of the head's
+  tree, the base tree and the source's tree.
+- So that a gate's red under `on_remote_red: local` is seen, a gate of a sharing entry stores the
+  shard records of a key with a shard that did not pass in the advisory store (RR.7 stores none).
+  That store keeps one record per tree, key and shard, so a later advisory ingest of the same
+  shard replaces the red. A later advisory ingest of the tree and key with a different shard
+  count also removes it.
+- Unreadable history shares nothing and is named. A trust report or advisory record that cannot
+  be read bars its own tree and key. A run manifest that cannot be read may be any tree's, so it
+  bars every shared result of the hive while it is younger than `work.ledger_ttl`.
+- Only records in this host's attested store are read.
+- An older `bh` refuses the unknown `share` key, so the fleet reader guard floors it at 0.54.24:
+  `bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
+  release. It does not see every host's version, so upgrade them all first.

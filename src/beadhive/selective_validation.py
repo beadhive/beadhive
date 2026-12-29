@@ -852,6 +852,31 @@ def _root_receipt_doubt(root_receipt, root, head_tree: str) -> str:
     return ""
 
 
+def _root_receipts(resolver, repo: str, head_rev: str, head_tree: str, span_keys: tuple):
+    """``root -> receipt`` from that root to the head, or ``None`` when it may carry nothing;
+    one resolve per distinct root."""
+    receipts: dict[str, object] = {}
+
+    def root_receipt(root):
+        if root.tree not in receipts:
+            try:
+                answer = resolver.resolve(repo, root.rev, head_rev, span_keys)
+            except Exception as exc:  # noqa: BLE001 - a root that cannot be resolved is skipped
+                typer.echo(
+                    f"  · high-water root {root.tree[:12]} skipped: {type(exc).__name__}: {exc}"[
+                        :300
+                    ]
+                )
+                answer = None
+            doubt = _root_receipt_doubt(answer, root, head_tree)
+            if answer is not None and doubt:
+                typer.echo(f"  · high-water root {root.tree[:12]} skipped: {doubt}"[:300])
+            receipts[root.tree] = None if doubt else answer
+        return receipts[root.tree]
+
+    return root_receipt
+
+
 def high_water_carry(
     entry,
     cfg,
@@ -905,24 +930,7 @@ def high_water_carry(
     # One resolve per distinct root, over the same key scope as the base receipt.
     span_keys = tuple(scope)
     span_keys += tuple(key for key in keys if key not in span_keys)
-    receipts: dict[str, object] = {}
-
-    def root_receipt(root):
-        if root.tree not in receipts:
-            try:
-                answer = resolver.resolve(repo, root.rev, head_rev, span_keys)
-            except Exception as exc:  # noqa: BLE001 - a root that cannot be resolved is skipped
-                typer.echo(
-                    f"  · high-water root {root.tree[:12]} skipped: {type(exc).__name__}: {exc}"[
-                        :300
-                    ]
-                )
-                answer = None
-            doubt = _root_receipt_doubt(answer, root, head_tree)
-            if answer is not None and doubt:
-                typer.echo(f"  · high-water root {root.tree[:12]} skipped: {doubt}"[:300])
-            receipts[root.tree] = None if doubt else answer
-        return receipts[root.tree]
+    root_receipt = _root_receipts(resolver, repo, head_rev, head_tree, span_keys)
 
     carried: list[str] = []
     for key in keys:
@@ -1205,12 +1213,84 @@ def _attested_reuse(
             target_ref=target_ref,
             integration_branch=config.integration_branch(cfg, entry),
             settings=lambda: hive_trust_settings(cfg, entry),
+            local_red=_LocalReds(entry, cfg),
             **({"finish": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
         )
     except Exception as exc:  # an unreadable trust input never makes a remote verdict count
         typer.echo(f"  · attested reuse unavailable: {type(exc).__name__}: {exc}"[:300], err=True)
         return None
+
+
+class _LocalReds:
+    """The local reds of one gate, for shared results (trust ADR Amendment PE.1).
+
+    A red is any retained completed run of the tree and command that failed, whenever it ran:
+    a later green run is this host's own proof and needs no shared one, and exit 75 is unknown,
+    not red.  The run manifests are read once, on the first question.
+
+    A manifest that cannot be read may be any tree's red, so it bars every shared result of the
+    hive, naming the file, while it is younger than ``work.ledger_ttl``: past that age the
+    ledger keeps no verdict it could have held, and one broken file does not end sharing."""
+
+    def __init__(self, entry, cfg, *, clock: Callable[[], float] = time.time) -> None:
+        self.entry = entry
+        self.cfg = cfg
+        self.clock = clock
+        self._reds: dict[tuple[str, str], str] | None = None
+        self._unreadable = ""
+
+    def refresh(self) -> None:
+        """Forget what was read: another gate may have run since."""
+        self._reds = None
+
+    def __call__(self, tree: str, command_hash: str) -> str:
+        try:
+            if self._reds is None:
+                self._reds, self._unreadable = self._read()
+        except Exception as exc:  # fail closed: unreadable history shares nothing
+            return f"local reds cannot be read ({type(exc).__name__})"
+        return self._unreadable or self._reds.get((tree, command_hash), "")
+
+    def _read(self) -> tuple[dict[tuple[str, str], str], str]:
+        from . import registry
+
+        store = validation_records.run_store(registry.hive_dir(self.entry))
+        if store is None:
+            raise OSError("no run store")
+        runs = store.runs()
+        unreadable = ""
+        # The scan skips what it cannot parse; find those directories.
+        seen = {run.get("run_id") for run in runs}
+        try:
+            with os.scandir(store.runs_dir) as found:
+                names = sorted(entry.name for entry in found if entry.is_dir())
+        except FileNotFoundError:
+            names = []
+        for name in names:
+            if name in seen:
+                continue
+            manifest = store.runs_dir / name / "manifest.json"
+            try:
+                value = json.loads(manifest.read_bytes())
+                if not isinstance(value, dict) or value.get("run_id") != name:
+                    raise ValueError("not this run's manifest")
+                runs.append(value)  # written since the scan
+            except FileNotFoundError:
+                continue  # claimed, nothing written yet
+            except (OSError, ValueError):
+                if self.clock() - manifest.stat().st_mtime < config.ledger_ttl(
+                    self.cfg, self.entry
+                ):
+                    unreadable = f"unreadable run manifest {manifest}"
+        reds = {
+            (run.get("tree"), run.get("command_hash")): f"a local red (run {run['run_id']})"
+            for run in runs
+            if validation_records.is_completed_verdict(run)
+            and run.get("verdict") == "red"
+            and run.get("exit_code") != 75
+        }
+        return reds, unreadable
 
 
 def finish_in_flight(entry, cfg, epic: str) -> str:
@@ -1369,14 +1449,21 @@ def _reuse_attested(attested, key, verdict, outcomes: dict) -> bool:
     verdict exists).  Writes nothing to the local ledger (routing ADR D4 invariant)."""
     if key.is_disabled():
         return False
+    why: list[str] = []
     try:
-        hit = attested.lookup(key.name, verdict.command_hash, verdict.tree)
+        hit = attested.lookup(
+            key.name,
+            verdict.command_hash,
+            verdict.tree,
+            **({"why": why} if getattr(attested, "sharing", False) else {}),
+        )
     except Exception as exc:  # fail closed: the key runs locally
         typer.echo(
             f"  · {key.name}: attested lookup failed closed: {type(exc).__name__}"[:300], err=True
         )
         return False
     if hit is None:
+        _not_shared(key.name, verdict.tree, why)
         return False
     run = hit.binding.run_id if hit.binding is not None else None
     typer.echo(
@@ -1385,6 +1472,113 @@ def _reuse_attested(attested, key, verdict, outcomes: dict) -> bool:
     )
     outcomes[key.name] = 0
     return True
+
+
+def _not_shared(name: str, tree: str, why: Sequence[str]) -> None:
+    """Say why a shared result at ``tree`` was not used (Amendment PE); silent without one."""
+    if why:
+        typer.echo(f"  · {name}: shared result at {tree[:12]} not used: {'; '.join(why)}"[:300])
+
+
+def _shared_red(attested, key, verdict) -> None:
+    """A key with a local red at the head: say so when a shared result exists beside it."""
+    if getattr(attested, "sharing", False) and attested.store.holds_record(
+        verdict.tree, verdict.command_hash
+    ):
+        _not_shared(key.name, verdict.tree, ("a local red for this tree stands",))
+
+
+def shared_carry(
+    attested,
+    entry,
+    cfg,
+    *,
+    resolver,
+    repo: str,
+    head_rev: str,
+    receipt,
+    keys: Sequence,
+    scope: Sequence = (),
+) -> tuple[str, ...]:
+    """Carry each of ``keys`` from a shared remote result (trust ADR Amendment PE.2), returning
+    the names it proves at the head.
+
+    The source is an accepted record at ``receipt``'s base tree, or at one of the newest
+    ``work.gate.carry.max_roots`` attested trees of the key's command (with
+    ``work.gate.carry.high_water`` on), whose span to the head lists the key unaffected.  It is
+    re-verified here and **nothing is written**, locally or in the attested store: no carried
+    result can become a source, and a revoked record stops counting at the next read.  A red for
+    the head, the base or the source wins.  Every doubt costs a run, never proof."""
+    head_tree = receipt.head_tree
+    if not head_tree or not receipt.base_tree or receipt.base_tree == head_tree:
+        return ()
+    if receipt.is_fallback or not attested.sharing:
+        return ()
+    span_keys = tuple(scope)
+    span_keys += tuple(key for key in keys if key not in span_keys)
+    root_receipt = _root_receipts(resolver, repo, head_rev, head_tree, span_keys)
+
+    def source(key, command_hash: str, tree: str) -> tuple[object, object]:
+        """``(hit, proof)`` for a carry of ``key`` from ``tree``, or ``(None, None)``."""
+        why: list[str] = []
+        hit = attested.lookup(key.name, command_hash, tree, source=True, why=why)
+        if hit is None:
+            _not_shared(key.name, tree, why)
+            return None, None
+        if tree == receipt.base_tree:
+            return hit, receipt
+        commit = validation_ledger.root_commit(
+            entry, hit.binding.commit if hit.binding is not None else None, tree
+        )
+        if commit is None:
+            return None, None
+        root = validation_ledger.CarryRoot(tree, commit, str(hit.binding.run_id), "attested")
+        proof = root_receipt(root)
+        if proof is None or not proof.is_unaffected(key.name):
+            return None, None
+        return hit, proof
+
+    def one(key) -> bool:
+        if key.is_disabled() or not receipt.is_unaffected(key.name):
+            return False
+        verdict = validation_ledger.key_verdict(entry, head_rev, key, cfg=cfg)
+        if verdict.state != validation_ledger.KeyVerdictState.ABSENT or verdict.tree != head_tree:
+            return False
+        command_hash = verdict.command_hash
+        # A red at the head or at the base is a doubt no older or newer source may route around.
+        for tree in (head_tree, receipt.base_tree):
+            if red := attested.red(key.name, command_hash, tree):
+                _not_shared(key.name, tree, (red,))
+                return False
+        trees = [receipt.base_tree]
+        if config.carry_high_water(cfg, entry):
+            trees += attested.recent_trees(
+                command_hash,
+                exclude=(head_tree, receipt.base_tree),
+                limit=config.carry_max_roots(cfg, entry),
+            )
+        for tree in trees:
+            hit, proof = source(key, command_hash, tree)
+            if hit is None:
+                continue
+            run = hit.binding.run_id if hit.binding is not None else None
+            typer.echo(
+                f"  ✓ {key.name}: carried from shared result at {tree[:12]} "
+                f"({hit.entry.name} run {run}) via receipt {proof.digest[:12]}"
+            )
+            return True
+        return False
+
+    carried: list[str] = []
+    for key in keys:
+        try:
+            if one(key):
+                carried.append(key.name)
+        except Exception as exc:  # fail closed: the key runs
+            typer.echo(
+                f"  · {key.name}: shared carry failed closed: {type(exc).__name__}"[:300], err=True
+            )
+    return tuple(carried)
 
 
 def _routing_requested(cfg, entry) -> bool:
@@ -2269,6 +2463,8 @@ def _run(
             return True
         if attested is not None and verdict.state == validation_ledger.KeyVerdictState.ABSENT:
             return _reuse_attested(attested, key, verdict, outcomes)
+        if attested is not None and verdict.state == validation_ledger.KeyVerdictState.CURRENT:
+            _shared_red(attested, key, verdict)
         return False
 
     # (name, ran-for-want-of-a-source-verdict) for every key that must execute.
@@ -2299,6 +2495,20 @@ def _run(
             head_rev=head_rev,
             receipt=receipt,
             keys=[by_name[name] for name in uncarried],
+            scope=active_keys,
+        ):
+            outcomes[name] = 0
+
+    if uncarried and getattr(attested, "sharing", False):
+        for name in shared_carry(
+            attested,
+            entry,
+            cfg,
+            resolver=resolver,
+            repo=repo,
+            head_rev=head_rev,
+            receipt=receipt,
+            keys=[by_name[name] for name in uncarried if name not in outcomes],
             scope=active_keys,
         ):
             outcomes[name] = 0
@@ -2451,6 +2661,8 @@ def _run(
     tree = validation_ledger.tree_of(entry, head_rev)
     with hold_identities(registry.hive_dir(entry), tree, hashes) as waited:
         if waited:
+            if isinstance(reds := getattr(attested, "local_red", None), _LocalReds):
+                reds.refresh()
             typer.echo(
                 "  · waited for another gate's run of this tree; re-observing before dispatch"
             )
@@ -2587,6 +2799,7 @@ __all__ = [
     "fail_fast_enabled",
     "finish_in_flight",
     "high_water_carry",
+    "shared_carry",
     "historical_costs",
     "hive_trust_settings",
     "keys_on_record",

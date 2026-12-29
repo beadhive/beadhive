@@ -100,6 +100,9 @@ KEY_MIN_READER: dict[str, str] = {
     # entry segment ``*`` that :func:`generic_key` maps every name to.
     "work.validation_trust.*.on_remote_red": "0.54.6",
     "work.validation_trust.*.on_remote_red_keys": "0.54.6",
+    # Sharing a verified remote result between gates (trust ADR Amendment PE; bh-fy971z; absent
+    # from the v0.54.23 config schema).
+    "work.validation_trust.*.share": "0.54.24",
     # Keys of the 0.54.7 cycle (absent from the v0.54.6 config schema).
     # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
     "work.agent_admission": "0.54.7",

@@ -1025,6 +1025,7 @@ class RoutedGate:
         out: dict[str, int | None] = {}
         outcomes: list[str] = []
         self._record_evidence(remote, port, verdicts)
+        self._keep_reds(remote, verdicts)
         for name, shards in remote.keys.items():
             aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
             if aggregate.outcome == "red":
@@ -1207,6 +1208,28 @@ class RoutedGate:
             self.io.warn(
                 f"  · {name}: the decided red's record was not written ({type(exc).__name__})"
             )
+
+    def _keep_reds(self, remote: _Remote, verdicts: tuple) -> None:
+        """Where the entry shares results (trust ADR Amendment PE), keep the shard records of
+        every key of this run with a shard that did not pass, under either ``on_remote_red``:
+        a shared result is refused beside them.  Gate and evidence keys alike.  An entry that
+        does not share stores nothing here."""
+        shares = getattr(self.router.trust, "shares", None)
+        entry = entry_for(remote.backend)
+        if not callable(shares) or not any(shares(entry, column) for column in ("submit", "merge")):
+            return
+        red = {
+            verdict.shard.key
+            for verdict in verdicts
+            if verdict.problems or verdict.verdict.get("outcome") != "pass"
+        }
+        red.update(
+            name
+            for name, shards in remote.keys.items()
+            if aggregate_key(remote.entry.ref, KeyRequest(name, shards), verdicts).outcome == "red"
+        )
+        if red:
+            self.io.store_shards(remote.backend.name, [v for v in verdicts if v.shard.key in red])
 
     def _record_evidence(self, remote: _Remote, port: RemoteBackend, verdicts: tuple) -> None:
         """Record the evidence keys of a returned run through the seam's shadow evaluation
