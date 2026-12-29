@@ -199,21 +199,55 @@ def test_the_printed_undo_on_a_re_made_hq_runs_as_printed(hosts):
     assert _hq_titles() == {"written on the new HQ"}
 
 
-def test_the_printed_rebuild_of_an_unopenable_hq_works(hosts):
+def _other_hive(tmp_path) -> list[str]:
+    """A second hive on the host's shared server; returns the command that lists it."""
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+    init = ["bd", "init", "--prefix", "zz", "--shared-server", "--skip-agents", "--skip-hooks"]
+    subprocess.run([*init, "--non-interactive"], cwd=other, check=True, capture_output=True)
+    _sh(["bd", "-C", str(other), "create", "theirs"])
+    return ["bd", "-C", str(other), "list"]
+
+
+def test_the_printed_rebuild_of_an_unopenable_hq_works_on_a_running_server(hosts, tmp_path):
     host = hosts("one")
+    theirs = _other_hive(tmp_path)
     _bh("hq", "bd", "create", "in the backup")
     saved = _take_set(host)
     database = host.server / "dolt" / "hq"
-    (database / ".dolt" / "noms" / "manifest").write_text("garbage")
+    reap_dolt_server(host.server)
+    (database / ".dolt" / "repo_state.json").rename(tmp_path / "repo_state.json")
+    _sh(["bd", *theirs[1:3], "dolt", "start"])  # the server answers; HQ does not open
+    _sh(theirs)
+    _bh("hq", "bd", "list", ok=False)
+
+    out = _bh("hq", "restore", "--from", str(saved), "--confirm", ok=False)
+
+    assert "nothing was overwritten" in out and "the Dolt server answers" in out, out
+    lines = [line.strip() for line in out.splitlines()]
+    stop = next(line for line in lines if line.startswith("bd -C"))
+    _sh(shlex.split(stop.split(" (")[0]))  # step 1
+    beads = next(line for line in lines if line.startswith("2. move aside "))
+    Path(beads.removeprefix("2. move aside ")).rename(host.home / "beads.aside")
+    folder = next(line for line in lines if line.startswith("and "))
+    assert Path(folder.removeprefix("and ")) == database
+    database.rename(host.home / "database.aside")
+    steps = [line for line in lines if " hq restore --from " in line]
+    assert len(steps) == 2, out
+    for step in steps:
+        _sh(shlex.split(step[step.index("bh ") :]))
+    assert _hq_titles() == {"in the backup"}
+    assert "theirs" in _sh(theirs)
+
+
+def test_a_stopped_server_does_not_lead_to_the_rebuild(hosts):
+    host = hosts("one")
+    _bh("hq", "bd", "create", "in the backup")
+    saved = _take_set(host)
     reap_dolt_server(host.server)
 
     out = _bh("hq", "restore", "--from", str(saved), "--confirm", ok=False)
 
-    assert "nothing was overwritten" in out and "--force\n    " not in out
-    steps = [line.strip() for line in out.splitlines() if line.strip()[:2] in ("3.", "4.")]
-    assert len(steps) == 2, out
-    (host.home / "hq" / ".beads").rename(host.home / "beads.aside")  # step 1
-    database.rename(host.home / "database.aside")  # step 2
-    for step in steps:
-        _sh(shlex.split(step[3:]))
-    assert _hq_titles() == {"in the backup"}
+    assert f"no Dolt server answers at 127.0.0.1:{host.port}" in out, out
+    assert "move aside" not in out and "--level jsonl" not in out

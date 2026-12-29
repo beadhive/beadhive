@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import backup, hq, hq_restore, native_backup
+from beadhive import backup, dolt_health, hq, hq_restore, native_backup
 
 # ---- hq restore, native level ---------------------------------------------------------------
 
@@ -109,15 +109,31 @@ def test_a_store_being_written_to_is_never_answered_with_an_overwrite(native):
     assert "restore" not in native.calls
 
 
-def test_an_unopenable_store_is_told_how_to_rebuild(native):
+@pytest.mark.parametrize(
+    ("opens", "answers", "rebuild"),
+    [(False, True, True), (False, False, False), (True, True, False), (True, False, False)],
+)
+def test_the_rebuild_is_printed_only_for_a_store_an_answering_server_cannot_open(
+    native, monkeypatch, opens, answers, rebuild
+):
     native.result.ok, native.result.errors = False, ["registry unreadable: remotes: exit 1"]
     native.chosen.jsonl = native.chosen.directory / "issues.jsonl"
+    if not opens:
+
+        def refuse(self, cwd, sql):
+            raise RuntimeError("database not found")
+
+        monkeypatch.setattr(_Engine, "query_rows", refuse)
+    monkeypatch.setattr(
+        dolt_health, "probe_shared_server", lambda: SimpleNamespace(reachable=answers)
+    )
 
     text = "\n".join(_restore(native, dry_run=False, confirm=True).actions)
 
     again = f"bh hq restore --from {native.chosen.directory}"
-    assert f"{again} --level jsonl --confirm" in text and f"{again} --confirm" in text
-    assert f"move {native.live / '.beads'} aside" in text and "bd -C" not in text
+    assert (f"{again} --level jsonl --confirm" in text) is rebuild, text
+    assert (f"move aside {native.live / '.beads'}" in text) is rebuild
+    assert ("no Dolt server answers" in text) is (not opens and not answers)
 
 
 def test_the_snapshot_folder_is_private_before_anything_is_written(tmp_path, monkeypatch):

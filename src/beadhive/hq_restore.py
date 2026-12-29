@@ -357,28 +357,49 @@ def _snapshot_live(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResul
         if shot.source_moved:
             out.actions.append("something is writing to HQ: stop it, then run this restore again")
         else:
-            out.actions.extend(_cannot_snapshot_advice(hq_dir, backup))
+            out.actions.extend(_cannot_snapshot_advice(cfg, hq_dir, backup))
         return False, shot
     out.actions.append(f"✓ pre-restore snapshot of the live store: {shot.set_dir}")
     return True, shot
 
 
-def _cannot_snapshot_advice(hq_dir: Path, backup: BackupSet) -> list[str]:
+def _cannot_snapshot_advice(cfg: dict, hq_dir: Path, backup: BackupSet) -> list[str]:
     """What to do when the live store cannot be copied. ``bd backup restore --force`` does not
     open a broken store either, and ``hq init`` is a no-op on a registered HQ: the way back is a
-    new store from the JSONL level, then this level over it."""
-    bh = config.BINARY_ALIAS
+    new store from the JSONL level, then this level over it.
+
+    A stopped server looks like a broken store, and the rebuild throws HQ back to the backup, so
+    the steps are printed only when the server answers and HQ's store does not open."""
+    from . import dolt_health
+
     lines = ["fix the reason above and run this restore again"]
-    if backup.jsonl is None:
+    # The query goes first: bd may start a stopped server for it.
+    if backup.jsonl is None or _project_id(cfg, hq_dir) is not None:
         return lines
+    docs = 'docs/HQ.md, "Rebuild an HQ that does not open"'
+    if store_locator.is_embedded_mode(hq_dir):
+        return [*lines, f"if HQ's store still does not open, see {docs}"]
+    if not dolt_health.probe_shared_server().reachable:
+        host, port = dolt_health.server_endpoint()
+        return [
+            f"no Dolt server answers at {host}:{port}. That does not mean HQ's store is broken:",
+            "start the server and run this restore again",
+            f"only if it will not start and its log names HQ's database, see {docs}",
+        ]
+    bh = config.BINARY_ALIAS
     again = f"{bh} hq restore --from {shlex.quote(str(backup.directory))}"
+    database = store_locator.server_database(hq_dir, registry.HQ_PREFIX) or registry.HQ_PREFIX
     return [
         *lines,
-        f"only if HQ's store cannot be opened at all (`{bh} hq bd list` fails), rebuild it:",
-        f"  1. move {store_locator.embedded_store_dir(hq_dir).parent} aside",
-        "  2. move HQ's database out of the Dolt server's data directory (shared server: "
-        f"~/.beads/shared-server/dolt/{registry.HQ_PREFIX})",
-        f"  3. {again} --level jsonl --confirm",
+        "the Dolt server answers but HQ's store does not open. To rebuild it from this set",
+        f"({docs}):",
+        "  1. stop the Dolt server; every hive on it is unavailable until step 3. One bd started:",
+        f"     bd -C {shlex.quote(str(hq_dir))} dolt stop (a service: stop it with its manager)",
+        "     run no other bh or bd command before step 3",
+        f"  2. move aside {hq_dir / '.beads'}",
+        f"     and {store_locator.server_store_dir() / database}",
+        "  3. start the server if a service runs it (else the next command does), then run:",
+        f"     {again} --level jsonl --confirm",
         f"  4. {again} --confirm",
     ]
 

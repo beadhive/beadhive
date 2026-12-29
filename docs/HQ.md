@@ -387,11 +387,31 @@ keeps the replaced store's registered remotes. The migrate root's retention
 (`backup.migrate_keep`) can later remove the set.
 
 If the snapshot fails, nothing is overwritten. Where something is writing to HQ, stop it and run
-the restore again. Where HQ's store cannot be opened at all, `bd backup restore --force` cannot
-open it either, and `bh hq init` does nothing for a registered HQ. Rebuild it instead: move
-`.beads/` in the HQ directory aside, move HQ's database out of the Dolt server's data directory
-(shared server: `~/.beads/shared-server/dolt/hq`), run `bh hq restore --level jsonl --confirm`,
-which makes a new store, then `bh hq restore --confirm`.
+the restore again. Where HQ's store does not open, see the next section.
+
+### Rebuild an HQ that does not open
+
+A stopped Dolt server looks the same as a broken store, and the rebuild throws HQ back to the
+backup. So first **start the server and try again** (`bd dolt start` in a hive directory, or your
+service manager). Rebuild only if one of these is true:
+
+- the server answers, and `bh hq bd list` still fails;
+- the server will not start, and its log (`dolt-server.log` in the shared server directory) names
+  HQ's database.
+
+`bd backup restore --force` cannot open such a store either, and `bh hq init` does nothing for a
+registered HQ. You need the backup set, the directory under `$BH_HOME/backups/hq/`.
+
+1. Stop the Dolt server. Every hive on it is unavailable until step 3. One bd started:
+   `bd dolt stop` in a hive directory or in HQ's. One run by a service: stop it with its manager.
+   Run no other `bh` or `bd` command before step 3, because bd may start the server again.
+2. Move both folders aside (do not delete them):
+   - `.beads/` in the HQ directory (`$BH_HOME/hq/`);
+   - HQ's database in the server's data directory: `$BEADS_SHARED_SERVER_DIR/dolt/hq`, and
+     `~/.beads/shared-server/dolt/hq` when that variable is not set.
+3. If a service runs the server, start it. Otherwise the next command starts it.
+   `bh hq restore --from <set> --level jsonl --confirm` makes a new HQ store.
+4. `bh hq restore --from <set> --confirm` restores the full backup over it.
 
 ## Authority modes {#authority-modes}
 
