@@ -2769,6 +2769,18 @@ class ValidationTrustConfig(_Section):
         default_factory=list,
         description="Attest keys whose verdicts may count; empty (the default) counts none.",
     )
+    share: bool = Field(
+        False,
+        description=(
+            "Step 1 of trust ADR Amendment PE: at submit and merge (into an epic branch) a "
+            "verified result of this entry counts whatever gate recorded it, and carries to "
+            "later code the impact receipt says the key is unaffected by. Counts only under "
+            "mode accept, with the column in accept_at. A red for the same tree and command "
+            "wins. finish and release are unchanged. False (the default) or removed is the "
+            "rollback. An older bh refuses this key: set it only once every host runs a "
+            "release that knows it."
+        ),
+    )
     release_push: bool = Field(
         False,
         description=(

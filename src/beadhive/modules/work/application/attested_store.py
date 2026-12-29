@@ -31,6 +31,11 @@ for: a reader at ``release-exact`` sees only records accepted at ``release-exact
 ``finish-exact`` one), and a reader at any other column, ``finish-exact`` included, never sees a
 ``release-exact`` record.
 
+**Shared results** (trust ADR Amendment PE.3).  A reader whose trust entry sets ``share`` asks
+:meth:`AttestedStore.find` with no column, lists the newest trees of a command with
+:meth:`AttestedStore.attested_trees` (where to look, never proof) and asks
+:meth:`AttestedStore.red_reported` for a remote red this host recorded.
+
 Files are written atomically (temp file + rename); a store that cannot be written raises
 ``OSError`` to the caller, never a silent pass.
 """
@@ -235,6 +240,69 @@ class AttestedStore:
         return path
 
     # ---- the reader ----------------------------------------------------------------------
+
+    def attested_trees(self, cmd_hash: str) -> list[str]:
+        """Trees holding a record file of ``cmd_hash``, newest written first.
+
+        A discovery hint for carry sources (Amendment PE.2), never evidence: it orders by file
+        time, reads no record, and every tree it names is read and re-verified by the caller."""
+        if not _CMD_HASH.fullmatch(cmd_hash):
+            return []
+        found: list[tuple[float, str]] = []
+        try:
+            trees = list((self.root / ATTESTED_DIR).iterdir())
+        except OSError:
+            return []
+        for folder in trees:
+            if not is_object_id(folder.name):
+                continue
+            try:
+                times = [
+                    path.stat().st_mtime
+                    for path in (folder / cmd_hash).glob("*.json")
+                    if not path.name.endswith(_SUFFIXES["attestation"])
+                ]
+            except OSError:
+                continue
+            if times:
+                found.append((max(times), folder.name))
+        return [tree for _time, tree in sorted(found, reverse=True)]
+
+    def holds_record(self, tree: str, cmd_hash: str) -> bool:
+        """Whether any record file, readable or not, exists for ``(tree, cmd_hash)``."""
+        try:
+            folder = self._folder(ATTESTED_DIR, tree, cmd_hash)
+        except ValueError:
+            return False
+        return any(
+            not path.name.endswith(_SUFFIXES["attestation"]) for path in folder.glob("*.json")
+        )
+
+    def red_reported(self, tree: str, cmd_hash: str, key: str) -> str:
+        """The trust report file that records a remote run of ``key`` at ``(tree, cmd_hash)``
+        ending other than ``pass``, or ``""``.  Read only to refuse (Amendment PE.1): a report
+        is never proof, and this one can only cost a run."""
+        try:
+            folder = self._folder(TRUST_REPORTS_DIR, tree, cmd_hash)
+        except ValueError:
+            return ""
+        for path in sorted(folder.glob("*.json")):
+            try:
+                report = json.loads(path.read_bytes())
+                if report.get("key") != key:
+                    continue
+                for check in report["checks"]:
+                    # "outcome ..." is the green check's own answer about a read document;
+                    # a check that could not be evaluated says so instead.
+                    if (
+                        check["name"] == "green"
+                        and check["ok"] is False
+                        and str(check["detail"]).startswith("outcome ")
+                    ):
+                        return path.name
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return ""
 
     def find(
         self, tree: str, cmd_hash: str, key: str, *, boundary: str | None = None
