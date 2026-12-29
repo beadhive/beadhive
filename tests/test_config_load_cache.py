@@ -25,11 +25,13 @@ import beadhive
 from beadhive import (
     config,
     config_publish_signal,
+    config_refresh,
     config_store,
     host_roles,
     hq_control_plane,
     hq_document_validation,
 )
+from beadhive.hq_sql_config import SqlConfigUnavailable
 from beadhive.modules.config.adapters import validation_verdicts
 from beadhive.modules.config.domain.ports import FleetConfigDocument, FleetConfigSnapshot
 
@@ -1977,3 +1979,144 @@ def test_the_schema_version_guard_is_not_behind_the_record(host):
         assert validation_verdicts.passed("settings", key)
         with pytest.raises(config.ConfigError, match="schema_version|newer|upgrade"):
             config_store._validate_settings(config._facade(), document, scope="fleet")
+
+
+# ---- the daemon's refresh ahead of expiry (bh-73lptm) -------------------------------------
+
+
+@pytest.fixture
+def refresh(monkeypatch):
+    """This process as the refresh child; undone after the test."""
+    monkeypatch.setattr(config_store, "_refresh", None)
+    return config_store.request_refresh
+
+
+def _fetched_at() -> float:
+    return json.loads(_entry().read_text())["fetched_at"]
+
+
+def test_a_refresh_reads_hq_although_the_entry_is_young(host, now, refresh):
+    store, _, _ = host
+    _load()
+    now[0] += 1
+    result = refresh()
+    _load()
+    assert store.reads == 2
+    assert result.read and result.valid_until == now[0] + VALID_FOR
+    assert _fetched_at() == now[0]
+    _load()  # the rest of the refresh's own startup, and every later command: served
+    assert store.reads == 2
+
+
+def test_a_refreshed_entry_lasts_no_longer_than_any_other(host, now, refresh):
+    store, _, _ = host
+    refresh()
+    _load()
+    now[0] += VALID_FOR
+    _load()
+    assert store.reads == 2
+
+
+def test_a_publish_during_the_refreshs_read_is_not_undone(host, now, refresh, monkeypatch):
+    store, _, _ = host
+    _load()
+
+    def published_mid_read(api, host=None, **_):
+        snapshot = store.load_snapshot()
+        config_publish_signal.published()  # this host publishes after the read, before the write
+        return store, snapshot
+
+    monkeypatch.setattr(config_store, "_sql_attachment", published_mid_read)
+    result = refresh()
+    _load()
+    assert result.read and result.valid_until is None
+    assert _entries() == []
+
+
+def test_a_publish_after_a_refresh_still_drops_the_entry(host, now, refresh):
+    refresh()
+    _load()
+    config_publish_signal.published()
+    assert _entries() == []
+
+
+def test_a_publish_on_a_host_that_never_refreshed_adds_no_file(host, now):
+    _load()
+    config_publish_signal.published()
+    assert not (_shared_state() / config_store.REFRESH_EPOCH).exists()
+
+
+def test_a_refresh_that_moves_the_floor_writes_nothing(host, now, refresh):
+    store, _, _ = host
+    _load()
+    before = _entry().read_bytes()
+    store.publish(SHARED_FLEET + "delimiter: /\n")  # elsewhere: no local drop
+    result = refresh()
+    assert _load()["delimiter"] == "/"
+    assert result.read and result.valid_until is None
+    assert _entry().read_bytes() == before  # the old floor's: no reader serves it
+
+
+def test_a_refresh_that_cannot_read_leaves_the_old_entry(host, now, refresh, monkeypatch):
+    _load()
+    before = _entry().read_bytes()
+
+    def down(api, host=None, **_):
+        raise SqlConfigUnavailable("planted outage")
+
+    monkeypatch.setattr(config_store, "_sql_attachment", down)
+    result = refresh()
+    with pytest.raises(SqlConfigUnavailable):
+        _load()
+    assert not result.read and result.valid_until is None
+    assert _entry().read_bytes() == before
+
+
+def _shared_state() -> Path:
+    return config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
+
+
+def test_the_refresh_verb_reports_what_it_wrote(host, now, refresh, capfd):
+    store, _, _ = host
+
+    def command():
+        os.write(1, b"the command's own output\n")  # discarded, at the descriptor
+        _load()
+
+    assert config_refresh.run_refresh(command) == config_refresh.WRITTEN
+    assert capfd.readouterr().out == f"config-refresh: written {now[0] + VALID_FOR:.3f}\n"
+
+
+def test_the_refresh_verb_reports_a_failed_read(host, now, refresh, capfd):
+    def command():
+        raise SystemExit(1)
+
+    assert config_refresh.run_refresh(command) == config_refresh.FAILED
+    assert capfd.readouterr().out == "config-refresh: failed\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("BH_HQ_AUTHORITY_MODE", "signed"),
+        ("BH_HQ_CONFIG_CACHE", "off"),
+        ("BH_HQ_TENURE_CACHE", "on"),
+        ("BH_HQ_ROUTE", "api"),
+    ],
+)
+def test_the_refresh_verb_reads_nothing_where_no_entry_helps(
+    host, now, refresh, monkeypatch, capfd, name, value
+):
+    monkeypatch.setenv(name, value)
+    ran = []
+    assert config_refresh.run_refresh(lambda: ran.append(1)) == config_refresh.NOT_APPLICABLE
+    assert ran == [] and host[0].reads == 0
+
+
+def test_the_refresh_verb_reads_nothing_without_an_hq(tmp_path, monkeypatch, capfd):
+    monkeypatch.setenv("BH_HOME", str(tmp_path))
+    ran = []
+    assert config_refresh.run_refresh(lambda: ran.append(1)) == config_refresh.NOT_APPLICABLE
+    (tmp_path / "config.yaml").write_text("otel:\n  enabled: false\n")
+    assert config_refresh.run_refresh(lambda: ran.append(1)) == config_refresh.NOT_APPLICABLE
+    assert ran == []

@@ -329,6 +329,20 @@ class DaemonFailoverConfig(_DaemonSection):
         return value
 
 
+class DaemonConfigRefreshConfig(_DaemonSection):
+    """Keeping the cross-process effective-config entry young (bh-73lptm). Off by default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Start a short `bh` child shortly before this host's cached effective HQ config "
+            "runs out, so the next command does not wait for the read. No command uses an older "
+            "config than without it (`hq.sql.cache_ttl` still bounds it). SQL-route HQ in "
+            "trusted authority mode only; elsewhere the child does nothing."
+        ),
+    )
+
+
 class HostDaemonConfig(_DaemonSection):
     """All listener/security/resource limits validated as one host-local boundary."""
 
@@ -347,6 +361,7 @@ class HostDaemonConfig(_DaemonSection):
     shutdown: DaemonShutdownConfig = Field(default_factory=DaemonShutdownConfig)
     status: DaemonStatusConfig = Field(default_factory=DaemonStatusConfig)
     failover: DaemonFailoverConfig = Field(default_factory=DaemonFailoverConfig)
+    config_refresh: DaemonConfigRefreshConfig = Field(default_factory=DaemonConfigRefreshConfig)
 
     @field_validator("bind")
     @classmethod

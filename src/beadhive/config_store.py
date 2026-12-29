@@ -1123,6 +1123,78 @@ def _latest_entry(path: Path) -> tuple[Path, bytes | None]:
     return latest
 
 
+# ---- the daemon's refresh ahead of expiry (bh-73lptm) ------------------------------------
+#
+# ``bh _config-refresh`` (:mod:`beadhive.config_refresh`) is a command startup that reads HQ live
+# although an entry may still be young, so the next command finds one. It changes no reader rule.
+# A publication on this host must not be undone by a refresh that read before it: the refresh
+# notes :data:`REFRESH_EPOCH` before its read, :func:`_drop_shared_effective` renews it, and
+# both hold its lock around what they do to the entries.
+
+#: Not an entry name. It exists only on a host that ran a refresh.
+REFRESH_EPOCH = ".refresh-epoch"
+
+
+@dataclass
+class Refresh:
+    """What one forced refresh of this process did."""
+
+    #: A live, verified read reached the point of seeding the entry.
+    read: bool = False
+    #: The ``valid_until`` of the entry written, ``None`` while none was.
+    valid_until: float | None = None
+    #: :data:`REFRESH_EPOCH` as it was before the read.
+    epoch: bytes | None = None
+
+
+_refresh: Refresh | None = None
+
+
+def request_refresh() -> Refresh:
+    """Make this process's next effective read live, and record what it did."""
+    global _refresh
+    _refresh = Refresh()
+    return _refresh
+
+
+@contextmanager
+def _refresh_epoch(directory: Path, *, create: bool) -> Iterator[int | None]:
+    """The locked descriptor of :data:`REFRESH_EPOCH`, ``None`` when it is absent and not to be
+    created, or cannot be locked."""
+    try:
+        import fcntl
+
+        if create:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | (os.O_CREAT if create else 0)
+        fd = os.open(directory / REFRESH_EPOCH, flags, 0o600)
+    except (ImportError, OSError):
+        yield None
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            yield None
+        else:
+            yield fd
+    finally:
+        os.close(fd)
+
+
+def _write_refreshed(path: Path, entry: dict) -> bytes | None:
+    """:func:`_write_shared`, unless this is a refresh whose read a publication has passed."""
+    if _refresh is None or _refresh.valid_until is not None:
+        return _write_shared(path, entry)
+    with _refresh_epoch(path.parent, create=False) as fd:
+        if fd is None or os.pread(fd, 64, 0) != _refresh.epoch:
+            return None
+        written = _write_shared(path, entry)
+    if written is not None:
+        _refresh.valid_until = entry["valid_until"]
+    return written
+
+
 def _shared_effective(host) -> tuple[str | None, tuple | None]:
     """``(payload, before)``: the effective payload a recent verified read on this host left
     (``None``: miss), and what a seeding read must still find afterwards (``None``: nothing to
@@ -1134,6 +1206,10 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
     if path is None:
         return None, None
     floor = _owner_only_bytes(Path(key["floor_path"]))
+    if _refresh is not None and _refresh.valid_until is None:
+        with _refresh_epoch(path.parent, create=True) as fd:
+            _refresh.epoch = None if fd is None else os.pread(fd, 64, 0)
+        return None, (key, floor, _native_inputs())
     used, raw = _latest_entry(path)
     if raw is None or floor is None:
         return None, (key, floor, _native_inputs())
@@ -1190,6 +1266,8 @@ def _remember_shared_effective(
         return
     if fetched_at < read_started:
         return  # served from a cache (tenure, degraded, in-process): not a fresh verification
+    if _refresh is not None:
+        _refresh.read = True
     valid_until = min(float(valid_until), float(fetched_at) + SHARED_EFFECTIVE_MAX_S)
     if not fetched_at <= _wall_clock() < valid_until:
         return
@@ -1226,7 +1304,7 @@ def _remember_shared_effective(
     if not _startup_writer:
         _write_shared(_service_path(path), entry)  # this process's own kind reads it back
         return
-    written = _write_shared(path, entry)
+    written = _write_refreshed(path, entry)
     if written is not None:
         _use_entry(path, written, wrote=True)
 
@@ -1530,11 +1608,14 @@ def _drop_shared_effective() -> None:
     directory = _shared_dir()
     if directory is None:
         return
-    try:
-        for item in directory.glob("*.json"):
-            item.unlink(missing_ok=True)
-    except OSError:
-        pass
+    with _refresh_epoch(directory, create=False) as fd:
+        try:
+            if fd is not None:  # a refresh that read before this must not write after it
+                os.pwrite(fd, os.urandom(16), 0)
+            for item in directory.glob("*.json"):
+                item.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _layer_key(api) -> tuple | None:

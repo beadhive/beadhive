@@ -1862,3 +1862,33 @@ def test_product_factory_is_authenticated_and_health_stays_public_minimal(
     assert app.state.operator_api.sources.max_inventory_bytes == 65_536
     assert app.state.operator_api.feed.max_cached_activity_runs == 7
     assert app.state.operator_api.feed.max_cached_activity_bytes == 7 * 4_096
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_config_refresh_loop_is_built_only_when_the_setting_asks(
+    monkeypatch, tmp_path, enabled
+):
+    """bh-73lptm: ``host.daemon.config_refresh.enabled``, off by default."""
+    from beadhive import config_refresh
+
+    built = []
+    real = config_refresh.build_loop
+    monkeypatch.setattr(config_refresh, "build_loop", lambda: built.append(1) or real())
+    monkeypatch.setattr(host_daemon.host_identity, "host_id", lambda *_, **__: "host-stable")
+    credential_path = (tmp_path / "credentials.json").absolute()
+    daemon_auth.provision_credential_file(
+        credential_path,
+        credential_id="operator",
+        audience="beadhive-host",
+        principal="operator:one",
+        scopes=(AuthScope.OPERATOR_READ,),
+        expires_at=int(time.time()) + 3_600,
+    )
+    settings = _settings(credential_path)
+    assert settings.config_refresh.enabled is False
+    if enabled:
+        settings = HostDaemonConfig.model_validate(
+            {**settings.model_dump(), "config_refresh": {"enabled": True}}
+        )
+    _build_product_application(runtime=host_daemon.DaemonRuntime(), cfg=_cfg(), settings=settings)
+    assert built == [1] * enabled

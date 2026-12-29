@@ -1495,6 +1495,27 @@ HOST override refusal. Publication, seeding and repair always validate. A missin
 oversized, foreign or group-accessible record means full validation, never an error. A `signed`
 host, and `BH_HQ_CONFIG_CACHE=off`, neither read nor write one.
 
+#### Keeping the entry young {#keeping-the-entry-young}
+
+An entry lasts `hq.sql.cache_ttl`, so the first command after a pause reads HQ again and the native
+front end cannot answer it. A host that runs the daemon can set
+`host.daemon.config_refresh.enabled: true` (default `false`, read from the daemon's own host
+config). The daemon then starts a short `bh` child about 10 seconds before the entry runs out. The
+child is a command startup that reads HQ live and writes the entry. No command uses an older config
+than without it: the entry's validity and every reader rule stay as above.
+
+- The child gets an explicit list of environment variables (`HOME`, `USER`, `LOGNAME`, `PATH`,
+  the locale, `TZ`, `TMPDIR`) and no `BH_*` variable, so it reads the login user's host config and
+  the native front end accepts what it writes. A login shell that sets `BH_HOME` or `BH_CONFIG` to
+  another place gains nothing.
+- A publication or config write on this host still drops every entry, and a refresh that read
+  before it writes nothing.
+- One child at a time, with a 30 second limit. A failed read leaves the old entry to expire and
+  commands behave as without the daemon; tries back off to one every 5 minutes, and only the change
+  to failing and back is logged.
+- No HQ, signed mode, `hq.route: api`, `BH_HQ_CONFIG_CACHE=off` and the elected-tenure cache: the
+  child reads nothing and is tried again every 5 minutes.
+
 #### Schema 2: the fields a native reader re-checks {#config-cache-schema-2}
 
 From bh-dxg2hd the entry is schema 2. Besides Python's own fields it records what a native `bh`
