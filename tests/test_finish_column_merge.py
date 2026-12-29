@@ -15,6 +15,8 @@
   ``test_a_send_that_fails_*``, ``test_ctrl_c_*``, ``test_sigterm_*`` |
 | GitHub red: the local run decides, whatever ``on_remote_red`` says |
   ``test_a_github_red_*`` |
+| ``finish`` removed again: the next gate takes no result | ``test_finish_removed_*`` |
+| Keys that fall back run side by side (the merge slot is held) | ``test_fallen_back_keys_*`` |
 | push-main's missing keys, the release's local runs, attest, epic finish: run here as today |
   ``test_another_caller_*``, ``test_the_releases_own_local_runs_*``, ``test_only_the_bead_*`` |
 
@@ -39,11 +41,13 @@ from tests.test_trust_policy import ENTRY, KEY
 
 from beadhive import release, selective_validation, validation_key_runner
 from beadhive.bootstrap import attested_validation, validation_routing
+from beadhive.modules.config.contracts import AttestConfig
 from beadhive.modules.work.application.attested_store import AttestedStore
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.contracts.remote_backend import RemoteBackendError
 from beadhive.modules.work.contracts.trust_seam import Accepted
 from beadhive.modules.work.domain.landing_boundary import release_label
+from beadhive.validation_side_by_side import GroupResult, KeyOutcome
 
 _routed_remotes_offline = _tp._routed_remotes_offline
 git_env = _tp.git_env
@@ -107,6 +111,15 @@ def test_finish_not_listed_is_todays_merge_and_reads_nothing_new(gate, monkeypat
     _forbid_reads(monkeypatch)
     ran, out = gate.run(gate.c0, head, gate.cfg(share=True), **LANDS)
     assert sorted(ran) == [DOCS, UNIT] and "shared" not in out and "not sent" not in out
+
+
+def test_finish_removed_from_accept_at_takes_effect_at_the_next_gate(gate):
+    head = _merged(gate)
+    gate.plant(head, "submit")
+    ran, out = gate.run(gate.c0, head, _listed(gate, share=True), **LANDS)
+    assert ran == [DOCS] and REUSED in out
+    ran, out = gate.run(gate.c0, head, gate.cfg(share=True), **LANDS)
+    assert sorted(ran) == [DOCS, UNIT] and REUSED not in out
 
 
 @pytest.mark.parametrize("phase", ["merge", "union", "postland", "molecule"])
@@ -341,6 +354,82 @@ def test_an_ignored_signal_stays_ignored():
             assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     finally:
         signal.signal(signal.SIGHUP, previous)
+
+
+# ---- the keys that fall back -------------------------------------------------------------------
+
+HEAVY = ("stateful", "root-composition", "rust")
+
+
+class _Grouping:
+    """A key runner that takes a group, all but ``refused``; records what ran where."""
+
+    def __init__(self, *refused: str) -> None:
+        self.refused = refused
+        self.groups: list[list[str]] = []
+        self.alone: list[str] = []
+
+    def __call__(self, cmd: str) -> int:
+        self.alone.append(cmd)
+        return 0
+
+    def run_group(self, _engine, keys, *, report, **_k):
+        self.groups.append(sorted(key.name for key in keys))
+        result = GroupResult()
+        for key in keys:
+            if key.name in self.refused:
+                result.fallback[key.name] = "it does not fit"
+                continue
+            result.outcomes[key.name] = KeyOutcome(key.name, 0, 1.0)
+            report(result.outcomes[key.name])
+        return result
+
+
+def _fall_back(tmp_path, monkeypatch, runner, **kw) -> int:
+    """``_run_keys`` over a gate whose three remote runs were all cancelled."""
+    monkeypatch.setattr(selective_validation, "historical_costs", lambda *_a: {})
+    monkeypatch.setattr(selective_validation, "_side_by_side_engine", lambda *_a: object())
+    backend, router, _seen = _sent(tmp_path)
+    routed = router.start([_rr.key(name) for name in HEAVY], _rr.CANDIDATE)
+    for remote in routed.remote:
+        backend.cancel(remote.entry.ref)
+    keys = AttestConfig.model_validate(
+        {"keys": [{"name": n, "cmd": f"just attest-{n}", "policy": "required"} for n in HEAVY]}
+    ).keys
+    return selective_validation._run_keys(
+        {},
+        {},
+        runner,
+        by_name={key.name: key for key in keys},
+        names=[],
+        active_keys=keys,
+        outcomes={},
+        unaffected_run=dict.fromkeys(HEAVY, False),
+        fail_fast=False,
+        stopped_after="",
+        precheck_red=False,
+        validation_started=0.0,
+        gate=routed,
+        **kw,
+    )
+
+
+def test_fallen_back_keys_of_a_bead_merge_run_side_by_side(tmp_path, monkeypatch):
+    runner = _Grouping()
+    assert _fall_back(tmp_path, monkeypatch, runner, group_fallback=True) == 0
+    assert runner.groups == [sorted(HEAVY)] and runner.alone == []
+
+
+def test_fallen_back_keys_the_group_cannot_take_run_one_at_a_time(tmp_path, monkeypatch):
+    runner = _Grouping("rust")
+    assert _fall_back(tmp_path, monkeypatch, runner, group_fallback=True) == 0
+    assert runner.alone == ["just attest-rust"]
+
+
+def test_fallen_back_keys_of_any_other_gate_stay_one_at_a_time(tmp_path, monkeypatch):
+    runner = _Grouping()
+    assert _fall_back(tmp_path, monkeypatch, runner) == 0
+    assert runner.groups == [] and len(runner.alone) == len(HEAVY)
 
 
 # ---- every other caller of the evaluator at the integration branch -------------------------------

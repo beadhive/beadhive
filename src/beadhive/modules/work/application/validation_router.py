@@ -889,6 +889,7 @@ class RoutedGate:
         *,
         stopped: Callable[[], bool] = lambda: False,
         on_red: Callable[[str, int], None] | None = None,
+        run_group: Callable[[list[str]], Mapping[str, int | None]] | None = None,
     ) -> dict[str, int | None]:
         """Wait for every remote gate request, re-routing to a local entry what does not end
         green-and-accepted.  Returns every remote or re-routed key's result (``None``: not run,
@@ -897,7 +898,11 @@ class RoutedGate:
         ``on_red(name, rc)`` is called, inside the wait, for each red decided under
         ``on_remote_red: fail`` (Amendment RR.2): the caller sets its fail-fast there, so
         ``stopped`` answers at once and no key re-routed to a local entry runs after the gate is
-        known red.  Under ``local`` it is never called."""
+        known red.  Under ``local`` it is never called.
+
+        ``run_group(names)``, when given and more than one key was re-routed, runs keys side by
+        side on a local entry and returns the results of those it took (``None``: not run,
+        fail-fast); ``run_local`` runs the rest afterwards, one at a time."""
         if on_red is not None:
             self.on_red = on_red
         out: dict[str, int | None] = {}
@@ -925,11 +930,26 @@ class RoutedGate:
                 left = min(bounds) - self.io.clock() if bounds else delay
                 self.io.sleep(max(0.0, min(delay, left)))
                 delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
+        grouped: Mapping[str, int | None] = {}
+        decisions: dict[str, Route | NoRoute] = {}
+        if run_group is not None and len(self.rerouted) > 1 and not stopped():
+            decisions = {name: self._route(name, every_remote=True) for name in self.rerouted}
+            placed = [n for n, decision in decisions.items() if not isinstance(decision, NoRoute)]
+            if len(placed) > 1:
+                grouped = run_group(placed)
         for name in self.rerouted:
+            if name in grouped:
+                rc = grouped[name]
+                out[name] = (
+                    rc if rc is None else self.retry_local(name, rc, lambda n=name: run_local(n))
+                )
+                continue
             if stopped():
                 out[name] = None
                 continue
-            decision = self._route(name, every_remote=True)
+            decision = decisions.get(name)
+            if decision is None:
+                decision = self._route(name, every_remote=True)
             if isinstance(decision, NoRoute):
                 self._no_route(name, decision)
                 out[name] = UNKNOWN

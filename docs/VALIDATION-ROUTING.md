@@ -128,7 +128,8 @@ Off by default (Amendment PE, step 2a). With `finish` in an entry's `accept_at`,
 of one bead takes results for the merged tree, or sends the keys and waits at most
 `merge_wait_seconds` (900) before it runs them locally. The merge slot is held while it waits. A
 red recorded for the tree, a GitHub red, a failed send or a late run all end in a local run,
-which decides. Epic finishes, batch merges, unions, the push hook and the release runs take
+which decides. Keys that fall back run side by side where the local broker engine is selected
+(`work.validation_broker.engine: local`), and one at a time under `slots`. Epic finishes, batch merges, unions, the push hook and the release runs take
 nothing at this column.
 
 Do not add `finish` until the Amendment PE.5 bar is met. To roll back, remove it: the next read

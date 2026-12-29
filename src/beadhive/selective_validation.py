@@ -2681,6 +2681,7 @@ def _run(
                 precheck_red=precheck_red,
                 validation_started=validation_started,
                 gate=gate,
+                group_fallback=lands_bead,
             )
         finally:
             if outcomes_out is not None:
@@ -2756,9 +2757,12 @@ def _run_keys(
     precheck_red: bool,
     validation_started: float,
     gate=None,
+    group_fallback: bool = False,
 ) -> int:
     """Run the local keys (today's loop), then the routed gate's remote results, then the
-    policy aggregate.  ``gate`` is ``None`` unless routing is enabled."""
+    policy aggregate.  ``gate`` is ``None`` unless routing is enabled.  ``group_fallback`` (the
+    merge of one bead, Amendment PE.4): the keys that fall back from a remote run also go to the
+    local side-by-side group, since the merge slot is held while they run."""
 
     def run_key(key) -> tuple[int, float]:
         started = time.perf_counter()
@@ -2822,6 +2826,27 @@ def _run_keys(
                 stopped_after = name
             return rc
 
+        def run_group(rerouted: list[str]) -> dict[str, int | None]:
+            nonlocal stopped_after
+            engine = _side_by_side_engine(runner, cfg, entry)
+            if engine is None:
+                return {}
+            expected = historical_costs(entry, [by_name[n] for n in rerouted])
+            group = _run_side_by_side(
+                engine,
+                runner,
+                [by_name[n] for n in cheapest_first(rerouted, expected)],
+                expected,
+                entry=entry,
+                cfg=cfg,
+                fail_fast=fail_fast,
+                on_result=lambda name, rc, elapsed: _echo_key(
+                    name, rc, elapsed, unaffected_run[name]
+                ),
+            )
+            stopped_after = stopped_after or group.stopped_after
+            return {outcome.name: outcome.rc for outcome in group.outcomes.values()}
+
         def on_red(name: str, rc: int) -> None:
             # A red decided under on_remote_red: fail (trust ADR Amendment RR.2): the gate's
             # fail-fast takes effect inside the wait, not after it.
@@ -2830,7 +2855,10 @@ def _run_keys(
                 stopped_after = name
 
         for name, rc in gate.finish(
-            run_local, stopped=lambda: bool(stopped_after), on_red=on_red
+            run_local,
+            stopped=lambda: bool(stopped_after),
+            on_red=on_red,
+            **({"run_group": run_group} if group_fallback else {}),
         ).items():
             outcomes[name] = rc
             if rc is None:
