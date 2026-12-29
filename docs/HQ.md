@@ -1346,9 +1346,11 @@ retried (a server that is only busy or shutting down is).
 set` among them. `bh --help` and `bh config path` work, and `bh config get <key>` still answers a
 key set in this host's own `config.yaml`. Edit that file (`bh config path` prints it): under
 `hq.sql.reader` check `host`, `port`, `database`, `user`, `ca_file`, `server_name` and
-`credential`, then check that `fnox --config <config_path> --profile <profile> get <key>`, with the
-three values from `credential`, prints the password HQ expects. Turning the cache off does not
-help: HQ has to accept the read either way.
+`credential`, then check that the credential resolves, which prints no secret, with the three
+values from `credential`: `fnox --config <config_path> --profile <profile> --if-missing error get
+<key> > /dev/null && echo credential found`. Only HQ can say whether it is the right password:
+change it where it is stored, then run the command again. Turning the cache off does not help: HQ
+has to accept the read either way.
 
 **When it is on.** The cache is off for a host that has never learned a trust profile, so a
 fleet that names none keeps one HQ read per command, with its bounded retry and hive-local

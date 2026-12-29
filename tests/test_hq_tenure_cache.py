@@ -1499,3 +1499,16 @@ def test_a_refused_login_leaves_bh_usable(tmp_path, argv, code, says):
     assert server.connections == 1, output
     if code:
         assert str(home / "config.yaml") in output and "fnox --config" in output
+
+
+@pytest.mark.reads_repo(paths=["docs/HQ.md"])
+def test_the_advice_never_prints_the_password():
+    """People run it in shared terminals and recorded sessions; ``--if-missing error`` keeps a
+    declared secret that cannot be resolved from reading as found."""
+    advice = hq_tenure_cache.binding_advice("hq.sql.reader")
+    assert "--if-missing error get <key> > /dev/null && echo credential found`" in advice
+    assert advice.count(" get <key>") == 1
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "HQ.md").read_text(encoding="utf-8")
+    refusal = " ".join(doc.split("**After a refusal.**")[1].split("\n\n")[0].split())
+    assert "--if-missing error get <key> > /dev/null && echo credential found`" in refusal
+    assert refusal.count(" get <key> >") == 1

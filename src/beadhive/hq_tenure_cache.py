@@ -656,8 +656,10 @@ def binding_advice(sections: str) -> str:
     path = importlib.import_module("beadhive.config").config_path()
     return (
         f"check {sections} in {path} (host, port, database, user, ca_file, server_name, "
-        "credential), and that the password its credential names is the one HQ expects: "
-        "`fnox --config <config_path> --profile <profile> get <key>` must print it"
+        "credential), and that the credential resolves (this prints no secret): "
+        "`fnox --config <config_path> --profile <profile> --if-missing error get <key> "
+        "> /dev/null && echo credential found`. Only HQ can say whether it is the right "
+        "password: change it where it is stored, then run the command again"
     )
 
 
