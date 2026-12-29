@@ -46,10 +46,12 @@ SLEEP: Callable[[float], None] = time.sleep
 
 @dataclass(frozen=True)
 class Waited:
-    """What :func:`wait` spent of the merge's ``merge_wait_seconds``, and whether all of it."""
+    """What :func:`wait` spent of the merge's ``merge_wait_seconds``, whether all of it, and
+    whether it paused at all (the caller then checks its approval again)."""
 
     seconds: float = 0.0
     exhausted: bool = False
+    slept: bool = False
 
 
 def _rules(cfg) -> list[Mapping]:
@@ -203,7 +205,7 @@ def wait(api, cfg, entry, main, *, bead: str, branch: str, base: str) -> Waited:
     if not configured(cfg):
         return Waited()
     started = CLOCK()
-    exhausted = False
+    exhausted = slept = False
     try:
         if not api.selective_validation.predicted_runs(entry, cfg, bead):
             return Waited()
@@ -228,9 +230,10 @@ def wait(api, cfg, entry, main, *, bead: str, branch: str, base: str) -> Waited:
                     f"waiting up to {bound}s for the run of tree {tree[:12]}, before the "
                     "merge slot is taken",
                 )
+            slept = True
             SLEEP(min(delay, bound - spent))
             delay = min(delay * FACTOR, MAX_DELAY)
         _sweep(api, cfg, entry, main)
     except Exception as exc:  # noqa: BLE001 -- the merge's own gate still decides
         _note(api, f"not waiting ({type(exc).__name__}: {exc})"[:300])
-    return Waited(max(CLOCK() - started, 0.0), exhausted)
+    return Waited(max(CLOCK() - started, 0.0), exhausted, slept)

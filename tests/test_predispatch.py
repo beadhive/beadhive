@@ -266,7 +266,7 @@ def test_the_wait_is_bounded_and_stops_the_run(ahead, monkeypatch):
     ahead.send(cfg)
     clock = Clock(monkeypatch)
     waited = ahead.wait(cfg)
-    assert waited == predispatch.Waited(100.0, True) and clock.now == 100.0
+    assert waited == predispatch.Waited(100.0, True, True) and clock.now == 100.0
     assert ahead.remote.cancels == 1
     assert ahead.runs() == [] and ahead.refs() == [] and ahead.remote.remote_refs == {}
 
@@ -277,7 +277,7 @@ def test_main_moved_the_run_is_of_no_merge_and_is_stopped(ahead):
     ahead.gate.docs("moved")
     base = ahead.git("rev-parse", "main")
 
-    assert ahead.wait() == predispatch.Waited(ahead.wait().seconds, False)
+    assert ahead.wait().slept is False
 
     head = ahead.land()
     ahead.remote.broken = True  # whatever the gate would still send runs here

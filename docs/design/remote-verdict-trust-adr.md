@@ -3464,7 +3464,8 @@ integration branch. A host setting may require a local run of the remote keys on
   `git merge-tree` says it will write, at most `merge_wait_seconds`. What it spent counts against
   the same bound for anything the gate then sends; a wait that used all of it sends nothing and
   runs the keys locally. A run of another tree is cancelled. An interrupt of the wait merges
-  nothing and leaves the run to the next `bh work merge`.
+  nothing and leaves the run to the next `bh work merge`. After a wait that paused, the merge
+  checks the bead's gates and approved head again before it takes the slot.
 - **Cancelling.** A resubmit with another tree, a bounce and an abandon cancel the run and delete
   its refs. A cancel that fails leaves an ordinary released request, which the next orphan pass
   cancels. Turning `predispatch` off stops nothing already sent: a finished run is still attested.

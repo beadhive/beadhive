@@ -14,6 +14,7 @@ receipt, the key checkouts, the remote runtime, and the three ledger calls ``pre
 | Off: nothing of it is called by any verb | ``test_off_*`` |
 | Bounce and abandon stop the bead's runs | ``test_bounce_and_abandon_*`` |
 | The wait is before the merge slot; what it spent reaches the gate | ``test_the_merge_waits_*`` |
+| Bounced while the merge waited: refused, nothing lands | ``test_a_bounce_during_*`` |
 | A wait that used the whole bound: nothing sent, run here | ``test_a_merge_that_waited_*`` |
 """
 
@@ -22,6 +23,8 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 
+import pytest
+import typer
 from tests import test_finish_column_wiring as _fw
 from tests import test_work as _w
 
@@ -43,7 +46,7 @@ class _Ahead:
         monkeypatch.setattr(selective_validation, "send_ahead", self.send_ahead)
         monkeypatch.setattr(selective_validation, "predicted_runs", self.predicted_runs)
         monkeypatch.setattr(selective_validation, "cancel_predicted", self.cancel_predicted)
-        monkeypatch.setattr(work.config, "gate_model", lambda *_a: "keys")
+        monkeypatch.setattr(selective_validation, "per_key", lambda *_a: True)
 
     def send_ahead(self, _entry, _cfg, **kw):
         if self.boom:
@@ -214,3 +217,21 @@ def test_a_merge_that_waited_the_whole_bound_sends_nothing(hive, fakebd, monkeyp
 
     assert seen.sent == [] and seen.groups == [sorted(_fw.KEYS)]
     assert fakebd.beads["pd-10"]["status"] == "closed"
+
+
+def test_a_bounce_during_the_wait_refuses_the_merge(hive, fakebd, monkeypatch, tmp_path):
+    fakebd.seed("pd-13", title="t", issue_type="task")
+    _w._take_to_approved(hive, fakebd, "pd-13")
+    _Ahead(monkeypatch)
+    before = _w._git("rev-parse", "main", cwd=hive.main).stdout.strip()
+
+    def wait(*_a, **_k):
+        work.bounce(bead="pd-13", message="stop", as_="rev/one", hive="myrepo")
+        return predispatch.Waited(7.0, False, True)
+
+    monkeypatch.setattr(predispatch, "wait", wait)
+
+    with pytest.raises(typer.Exit):
+        _fw._merge("pd-13")
+
+    assert _w._git("rev-parse", "main", cwd=hive.main).stdout.strip() == before

@@ -1089,6 +1089,11 @@ def merge_waited(seconds: float, exhausted: bool):
         _MERGE_WAITED.reset(token)
 
 
+def per_key(cfg, entry) -> bool:
+    """Whether the hive's gates are selective and per key, the only ones a send-ahead serves."""
+    return configured(cfg, entry) and config.gate_model(cfg, entry) == "keys"
+
+
 def predicted_runs(entry, cfg, bead: str, *, collect: bool = False) -> list:
     """The requests sent ahead for ``bead`` still in the route ledger (Amendment PE.4);
     ``collect`` first runs one orphan pass, which attests and drops those that are done."""

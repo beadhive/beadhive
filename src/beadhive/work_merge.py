@@ -1902,8 +1902,7 @@ def predispatch_eligible(api, cfg, entry, main, bead, base, integration) -> bool
         and api.config.work_landing(cfg, entry) == "local"
         and _bead_revalidates(api.config.validation_mode(cfg, entry), True)
         and not work_shared_land.active(api, cfg, entry, base, integration)
-        and api.selective_validation.configured(cfg, entry)
-        and api.config.gate_model(cfg, entry) == "keys"
+        and api.selective_validation.per_key(cfg, entry)
         and _lands_leaf_bead(api, main, bead)
     )
 
@@ -2391,6 +2390,15 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         and not override_reason
     ):
         waited = work_predispatch.wait(api, cfg, entry, main, bead=bead, branch=branch, base=base)
+        if waited.slept:  # minutes may have passed: the bead may have been bounced meanwhile
+            api._guard_open(api.bd.show(bead, main), bead)
+            gates = api.work_logic.gate_listing(main, bead)
+            if gates is None:
+                api.work_logic.refuse_unread_gates(bead)
+            api._guard_bead_merge_gates(bead, main, landing_pr, gates)
+            tip = _guard_approved_head(
+                api, cfg, entry, main, bead, bead_data, branch, base, target, gates
+            )
     with (
         _waited_scope(api, cfg, waited),
         api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry),
