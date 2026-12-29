@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+
+# Every test plants a release checkout from the checkout's own release scripts.
+pytestmark = pytest.mark.reads_repo(
+    paths=["scripts/**", "server.json", "src/beadhive/modules/work/adapters/tracked_edits.py"]
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TRANSACTION_SCRIPTS = (
@@ -66,6 +72,10 @@ def _release_repo(tmp_path: Path, *, generator_fails: bool = False) -> ReleaseRe
     if generator_fails:
         prepare = scripts / "prepare-release-version.sh"
         prepare.write_text(prepare.read_text() + "exit 42\n")
+
+    edits = "src/beadhive/modules/work/adapters/tracked_edits.py"
+    (repo / edits).parent.mkdir(parents=True)
+    shutil.copy2(ROOT / edits, repo / edits)
 
     key = tmp_path / "release-key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
@@ -233,7 +243,6 @@ def test_explicit_gate_override_is_forwarded_to_preflight(tmp_path: Path) -> Non
     ]
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_skipped_exact_version_refuses_before_mutation(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
 
@@ -247,7 +256,6 @@ def test_skipped_exact_version_refuses_before_mutation(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.3") == ""
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_a_dirty_tree_refuses_the_bump_before_the_preflight_runs(tmp_path: Path) -> None:
     """The clean-tree check comes first, whatever the preflight would answer (bh-er64ua: the
     host's ``release.preflight_defers_to_push`` relaxes only R's release proof, nothing here)."""
@@ -263,7 +271,6 @@ def test_a_dirty_tree_refuses_the_bump_before_the_preflight_runs(tmp_path: Path)
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_generator_failure_rolls_back_files_commit_and_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path, generator_fails=True)
 
@@ -275,7 +282,6 @@ def test_generator_failure_rolls_back_files_commit_and_tag(tmp_path: Path) -> No
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_signing_failure_rolls_back_commit_and_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     release_repo.key.unlink()
@@ -288,7 +294,6 @@ def test_signing_failure_rolls_back_commit_and_tag(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_missing_signing_configuration_refuses_before_mutation(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _must_git(release_repo.root, "config", "--unset", "user.signingkey")
@@ -314,7 +319,6 @@ def test_verify_rejects_good_signature_text_when_git_exits_nonzero(tmp_path: Pat
     assert "git verify-tag exited 1" in result.stderr
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_rollback_reports_failed_tag_deletion_and_lingering_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _install_git_wrapper(release_repo, verify_exit=1, delete_exit=42)
@@ -328,7 +332,6 @@ def test_rollback_reports_failed_tag_deletion_and_lingering_tag(tmp_path: Path) 
     assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_rollback_verifies_head_even_when_reset_claims_success(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _install_git_wrapper(release_repo, verify_exit=1, reset_noop=True)
@@ -381,7 +384,6 @@ def test_verify_refuses_wrong_version_before_release(tmp_path: Path) -> None:
     assert "project version is '0.16.2', expected '0.16.3'" in result.stderr
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 @pytest.mark.parametrize("stale_field", ["server", "package", "uvx"])
 def test_mcp_check_refuses_stale_release_metadata_and_sync_repairs_it(
     tmp_path: Path, stale_field: str
@@ -419,7 +421,6 @@ def _logging_cz(release_repo: ReleaseRepo, tmp_path: Path) -> Path:
     return log
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_flags_form_reaches_prediction_and_bump_identically(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -436,7 +437,6 @@ def test_flags_form_reaches_prediction_and_bump_identically(tmp_path: Path) -> N
     assert _must_git(release_repo.root, "tag", "--list", "v0.17.0") == "v0.17.0"
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_no_argument_form_lets_cz_decide(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -452,7 +452,6 @@ def test_no_argument_form_lets_cz_decide(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_exact_version_form_is_cz_manual_version(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -464,7 +463,6 @@ def test_exact_version_form_is_cz_manual_version(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == "v0.16.2"
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_version_and_flags_together_are_refused(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -477,7 +475,6 @@ def test_version_and_flags_together_are_refused(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_existing_local_tag_refuses_exact_version(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _must_git(release_repo.root, "tag", "v0.16.2")
@@ -537,7 +534,6 @@ def test_check_successor_table(current: str, target: str, ok: bool) -> None:
         assert ", ".join(module.allowed_successors(current)) in str(info.value)
 
 
-@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 @pytest.mark.parametrize(
     "flags",
     [
@@ -564,3 +560,87 @@ def test_transaction_breaking_flags_are_refused_before_anything_runs(
     assert not log.exists()
     assert not (tmp_path / "bh.log").exists()
     assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
+
+
+# --- the rollback never resets over work the release did not make (bh-b7ezr8) --------------
+
+
+def _around_cz(release_repo: ReleaseRepo, tmp_path: Path, *, before: str = "", after: str = ""):
+    """Run a person's (or a merge's) shell lines before or after the real bump."""
+    real = release_repo.environment["CZ_EXEC"]
+    wrapper = tmp_path / "cz-around"
+    wrapper.write_text(
+        f'#!/bin/sh\ncase "$*" in *--get-next*) exec {real} "$@";; esac\n'
+        f'{before}\n{real} "$@" || exit 9\n{after}\n'
+    )
+    wrapper.chmod(0o755)
+    release_repo.environment["CZ_EXEC"] = str(wrapper)
+
+
+def _way_on(release_repo: ReleaseRepo, stderr: str) -> None:
+    """Run the git commands the refusal printed, as printed."""
+    lines = [line.strip().split("    (")[0] for line in stderr.splitlines()]
+    commands = [
+        line for line in lines if line.startswith(("git reset", "git restore", "git rebase"))
+    ]
+    assert commands, stderr
+    for command in commands:
+        _must_git(release_repo.root, *shlex.split(command)[1:])
+
+
+_EDIT = "echo mine > change.txt"
+_LANDING = "echo landed > landed.txt; git add landed.txt; git commit -qm 'fix: a landed bead'"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        f"{_EDIT}; exit 1",  # edited while it ran, then it failed
+        f"git update-index --assume-unchanged change.txt; {_EDIT}; exit 1",  # status is silent
+        "echo mine > new.txt; git add new.txt; exit 1",  # a reset deletes a staged new file
+    ],
+)
+def test_rollback_refuses_to_reset_over_a_persons_file(tmp_path: Path, after: str) -> None:
+    release_repo = _release_repo(tmp_path)
+    _around_cz(release_repo, tmp_path, after=after)
+    name = "new.txt" if "new.txt" in after else "change.txt"
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert result.returncode == 1
+    assert f"local changes: {name}" in result.stderr, result.stderr
+    assert (release_repo.root / name).read_text() == "mine\n"
+    assert not _must_git(release_repo.root, "tag", "--list", "v0.16.2")
+    _way_on(release_repo, result.stderr)
+    assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
+    assert (release_repo.root / name).read_text() == "mine\n"
+
+
+def test_rollback_keeps_an_edit_the_release_commit_took(tmp_path: Path) -> None:
+    release_repo = _release_repo(tmp_path)
+    _around_cz(release_repo, tmp_path, before=_EDIT)
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert "taken into the release commit: change.txt" in result.stderr, result.stderr
+    assert _must_git(release_repo.root, "show", "HEAD:change.txt") == "mine"
+    _way_on(release_repo, result.stderr)
+    assert _must_git(release_repo.root, "status", "--porcelain") == "M change.txt"
+    assert (release_repo.root / "change.txt").read_text() == "mine\n"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_rollback_keeps_a_commit_landed_during_the_release(tmp_path: Path, when: str) -> None:
+    release_repo = _release_repo(tmp_path)
+    _around_cz(release_repo, tmp_path, **{when: _LANDING})
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert "commit made during the release:" in result.stderr, result.stderr
+    assert "fix: a landed bead" in result.stderr
+    assert "fix: a landed bead" in _must_git(release_repo.root, "log", "--format=%s", "-3")
+    _way_on(release_repo, result.stderr)
+    subjects = _must_git(release_repo.root, "log", "--format=%s", "-3").splitlines()
+    assert subjects[:2] == ["fix: a landed bead", "fix: prepare patch release"]
+    assert (release_repo.root / "landed.txt").read_text() == "landed\n"
+    assert _must_git(release_repo.root, "status", "--porcelain") == ""

@@ -77,6 +77,15 @@ before publication remains. `remote-attest` is a script for now, not `bh release
 no local run). Adding the column to `shadow_at`, the shadow bar (X1-X10), moving it to `accept_at`
 and rollback are in the [release-exact runbook](runbooks/release-exact.md).
 
+## When `just bump` fails after it started writing (bh-b7ezr8)
+
+The transaction deletes its tag and resets to the commit it started from. It first looks for work
+it did not make: a local change outside the four release files (also staged, or marked
+assume-unchanged), such a change that `cz` took into the release commit, or a commit that landed
+while it ran. If it finds any, it resets nothing, names them, and prints the git commands that go
+on without losing them. Edits made to a release file itself during the run are not told apart
+from the release's own.
+
 ## Step 2: the release push reads B's `release-exact` proof (bh-qe5hk5.4)
 
 Trust ADR Amendment RX, RX.6. Its own switch, off by default and separate from step 1:
