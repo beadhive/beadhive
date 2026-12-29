@@ -1,6 +1,6 @@
-"""``bh hive list``, ``hive status`` and ``config get`` run on their own one-command trees
-(bh-d7nh7b, bh-jll5jw): what each command may load, the startup config read they keep, and that
-both trees bind them the same way. ``bh work show`` is pinned to its own ``work`` tree.
+"""``bh hive list``, ``hive status``, ``config get`` and ``work show`` run on their own one-command
+trees (bh-d7nh7b, bh-jll5jw, bh-1a2rcn): what each command may load, the startup config read they
+keep, and that both trees bind them the same way.
 
 The import pins run the real entry point in a subprocess on a disposable hive. Output parity
 across kinds of host is in ``test_cli_fastpath_leaves.py``.
@@ -58,23 +58,24 @@ print(json.dumps({{"code": code or 0, "loaded": loaded, "ours": ours}}))
 """
 
 
-#: The one-command trees, which need not even the ``work`` group.
-LEAVES = [["hive", "list"], ["hive", "status"], ["config", "get", "providers"]]
+#: The one-command trees.
+LEAVES = [
+    ["hive", "list"],
+    ["hive", "status"],
+    ["config", "get", "providers"],
+    ["work", "show", "mr-1"],
+]
 
 #: The most ``beadhive*`` modules each may load on the fixture hive, about 5 % above the count
 #: when set: :data:`UNUSED` names a few, this holds back everything else. Raise a ceiling only for
 #: a module the command really needs.
-CEILINGS = {"hive list": 236, "hive status": 236, "config get": 110}
+CEILINGS = {"hive list": 236, "hive status": 236, "config get": 110, "work show": 267}
 
 
-@pytest.mark.parametrize(
-    "argv, unused",
-    [(argv, UNUSED) for argv in LEAVES]
-    # `work show` needs its group, intake included; never the rest of the command tree
-    + [(["work", "show", "mr-1"], UNUSED[:4])],
-    ids=lambda value: " ".join(value[:2]),
-)
-def test_a_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, argv, unused):
+@pytest.mark.parametrize("argv", LEAVES, ids=lambda argv: " ".join(argv[:2]))
+def test_a_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, argv):
+    # `work show` reads its branches' validation records, whose storage schema comes with them
+    unused = UNUSED[:-1] if argv[0] == "work" else UNUSED
     bin_dir = tmp_path / "read-bin"
     bin_dir.mkdir()
     (bin_dir / "bd").write_text('#!/bin/sh\necho "[]"\n')
@@ -97,13 +98,12 @@ def test_a_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, ar
     ours = outcome.pop("ours")
     assert outcome == {"code": 0, "loaded": []}, result.stderr
     name = " ".join(argv[:2])
-    if name in CEILINGS:
-        assert len(ours) <= CEILINGS[name], (
-            f"`bh {name}` loaded {len(ours)} beadhive modules, over its ceiling of "
-            f"{CEILINGS[name]}. Find the new import with "
-            f"`python -X importtime -c 'from beadhive.cli_entrypoint import main; main()' "
-            f"{' '.join(argv)}`. Loaded now: {' '.join(ours)}"
-        )
+    assert len(ours) <= CEILINGS[name], (
+        f"`bh {name}` loaded {len(ours)} beadhive modules, over its ceiling of "
+        f"{CEILINGS[name]}. Find the new import with "
+        f"`python -X importtime -c 'from beadhive.cli_entrypoint import main; main()' "
+        f"{' '.join(argv)}`. Loaded now: {' '.join(ours)}"
+    )
 
 
 class _Memo:
@@ -160,6 +160,7 @@ def test_a_leaf_is_bound_the_same_on_its_own_tree(argv):
         (["hive", "list", "--json", "--limit", "3"], True),
         (["hive", "status", "--json"], True),
         (["config", "get", "providers", "--scope", "fleet"], True),
+        (["work", "show", "bh-1", "--json"], True),
         (["hive", "list", "--help"], False),
         (["hive", "status", "-h"], False),
         (["config", "get", "--help"], False),
@@ -173,3 +174,17 @@ def test_a_leaf_is_bound_the_same_on_its_own_tree(argv):
 )
 def test_only_the_leaf_itself_takes_its_own_tree(argv, fast):
     assert (cli_fastpath.app_for(argv) is not None) is fast
+
+
+@pytest.mark.parametrize(
+    "argv, alone",
+    [
+        (["work", "show", "bh-1"], True),
+        (["work", "show", "--help"], False),
+        (["work", "show", "bh-1", "-h"], False),
+        (["work", "issue", "bh-1"], False),
+    ],
+)
+def test_only_work_show_itself_leaves_the_work_group_out(argv, alone):
+    commands = get_command(cli_fastpath.app_for(argv)).commands["work"].commands
+    assert (list(commands) == ["show"]) is alone

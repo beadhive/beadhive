@@ -11,6 +11,7 @@ here, so callers and tests keep importing them as `ws.work.<name>`.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import re
 import shlex
@@ -19,7 +20,7 @@ import typer
 
 from beadhive_worktrees import audit_refresh_tree, parse_refresh_trailers
 
-from . import adopt, bd, bd_cli, git_linkage, identity, worktree
+from . import adopt, bd, bd_cli, git_linkage, identity, store_locator, worktree
 from .config_consumer_ports import work_settings as config
 
 # Conventional-commit subject — type(scope)!: summary. Used by the submit cleanliness guard.
@@ -1451,6 +1452,23 @@ def gate_rows(bead, cwd) -> list[dict]:
         for g in _bead_gates(bead, cwd, include_resolved=True)
     ]
     return sorted(rows, key=lambda r: r["status"] != "open")  # stable: open first, order kept
+
+
+@contextlib.contextmanager
+def gates_read_ahead(bead, main):
+    """Start the gate query :func:`gate_rows` makes, so the block's other reads overlap it
+    (bh-1a2rcn). Only against a shared server, where two ``bd`` reads at once are ordinary: an
+    embedded store admits one process, and a forwarded checkout may move its forward before a
+    read, which two reads must not do at once. Elsewhere the query runs where it always did."""
+    importlib.import_module("beadhive.guard")  # the engine's imports, before the thread starts
+    forward = importlib.import_module("beadhive.hive_forward")
+    args = importlib.import_module("beadhive_bd_cli.gates").query_args(str(bead), True)
+    shared = store_locator.dolt_mode(main) == "server" and forward.read_marker(main) is None
+    if args is None or not shared:
+        yield
+        return
+    with bd.reading_ahead(args, main):
+        yield
 
 
 #: The epic a kickoff gate's reason names (`kickoff <epic>`); the gate blocks a root, not the epic.

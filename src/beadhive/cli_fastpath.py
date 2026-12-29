@@ -30,6 +30,9 @@ one command (:mod:`beadhive.hive_list_cli`, :mod:`beadhive.hive_status_cli`,
 :mod:`beadhive.config_get_cli`, registered on the full tree too) under the same root callback, after
 the same :func:`prepare` reads. Their ``--help`` and every other verb of those groups compose the
 full tree.
+
+``bh work show`` (bh-1a2rcn) likewise mounts its one command, from :mod:`beadhive.work_show`
+without the rest of :mod:`beadhive.work`; its ``--help`` keeps the ``work`` tree.
 """
 
 from __future__ import annotations
@@ -231,6 +234,11 @@ def selects_config_get(argv: Sequence[str]) -> bool:
     return _selects_leaf(argv, CONFIG, "get")
 
 
+def selects_work_show(argv: Sequence[str]) -> bool:
+    """A leaf of ``work`` with its own tree (bh-1a2rcn): it needs no other ``work`` module."""
+    return _selects_leaf(argv, "work", "show")
+
+
 def _leaf_app(group: str, group_help: str, command) -> typer.Typer:
     """The root Typer app holding only *group* with the one command of *command* (a ``*_cli``
     module with ``NAME`` and ``register``), bound as the full tree binds it."""
@@ -314,12 +322,37 @@ def build_work_app() -> typer.Typer:
     return app
 
 
+def build_work_show_app() -> typer.Typer:
+    """The root Typer app holding only ``work show``, registered as :mod:`beadhive.work` does."""
+    from . import cli_projection, cli_root, work_show
+    from .adapters.cli.declarations import parent_declarations
+
+    (declaration,) = (row for row in parent_declarations() if row.path == WORK)
+    app = typer.Typer(no_args_is_help=True, help="Workspace CLI.")
+    app.callback()(cli_root._root)
+    group_app = typer.Typer(add_completion=False, no_args_is_help=True)
+    cli_projection.project_cli_operation(
+        group_app,
+        "work.show",
+        cli_projection.bind_handler(work_show.show, **work_show.CLI_ALIASES),
+    )
+    app.add_typer(
+        group_app,
+        name=WORK,
+        hidden=declaration.declared_hidden,
+        rich_help_panel=declaration.panel,
+    )
+    return app
+
+
 def app_for(argv: Sequence[str]) -> typer.Typer | None:
     """The fast-path app when *argv* selects one of its leaves, else ``None`` (full tree)."""
     if selects_bd(argv):
         return build_bd_app()
     if selects(argv) and " ".join(argv[:3]) in leaf_paths():
         return build_app()
+    if selects_work_show(argv):
+        return build_work_show_app()
     if selects_work(argv):
         return build_work_app()
     if selects_hive_list(argv):
