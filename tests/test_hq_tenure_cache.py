@@ -14,10 +14,13 @@ import json
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pymysql
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -1061,7 +1064,13 @@ class _Broker:
 
 
 def _config_read(
-    port: int, *, host: str = "127.0.0.1", ca_file: Path | None = None, read_timeout: int = 5
+    port: int,
+    *,
+    host: str = "127.0.0.1",
+    ca_file: Path | None = None,
+    read_timeout: int = 5,
+    connect_timeout: int = 5,
+    operation_timeout: int = 10,
 ):
     """The committed-config read through the real transport and PyMySQL."""
     binding = {
@@ -1071,10 +1080,10 @@ def _config_read(
         "user": "planted",
         "tls_mode": "disabled" if ca_file is None else "required",
         "credential": {"config_path": "/planted", "profile": "p", "key": "k"},
-        "connect_timeout": 5,
+        "connect_timeout": connect_timeout,
         "read_timeout": read_timeout,
         "write_timeout": 5,
-        "operation_timeout": 10,
+        "operation_timeout": operation_timeout,
     }
     if ca_file is not None:
         binding.update(server_name="127.0.0.1", ca_file=str(ca_file))
@@ -1212,7 +1221,9 @@ def test_the_cache_serves_the_config_read_only_when_hq_was_not_reached(
         hq_tenure_cache.read_snapshot(host, read, now=clock.now)
     message = str(raised.value)
     assert "hq.example.test:3308" in message and "elected-tenure cache is not used" in message
-    assert "hq.sql.reader" in message and "bh doctor" in message
+    assert (
+        "hq.sql.reader in " in message and "config.yaml" in message and "fnox --config" in message
+    )
     assert "planted" not in message  # neither the user nor the server's text
     assert "HQ unreachable" not in capsys.readouterr().err
 
@@ -1301,3 +1312,190 @@ def test_the_boundary_needs_every_failed_read_to_be_an_outage(tmp_path, monkeypa
     monkeypatch.setattr(frame_eligibility, "decision_for", decision_for)
     with pytest.raises(EligibilityError, match="authority_available"):
         frame_eligibility.require_eligible(FRAME, HIVE, capability=AUTHOR)
+
+
+# ---- review of bh-h1gt9d: the deadline, judgements and retries --------------------------------
+
+
+def test_our_deadline_ending_the_connect_is_an_outage(monkeypatch):
+    """``_abort_at_deadline`` closes the socket, so the connect raises ``Bad file descriptor``.
+    The timer is fired from inside the connect, so nothing waits."""
+    monkeypatch.setattr(hq_sql_guard, "guard_sql_open", lambda *_: None)
+    monkeypatch.setattr(hq_sql_config, "CONFIG_READ_ATTEMPTS", 1)
+    timers = []
+
+    class Timer:
+        daemon = False
+
+        def __init__(self, _interval, abort):
+            self.abort = abort
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    class NeverAnswers(socket.socket):
+        def connect(self, _address):
+            timers[-1].abort()
+            raise OSError(errno.EBADF, "Bad file descriptor")
+
+    monkeypatch.setattr(hq_sql_transport.threading, "Timer", Timer)
+    monkeypatch.setattr(hq_sql_transport.socket, "socket", NeverAnswers)
+    binding = {"connect_timeout": 2, "operation_timeout": 2}
+    with pytest.raises(hq_sql_config.SqlConfigUnavailable) as raised:
+        _config_read(3306, **binding)()
+    assert hq_sql_transport.hq_unreachable(raised.value)
+
+
+def _server_error(code: int) -> Exception:
+    packet = b"\xff" + code.to_bytes(2, "little") + b"#28000planted"
+    try:
+        pymysql.err.raise_mysql_exception(packet)
+    except pymysql.err.Error as exc:
+        return exc
+
+
+def _read_failure(cause: BaseException | None) -> hq_sql_config.SqlConfigUnavailable:
+    error = hq_sql_config.SqlConfigUnavailable("committed HQ configuration unavailable")
+    error.__context__ = cause
+    return error
+
+
+JUDGED = (1044, 1045, 1049, 1129, 1130, 1142, 3118)
+NOT_JUDGED = (1040, 1053, 1203, 1205, 1213, 1317, 3024, 2003, 2013)
+
+
+@pytest.mark.parametrize("code", JUDGED + NOT_JUDGED)
+def test_which_server_errors_are_a_judgement(code):
+    assert hq_sql_transport.hq_judged(_read_failure(_server_error(code))) is (code in JUDGED)
+
+
+def test_a_judgement_cancels_an_older_outage_mark():
+    refusal = _server_error(1045)
+    refusal.__context__ = _outage()
+    assert not hq_sql_transport.hq_unreachable(_read_failure(refusal))
+
+
+@pytest.mark.parametrize(("code", "attempts"), [(1045, 1), (1040, 3)])
+def test_a_judged_refusal_is_not_tried_again(monkeypatch, code, attempts):
+    """So an outage that follows cannot hide it; a busy server that then goes away is an
+    outage."""
+    store = hq_sql_config.SqlFleetConfigRevisionStore(
+        {"reader": {"host": "h", "port": 1}}, sleep=lambda _s: None
+    )
+    script = [_read_failure(_server_error(code)), _outage(), _outage()]
+    seen = []
+
+    def once(**_kwargs):
+        seen.append(1)
+        raise script[len(seen) - 1]
+
+    for read in (once, None):
+        seen.clear()
+        if read is None:
+            attempt = lambda: hq_tenure_cache.live_with_retry(once)  # noqa: E731
+        else:
+            monkeypatch.setattr(store, "_load_snapshot_once", once)
+            attempt = store.load_snapshot
+        with pytest.raises(hq_sql_config.SqlConfigUnavailable) as raised:
+            attempt()
+        assert len(seen) == attempts
+        assert hq_sql_transport.hq_unreachable(raised.value) is (code == 1040)
+
+
+def test_a_judged_login_is_tried_once_for_a_while(tmp_path):
+    host = _host(tmp_path)
+    live = Live(host)
+    live.error = _read_failure(_server_error(1045))
+    for moment in (0, 1, hq_tenure_cache.JUDGED_MEMO_S - 1):
+        with pytest.raises(hq_sql_config.SqlConfigUnavailable, match="is not used"):
+            hq_tenure_cache.read_snapshot(host, live, now=T0 + moment)
+    assert live.calls == 1
+    with pytest.raises(hq_sql_config.SqlConfigUnavailable):
+        hq_tenure_cache.read_snapshot(host, live, now=T0 + hq_tenure_cache.JUDGED_MEMO_S)
+    assert live.calls == 2
+
+
+def test_the_second_hive_local_read_does_not_carry_the_first_outage(tmp_path, monkeypatch):
+    host = _host(tmp_path)
+
+    def attachment(_api, _host, *, hive_local=False):
+        if hive_local:
+            raise _read_failure(_server_error(2013))
+        raise _outage()
+
+    monkeypatch.setattr(config_store, "_sql_attachment", attachment)
+    with pytest.raises(hq_sql_config.SqlConfigUnavailable) as raised:
+        config_store._effective_sql_snapshot(None, host, hive_local=True)
+    assert not hq_sql_transport.hq_unreachable(raised.value)
+
+
+#: ``bh`` over a planted HOST whose HQ login is refused; the credential is a planted dummy.
+_PLANTED_BH = """
+import sys
+from beadhive import hq_sql_transport
+hq_sql_transport.FnoxBroker.get = lambda self, ref, *, deadline: "planted-dummy"
+from beadhive.bootstrap.cli import main
+sys.argv = ["bh", *sys.argv[1:]]
+sys.exit(main())
+"""
+
+
+@pytest.mark.parametrize(
+    ("argv", "code", "says"),
+    [
+        (["--help"], 0, "Usage"),
+        (["plugin", "--help"], 0, "Usage"),
+        (["config", "get", "hq.sql.reader.host"], 0, "127.0.0.1"),
+        (["config", "path"], 0, "config.yaml"),
+        (["config", "get", "work.validate_cmd"], 1, "elected-tenure cache is not used"),
+        (["config", "set", "hq.tenure_cache", "false"], 1, "elected-tenure cache is not used"),
+        (["doctor"], 1, "elected-tenure cache is not used"),
+        (["plugin", "list"], 1, "elected-tenure cache is not used"),
+        (["bd", "close", "bh-1"], 1, "elected-tenure cache is not used"),
+    ],
+    ids=lambda value: "-".join(value) if isinstance(value, list) else "",
+)
+def test_a_refused_login_leaves_bh_usable(tmp_path, argv, code, says):
+    server = PlantedServer(login=1045)
+    home = tmp_path / "bh"
+    home.mkdir()
+    binding = {
+        "enabled": True,
+        "reader": {
+            "host": "127.0.0.1",
+            "port": server.port,
+            "database": "hq",
+            "user": "planted",
+            "tls_mode": "disabled",
+            "credential": {"config_path": "/planted", "profile": "p", "key": "K"},
+        },
+        "floor_path": str(tmp_path / "floor.json"),
+        "backend_identity": "fixture",
+        "generation": "g",
+        "initial_revision": "a" * 32,
+    }
+    (home / "config.yaml").write_text(json.dumps({"hq": {"sql": binding, "tenure_cache": True}}))
+    (home / ".setup-complete").write_text("")
+    env = {"HOME": str(tmp_path), "BH_HOME": str(home), "PATH": os.environ["PATH"]}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _PLANTED_BH, *argv],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        server.close()
+    output = done.stdout + done.stderr
+    assert done.returncode == code, output
+    assert "Traceback" not in output
+    assert says in output
+    assert server.connections == 1, output
+    if code:
+        assert str(home / "config.yaml") in output and "fnox --config" in output

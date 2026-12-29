@@ -401,11 +401,16 @@ class TenureRecord:
 _memo: dict[str, tuple[tuple, TenureRecord | None]] = {}
 #: ``binding -> snapshot`` a per-process live read produced (used when the cache is unwritable).
 _live: dict[str, FleetConfigSnapshot] = {}
+#: ``binding -> (when, error)``: a request HQ just judged. One command loads the configuration
+#: several times over; repeating a rejected login only brings an account lockout closer.
+_judged: dict[str, tuple[float, BaseException]] = {}
+JUDGED_MEMO_S = 10.0
 
 
 def reset() -> None:
     _memo.clear()
     _live.clear()
+    _judged.clear()
 
 
 def invalidate() -> None:
@@ -570,10 +575,12 @@ def unreachable(error: BaseException) -> bool:
 
 
 def _retryable(error: BaseException) -> bool:
-    """A failed read worth another attempt (bh-kjxe9). Retrying never serves the cache."""
+    """A failed read worth another attempt (bh-kjxe9): the reader was unavailable and HQ did
+    not judge the request. Retrying never serves the cache."""
     from .hq_sql_config import SqlConfigUnavailable
+    from .hq_sql_transport import hq_judged
 
-    return isinstance(error, SqlConfigUnavailable)
+    return isinstance(error, SqlConfigUnavailable) and not hq_judged(error)
 
 
 def live_with_retry(
@@ -642,16 +649,25 @@ def _unavailable(
     )
 
 
+def binding_advice(sections: str) -> str:
+    """What to do when HQ answered and the read failed. Names a file to edit and a check that
+    need no configuration load: most ``bh`` commands cannot run in this state."""
+    # Resolved late, as state_dir does: config's store reads this module.
+    path = importlib.import_module("beadhive.config").config_path()
+    return (
+        f"check {sections} in {path} (host, port, database, user, ca_file, server_name, "
+        "credential), and that the password its credential names is the one HQ expects: "
+        "`fnox --config <config_path> --profile <profile> get <key>` must print it"
+    )
+
+
 def _refused(host_cfg: Mapping):
     from .hq_sql_config import SqlConfigUnavailable
 
-    # Resolved late, as state_dir does: config's store reads this module.
-    alias = importlib.import_module("beadhive.config").BINARY_ALIAS
     return SqlConfigUnavailable(
         f"verified HQ config read failed at {endpoint(host_cfg)}, and not for lack of a "
         "connection (HQ answered, or the login could not be made), so the elected-tenure "
-        "cache is not used; check this host's HQ reader binding (hq.sql.reader: credential, "
-        f"database, ca_file, server_name), then run `{alias} doctor`"
+        f"cache is not used; {binding_advice('hq.sql.reader')}"
     )
 
 
@@ -687,12 +703,20 @@ def read_snapshot(
     memo = _live.get(key)
     if memo is not None and memo.fetched_at <= now < memo.valid_until:
         return memo
+    judged = _judged.get(key)
+    if judged is not None and judged[0] <= now < judged[0] + JUDGED_MEMO_S:
+        raise _refused(host_cfg) from judged[1]
     try:
         snapshot = live_with_retry(load_live)
     except Exception as exc:
-        if not _retryable(exc):
+        from .hq_sql_config import SqlConfigUnavailable
+        from .hq_sql_transport import hq_judged
+
+        if not isinstance(exc, SqlConfigUnavailable):
             raise
         if not unreachable(exc):
+            if hq_judged(exc):
+                _judged[key] = (now, exc)
             raise _refused(host_cfg) from exc
         if record is None:
             raise _unavailable(host_cfg, RETRY_ATTEMPTS) from exc

@@ -176,9 +176,23 @@ hive_app.add_typer(contrib_profile_app, name="contrib-profile")
 
 
 def _plugin_config_snapshot() -> dict:
-    """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory."""
+    """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory.
 
-    return cli_root.strict_config_snapshot()
+    While HQ cannot be read, help, ``config get`` and ``config path`` still get a tree, built as
+    on a pre-setup host (none runs a plugin); everything else fails here, before any command
+    (bh-h1gt9d)."""
+
+    try:
+        return cli_root.strict_config_snapshot()
+    except Exception as exc:
+        from .hq_sql_config import SqlConfigUnavailable
+
+        argv = sys.argv[1:]
+        host_only = argv[:2] in (["config", "get"], ["config", "path"])
+        answers = not argv or {"--help", "-h"} & set(argv) or host_only
+        if not (isinstance(exc, SqlConfigUnavailable) and answers):
+            raise
+        return {}
 
 
 # Mount each selected plugin's own Typer sub-app: `bh plugin <name> …` (e.g.

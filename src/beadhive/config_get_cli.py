@@ -84,11 +84,29 @@ def config_get(
         _echo_value(res["value"])
         typer.echo(f"layer: {layer}", err=True)
         return
-    res = config.get_value(key, scope=_resolve_scope(scope))
+    res = _read_key(key, _resolve_scope(scope))
     if not res["ok"]:
         _echo_problems(res["problems"])
         raise typer.Exit(1)
     _echo_value(res["value"])
+
+
+def _read_key(key: str, scope: str | None) -> dict:
+    """``config.get_value``; when HQ cannot be read, a key this host's own document sets is
+    still answered from it, with the reason on stderr (bh-h1gt9d). The host document is what
+    has to be read to repair the HQ binding."""
+    try:
+        return config.get_value(key, scope=scope)
+    except Exception as exc:
+        from .hq_sql_config import SqlConfigUnavailable
+
+        if scope is not None or not isinstance(exc, SqlConfigUnavailable):
+            raise
+        res = config.get_value(key, scope=config.SCOPE_HOST)
+        if not res["ok"]:
+            raise
+        typer.echo(f"⚠ showing this host's own value: {exc}", err=True)
+        return res
 
 
 def register(group: typer.Typer):

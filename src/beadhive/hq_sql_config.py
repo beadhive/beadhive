@@ -65,7 +65,7 @@ from .hq_document_validation import (
     with_fleet_json,
 )
 from .hq_sql_deadline import flock_until
-from .hq_sql_transport import FnoxBroker, SqlTransportError, connect
+from .hq_sql_transport import FnoxBroker, SqlTransportError, connect, hq_judged
 from .hq_storage_composition import runtime_statements
 from .modules.config.adapters import validation_verdicts
 from .modules.config.domain.ports import (
@@ -903,7 +903,8 @@ class SqlFleetConfigRevisionStore:
         """Read and verify the current committed snapshot, retrying a transient outage.
 
         Only :class:`SqlConfigUnavailable` is retried, at most :data:`CONFIG_READ_ATTEMPTS`
-        times with doubling backoff, and never past the caller's `deadline`. The final error
+        times with doubling backoff, never past the caller's `deadline`, and never after HQ
+        judged the request (:func:`beadhive.hq_sql_transport.hq_judged`). The final error
         names the reader endpoint and how many attempts failed (bh-kjxe9).
         """
         delay = CONFIG_READ_BACKOFF_S
@@ -912,8 +913,10 @@ class SqlFleetConfigRevisionStore:
             try:
                 snapshot = self._load_snapshot_once(revision=revision, deadline=deadline)
             except SqlConfigUnavailable as exc:
-                if attempt >= CONFIG_READ_ATTEMPTS or (
-                    deadline is not None and time.monotonic() + delay >= deadline
+                if (
+                    attempt >= CONFIG_READ_ATTEMPTS
+                    or hq_judged(exc)
+                    or (deadline is not None and time.monotonic() + delay >= deadline)
                 ):
                     raise SqlConfigUnavailable(
                         f"{exc} ({self.endpoint()}; failed {attempt} of "

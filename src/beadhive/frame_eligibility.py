@@ -898,10 +898,8 @@ def _cache_unused(kwargs) -> str:
     sql = (host_cfg.get("hq") or {}).get("sql") or {}
     if sql.get("enabled") is not True or not hq_tenure_cache.enabled(host_cfg):
         return ""
-    return (
-        " (HQ was not proven unreachable, so the cached decision does not apply; check this "
-        f"host's HQ login, database and certificate with `{config.BINARY_ALIAS} doctor`)"
-    )
+    advice = hq_tenure_cache.binding_advice("hq.sql.reader and hq.sql.runtime")
+    return f" (HQ was not proven unreachable, so the cached decision does not apply; {advice})"
 
 
 def _tenure_decision(host_id, hive, capability, kwargs, *, offline):

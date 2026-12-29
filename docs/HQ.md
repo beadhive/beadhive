@@ -277,7 +277,9 @@ Only these count as unreachable: a refused, timed-out or unroutable TCP connecti
 does not resolve, or whose lookup times out; and, on the SQL route, a server that accepts the
 connection and sends no greeting before the timeout. A failed credential or login, a TLS error
 (including a TLS handshake that gets no answer), a server that closes instead of greeting, and a
-reply lost or late after the greeting all refuse. So does a `502`, `503` or `504` from
+reply lost or late after the greeting all refuse. A greeting that starts and never completes
+before the timeout counts as no greeting. A tunnel or proxy that accepts and closes while HQ is
+down therefore gives a refusal, not an outage. So does a `502`, `503` or `504` from
 hq-service, which is an answer and not an outage.
 No host lease is asked for, because the HQ store has no primary. A host that is no frame may
 write. Reads, and filing a new top-level bead, are not checked.
@@ -1336,7 +1338,17 @@ tenure. Under `attested` every capability reads live and there is no offline gra
 timed-out or unroutable connection, a name that does not resolve or whose lookup times out), or
 one accepted the connection and never sent its greeting. A failed login, an unknown database, a
 certificate error, a server refusal and anything lost or unanswered after the greeting all refuse,
-and the cache is not used. Fix this host's HQ reader binding (`bh doctor` helps find which part).
+and the cache is not used. An incomplete greeting counts as no greeting; a tunnel or proxy that
+accepts and closes while HQ is down gives a refusal. A login or other request HQ judged is not
+retried (a server that is only busy or shutting down is).
+
+**After a refusal.** Most `bh` commands cannot load the configuration, `bh doctor` and `bh config
+set` among them. `bh --help` and `bh config path` work, and `bh config get <key>` still answers a
+key set in this host's own `config.yaml`. Edit that file (`bh config path` prints it): under
+`hq.sql.reader` check `host`, `port`, `database`, `user`, `ca_file`, `server_name` and
+`credential`, then check that `fnox --config <config_path> --profile <profile> get <key>`, with the
+three values from `credential`, prints the password HQ expects. Turning the cache off does not
+help: HQ has to accept the read either way.
 
 **When it is on.** The cache is off for a host that has never learned a trust profile, so a
 fleet that names none keeps one HQ read per command, with its bounded retry and hive-local
