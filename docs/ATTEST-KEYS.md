@@ -148,8 +148,9 @@ prints which parity binaries run and the paths that chose them.
 
 **The key's selectors are the same list** (bh-ob7h48). `KEY_SELECTORS` in that script is derived
 from the parity inputs, plus the workspace files, `tests/oracle/*` and the payload environment
-(`pyproject.toml`, `uv.lock`, `.python-version`), so a Python, oracle or harness change that can
-move a parity answer also makes the `rust` key affected. The published selectors
+(`pyproject.toml`, `uv.lock`, `.python-version`), so a change to the payload's config code,
+command dispatch or bd passthrough, or to the oracle tree or its harness, also makes the `rust`
+key affected. That is not every change that can move a parity answer. The published selectors
 (`hives.bh.work.attest.keys`, the operator's to set) must equal it; a test compares them with the
 committed snapshot, which may still hold the older, narrower list until that publication. Until
 then nothing changes at runtime.
@@ -160,6 +161,11 @@ changes. Listed: the config code, how a command is dispatched, and the bd passth
 Not listed, although a parity run executes code there: the command tree (`cli.py`), the guards and
 process runner, plugins, telemetry, logging, identity, registry and HQ modules. A change only
 there reuses an older `rust` result; the release still runs the whole key on GitHub.
+
+One case is known to matter: the bodies of `config set` and `config unset` are in `cli.py`, and
+`native_config_write` compares them, so a change to them alone reuses an older result. `cli.py`
+is left out because nearly every command change touches it. bh-g7m2no moves the two commands next
+to `config get`, where the key covers them.
 
 Measured on the factory (bh-xx29pj, cold target directory, warm sccache, binaries one at a time):
 the full key 5.2 min. The fail-closed subset with all four parity binaries took 3.5 min (load 3 to

@@ -274,7 +274,8 @@ def _key_selectors() -> tuple[str, ...]:
 
 
 #: The ``rust`` key's selectors (``work.attest.keys``, the operator's to publish): every parity
-#: input, so a change that can move a parity answer also makes the key affected.
+#: input. Payload code outside it can still move a parity answer (`config set` and `config unset`
+#: in cli.py, bh-g7m2no); docs/ATTEST-KEYS.md says what is left out.
 KEY_SELECTORS = _key_selectors()
 
 #: Left to the full key (`just rust-test`), always.
