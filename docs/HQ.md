@@ -1500,19 +1500,27 @@ host, and `BH_HQ_CONFIG_CACHE=off`, neither read nor write one.
 An entry lasts `hq.sql.cache_ttl`, so the first command after a pause reads HQ again and the native
 front end cannot answer it. A host that runs the daemon can set
 `host.daemon.config_refresh.enabled: true` (default `false`, read from the daemon's own host
-config). The daemon then starts a short `bh` child about 10 seconds before the entry runs out. The
+config). The daemon then starts a short `bh` child 5 seconds before the entry runs out, or twice as long as the
+last child took if that is more. The
 child is a command startup that reads HQ live and writes the entry. No command uses an older config
 than without it: the entry's validity and every reader rule stay as above.
 
+- Set the key only once the release that knows it is confirmed on the host, and remove it before a
+  rollback: an older version refuses the key, and with it in a host config every `bh` command fails.
+- The repository's `deploy/systemd/beadhive-host.service` cannot run the child (`ProtectHome=true`,
+  `ProtectSystem=strict`).
+- With `hq.sql.cache_ttl` under 15 seconds there is no room to read ahead, and the child does
+  nothing.
 - The child gets an explicit list of environment variables (`HOME`, `USER`, `LOGNAME`, `PATH`,
-  the locale, `TZ`, `TMPDIR`) and no `BH_*` variable, so it reads the login user's host config and
+  the locale, `TZ`, `TMPDIR`) and none of the daemon's `BH_*` variables, so it reads the login user's host config and
   the native front end accepts what it writes. A login shell that sets `BH_HOME` or `BH_CONFIG` to
-  another place gains nothing.
+  another place gains nothing. The child is not counted as a user command by telemetry or the
+  native front end's counter.
 - A publication or config write on this host still drops every entry, and a refresh that read
   before it writes nothing.
 - One child at a time, with a 30 second limit. A failed read leaves the old entry to expire and
   commands behave as without the daemon; tries back off to one every 5 minutes, and only the change
-  to failing and back is logged.
+  to failing and back is logged, with one word for why.
 - No HQ, signed mode, `hq.route: api`, `BH_HQ_CONFIG_CACHE=off` and the elected-tenure cache: the
   child reads nothing and is tried again every 5 minutes.
 

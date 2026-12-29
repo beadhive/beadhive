@@ -7,12 +7,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import threading
 
 import pytest
 
-from beadhive import cli_entrypoint, config_refresh
+from beadhive import cli_entrypoint, cli_root, config_refresh, config_store
 from beadhive.config_refresh import (
     FAILED,
     NOT_APPLICABLE,
@@ -38,11 +39,42 @@ def test_the_next_refresh_starts_before_the_entry_runs_out():
     assert refresher.step() == config_refresh.MIN_DELAY_S
 
 
+def test_a_slow_child_moves_the_next_start_earlier():
+    clock = [NOW]
+
+    def refresh() -> Result:
+        clock[0] += 4  # the child's duration
+        return Result(WRITTEN, clock[0] + 29)
+
+    assert ConfigRefresher(refresh, clock=lambda: clock[0]).step() == 29 - 2 * 4
+
+
+def test_a_child_the_daemon_stopped_is_not_a_failure(caplog):
+    caplog.set_level(logging.INFO, logger="beadhive.config_refresh")
+    assert _refresher(Result(FAILED)).step(lambda: True) == 0
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        (Result(FAILED, reason="timeout"), "timeout"),
+        (Result(1), "child"),
+        (Result(NOT_WRITTEN), "unwritten"),
+    ],
+)
+def test_a_failure_is_logged_with_one_fixed_word(caplog, result, reason):
+    refresher = _refresher(result)
+    refresher._unwritten = result.code == NOT_WRITTEN  # past its one quick retry
+    refresher.step()
+    assert [record.args for record in caplog.records] == [(reason,)]
+
+
 def test_failures_back_off_to_the_limit_and_log_only_the_changes(caplog):
     caplog.set_level(logging.INFO, logger="beadhive.config_refresh")
     refresher = _refresher(*[Result(FAILED)] * 6, Result(WRITTEN, NOW + 30), Result(FAILED))
     assert [refresher.step() for _ in range(6)] == [20, 40, 80, 160, 300, 300]
-    assert refresher.step() == 20
+    assert refresher.step() == 30 - config_refresh.LEAD_S
     assert refresher.step() == 20
     assert [record.levelname for record in caplog.records] == ["WARNING", "INFO", "WARNING"]
 
@@ -60,6 +92,15 @@ def test_a_host_with_nothing_to_refresh_is_asked_rarely_and_told_once(code, capl
     assert [record.levelname for record in caplog.records] == ["INFO"]
 
 
+def test_the_refresh_is_not_counted_as_a_user_command(monkeypatch):
+    opened = []
+    monkeypatch.setattr(cli_root.otel, "is_active", lambda: True)
+    monkeypatch.setattr(cli_root.otel, "span", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(config_store, "_refresh", config_store.Refresh())
+    cli_root._instrument_command_entry(None, command_name="config")
+    assert opened == []
+
+
 def test_the_loop_ends_when_told_to_stop():
     refresher = _refresher(Result(WRITTEN, NOW + 30))
     waits: list[float] = []
@@ -69,7 +110,7 @@ def test_the_loop_ends_when_told_to_stop():
         return delay > 0
 
     refresher.run(wait)
-    assert waits == [0, 30 - config_refresh.LEAD_S]
+    assert waits == [0, 0, 30 - config_refresh.LEAD_S]  # 0: has it been told to stop
 
 
 def test_the_child_environment_is_the_allow_list():
@@ -83,7 +124,11 @@ def test_the_child_environment_is_the_allow_list():
         "PLANTED_TOKEN": "dummy",
         "PYTHONPATH": "/elsewhere",
     }
-    assert config_refresh.child_environment(daemon) == {"HOME": "/home/login", "PATH": "/usr/bin"}
+    assert config_refresh.child_environment(daemon) == {
+        "HOME": "/home/login",
+        "PATH": "/usr/bin",
+        "BH_NATIVE_COUNTER": "0",  # the native front end counts no refresh
+    }
 
 
 def _script(code: str, **kwargs) -> Child:
@@ -104,11 +149,31 @@ def test_the_child_gets_only_the_listed_variables(tmp_path):
 def test_a_written_status_line_carries_the_validity():
     code = "print('noise'); print('config-refresh: written 1234.500')"
     assert _script(code)() == Result(WRITTEN, 1234.5)
-    assert _script("print('config-refresh: written')")() == Result(FAILED)
+    assert _script("print('config-refresh: written')")() == Result(FAILED, reason="output")
+    assert Child(lambda: ["/nonexistent/planted"])() == Result(FAILED, reason="start")
 
 
 def test_a_child_past_its_limit_is_killed():
-    assert _script("import time; time.sleep(600)", timeout_s=0)() == Result(FAILED)
+    child = _script("import time; time.sleep(600)", timeout_s=0)
+    assert child() == Result(FAILED, reason="timeout")
+
+
+def test_a_killed_childs_held_pipe_is_waited_on_only_so_long(monkeypatch):
+    """Something that left the child's process group can keep its stdout open."""
+    waits, closed = [], []
+
+    class Held:
+        pid = 0
+        stdout = type("Pipe", (), {"close": lambda self: closed.append(True)})()
+
+        def communicate(self, timeout=None):
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired("planted", timeout)
+
+    monkeypatch.setattr(config_refresh.subprocess, "Popen", lambda *a, **k: Held())
+    monkeypatch.setattr(config_refresh, "_kill", lambda process: None)
+    assert Child(lambda: ["planted"], timeout_s=7)() == Result(FAILED, reason="timeout")
+    assert waits == [7, config_refresh.KILL_WAIT_S] and closed == [True]
 
 
 def test_stopping_kills_the_child_and_its_own_children(tmp_path):

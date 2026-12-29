@@ -9,7 +9,8 @@ entry's validity and every reader rule are unchanged.
 The child is a command, not a daemon read, for two reasons. Only a command in startup may write
 the entry a native reader opens (it alone counts its startup diagnostics), and the entry must be
 derived from the login user's HOST file and environment, not the daemon unit's ``BH_HOME`` /
-``BH_CONFIG``: :func:`child_environment` passes an explicit list and no ``BH_*`` variable.
+``BH_CONFIG``: :func:`child_environment` passes an explicit list and no ``BH_*`` variable of the
+daemon's.
 """
 
 from __future__ import annotations
@@ -36,8 +37,10 @@ COMMAND = ("config", "get", "schema_version")
 WRITTEN, FAILED, NOT_APPLICABLE, NOT_WRITTEN = 0, 1, 3, 4
 _UNKNOWN_VERB = 2
 
-#: Start a refresh this long before the entry runs out: room for a slow start and read.
-LEAD_S = 10.0
+#: Start a refresh this long before the entry runs out, or :data:`LEAD_DURATIONS` times what the
+#: last child took if that is longer: room for a slow start and read.
+LEAD_S = 5.0
+LEAD_DURATIONS = 2
 #: Never refresh more often than this, whatever a short ``cache_ttl`` says.
 MIN_DELAY_S = 5.0
 #: The longest wait between two tries, after failures or on a host with nothing to refresh.
@@ -48,13 +51,17 @@ FAILURE_DELAY_S = 20.0
 RETRY_UNWRITTEN_S = 2.0
 #: One child's time limit; past it the child's whole process group is killed.
 CHILD_TIMEOUT_S = 30.0
+#: The wait for a killed child's output; something that left its group may hold the pipe.
+KILL_WAIT_S = 5.0
 
 #: Every variable the child gets, when the daemon has it: what a login shell gives ``bh``.
 CHILD_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
 
 
 def child_environment(environ: Mapping[str, str]) -> dict[str, str]:
-    return {name: environ[name] for name in CHILD_ENV if name in environ}
+    env = {name: environ[name] for name in CHILD_ENV if name in environ}
+    env["BH_NATIVE_COUNTER"] = "0"  # not a command a user ran: the native front end counts none
+    return env
 
 
 # ---- the verb ------------------------------------------------------------------------------
@@ -107,6 +114,8 @@ def run_refresh(command: Callable[[], None]) -> int:
 class Result:
     code: int
     valid_until: float | None = None
+    #: Why it failed, one fixed word for the log: never the child's output.
+    reason: str | None = None
 
 
 def refresh_argv() -> list[str]:
@@ -153,14 +162,17 @@ class Child:
                     start_new_session=True,
                 )
             except OSError:
-                return Result(FAILED)
+                return Result(FAILED, reason="start")
             self._process = process
         try:
             output, _ = process.communicate(timeout=self._timeout_s)
         except subprocess.TimeoutExpired:
             _kill(process)
-            process.communicate()
-            return Result(FAILED)
+            try:
+                process.communicate(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                process.stdout.close()
+            return Result(FAILED, reason="timeout")
         finally:
             with self._lock:
                 self._process = None
@@ -170,7 +182,7 @@ class Child:
             try:
                 valid_until = float(words[-1])
             except (IndexError, ValueError):
-                return Result(FAILED)
+                return Result(FAILED, reason="output")
         return Result(process.returncode, valid_until)
 
     def stop(self) -> None:
@@ -201,15 +213,20 @@ class ConfigRefresher:
         self._unwritten = False
         self._idle = False
 
-    def step(self) -> float:
+    def step(self, stopping: Callable[[], bool] = lambda: False) -> float:
         """One refresh; the seconds to wait before the next."""
+        started = self.clock()
         result = self.refresh()
+        if stopping():  # the daemon killed the child: not a failure, nothing to log
+            return 0.0
+        now = self.clock()
         unwritten, self._unwritten = self._unwritten, result.code == NOT_WRITTEN
         if result.code == WRITTEN and result.valid_until is not None:
             if self._failures:
                 logger.info("config refresh works again")
             self._failures, self._idle = 0, False
-            return min(max(result.valid_until - self.clock() - LEAD_S, MIN_DELAY_S), MAX_DELAY_S)
+            lead = max(LEAD_S, LEAD_DURATIONS * (now - started))
+            return min(max(result.valid_until - now - lead, MIN_DELAY_S), MAX_DELAY_S)
         if result.code in (NOT_APPLICABLE, _UNKNOWN_VERB):
             if not self._idle:
                 logger.info("config refresh: nothing to refresh on this host")
@@ -219,7 +236,8 @@ class ConfigRefresher:
             return RETRY_UNWRITTEN_S
         if not self._failures:
             logger.warning(
-                "config refresh failed; commands read HQ themselves until it works again"
+                "config refresh failed (%s); commands read HQ themselves until it works again",
+                result.reason or ("unwritten" if result.code == NOT_WRITTEN else "child"),
             )
         self._failures += 1
         return min(FAILURE_DELAY_S * 2 ** min(self._failures - 1, 10), MAX_DELAY_S)
@@ -228,9 +246,9 @@ class ConfigRefresher:
         """Step until *wait* says stop."""
         while not wait(0):
             try:
-                delay = self.step()
-            except Exception:  # noqa: BLE001 - an optimisation never takes the daemon down
-                logger.exception("config refresh stopped")
+                delay = self.step(lambda: wait(0))
+            except Exception as exc:  # noqa: BLE001 - an optimisation never takes the daemon down
+                logger.warning("config refresh stopped (%s)", type(exc).__name__)
                 return
             if wait(delay):
                 return

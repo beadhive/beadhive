@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1145,9 +1146,19 @@ class Refresh:
     valid_until: float | None = None
     #: :data:`REFRESH_EPOCH` as it was before the read.
     epoch: bytes | None = None
+    #: The entry read and not yet written: :func:`note_startup_nudges` writes it, once.
+    pending: tuple[Path, dict] | None = None
 
 
 _refresh: Refresh | None = None
+
+#: A shorter ``hq.sql.cache_ttl`` leaves no room to read again before the entry runs out.
+MIN_REFRESHABLE_TTL_S = 15
+
+
+def refreshing() -> bool:
+    """Whether this process is the refresh child, not a command a user ran."""
+    return _refresh is not None
 
 
 def request_refresh() -> Refresh:
@@ -1159,7 +1170,8 @@ def request_refresh() -> Refresh:
 
 def refresh_applicable(host) -> bool:
     """Whether this host has an entry to keep young: an SQL-route HQ in trusted mode, the
-    cross-process cache on, and no elected-tenure cache (which serves reads without one)."""
+    cross-process cache on, a ``cache_ttl`` of :data:`MIN_REFRESHABLE_TTL_S` or more, and no
+    elected-tenure cache (which serves reads without one)."""
     from . import hq_tenure_cache
     from .hq_port import configured_route
 
@@ -1168,6 +1180,7 @@ def refresh_applicable(host) -> bool:
         (hq.get("sql") or {}).get("enabled") is True
         and configured_route(host) == "sql"
         and _shared_enabled()
+        and (hq.get("sql") or {}).get("cache_ttl", 30) >= MIN_REFRESHABLE_TTL_S
         and _shared_key(host) is not None
         and not hq_tenure_cache.enabled(host)
     )
@@ -1190,25 +1203,29 @@ def _refresh_epoch(directory: Path, *, create: bool) -> Iterator[int | None]:
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            linked = os.fstat(fd).st_nlink > 0  # a drop may delete it while this waits
         except OSError:
             yield None
         else:
-            yield fd
+            yield fd if linked else None
     finally:
         os.close(fd)
 
 
-def _write_refreshed(path: Path, entry: dict) -> bytes | None:
-    """:func:`_write_shared`, unless this is a refresh whose read a publication has passed."""
-    if _refresh is None or _refresh.valid_until is not None:
-        return _write_shared(path, entry)
+def _write_refreshed() -> None:
+    """The refresh's one write, with startup's diagnostics already counted, and only while no
+    publication on this host and no newer floor has passed its read. Both are checked under the
+    marker's lock, which a drop takes too."""
+    path, entry = _refresh.pending
+    _refresh.pending = None
     with _refresh_epoch(path.parent, create=False) as fd:
         if fd is None or os.pread(fd, 64, 0) != _refresh.epoch:
-            return None
-        written = _write_shared(path, entry)
-    if written is not None:
-        _refresh.valid_until = entry["valid_until"]
-    return written
+            return
+        floor = _owner_only_bytes(Path(entry["floor_path"]))
+        if floor is None or hashlib.sha256(floor).hexdigest() != entry["floor"]:
+            return
+        if _write_shared(path, dict(entry, nudges=_nudge_count)) is not None:
+            _refresh.valid_until = entry["valid_until"]
 
 
 def _shared_effective(host) -> tuple[str | None, tuple | None]:
@@ -1222,11 +1239,14 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
     if path is None:
         return None, None
     floor = _owner_only_bytes(Path(key["floor_path"]))
-    if _refresh is not None and _refresh.valid_until is None:
+    if _refresh is None or _refresh.valid_until is not None:
+        used, raw = _latest_entry(path)
+    elif _refresh.pending is None:
         with _refresh_epoch(path.parent, create=True) as fd:
             _refresh.epoch = None if fd is None else os.pread(fd, 64, 0)
         return None, (key, floor, _native_inputs())
-    used, raw = _latest_entry(path)
+    else:  # the refresh's own later reads in its startup: what it just read
+        used, raw = None, json.dumps(_refresh.pending[1]).encode("utf-8")
     if raw is None or floor is None:
         return None, (key, floor, _native_inputs())
     try:
@@ -1320,7 +1340,10 @@ def _remember_shared_effective(
     if not _startup_writer:
         _write_shared(_service_path(path), entry)  # this process's own kind reads it back
         return
-    written = _write_refreshed(path, entry)
+    if _refresh is not None and _refresh.valid_until is None:
+        _refresh.pending = path, entry
+        return
+    written = _write_shared(path, entry)
     if written is not None:
         _use_entry(path, written, wrote=True)
 
@@ -1493,9 +1516,15 @@ def note_startup_nudges() -> None:
     count to its own and never fills in a ``null``: its environment may differ from the
     writer's. Only while the entry still holds the exact bytes this process saw: a rewritten
     entry belongs to its own writer, and a dropped one is gone. Startup is over: this process
-    writes no further entry (nothing could count it). Never raises."""
+    writes no further entry (nothing could count it). Never raises.
+
+    The refresh child writes its entry here instead, once, count included."""
     global _startup_writer
     _startup_writer = False
+    if _refresh is not None:
+        if _refresh.pending is not None:
+            _write_refreshed()
+        return
     used = _entry_in_use
     if used is None or not _shared_enabled():
         return
@@ -1625,9 +1654,14 @@ def _drop_shared_effective() -> None:
     if directory is None:
         return
     with _refresh_epoch(directory, create=False) as fd:
+        try:  # a refresh that read before this must not write after it
+            marked = fd is not None and os.pwrite(fd, os.urandom(16), 0) == 16
+        except OSError:
+            marked = False
+        if not marked:  # a refresh without a marker writes nothing
+            with contextlib.suppress(OSError):
+                (directory / REFRESH_EPOCH).unlink(missing_ok=True)
         try:
-            if fd is not None:  # a refresh that read before this must not write after it
-                os.pwrite(fd, os.urandom(16), 0)
             for item in directory.glob("*.json"):
                 item.unlink(missing_ok=True)
         except OSError:

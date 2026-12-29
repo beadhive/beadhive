@@ -324,7 +324,7 @@ def _instrument_command_entry(ctx: typer.Context, *, command_name: str | None = 
     histogram tagged with the invoked subcommand name + outcome (ok/error). Gated on
     is_active() so the off-path (default: otel disabled) is a single bool read — zero SDK
     import, zero allocation. The --version eager path exits before this body, so it's untouched."""
-    if not otel.is_active():
+    if not otel.is_active() or config.refreshing():  # the refresh child is no user command
         return
     _start = time.monotonic()
     _cmd = command_name if command_name is not None else ctx.invoked_subcommand or ""

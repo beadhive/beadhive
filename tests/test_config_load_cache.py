@@ -12,6 +12,7 @@ calls), and the clock is faked; nothing sleeps.
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import threading
@@ -1991,6 +1992,13 @@ def refresh(monkeypatch):
     return config_store.request_refresh
 
 
+def _startup() -> dict:
+    """A command's whole startup: the config read, then the CLI root's last step."""
+    loaded = _load()
+    config_store.note_startup_nudges()
+    return loaded
+
+
 def _fetched_at() -> float:
     return json.loads(_entry().read_text())["fetched_at"]
 
@@ -2000,7 +2008,7 @@ def test_a_refresh_reads_hq_although_the_entry_is_young(host, now, refresh):
     _load()
     now[0] += 1
     result = refresh()
-    _load()
+    _startup()
     assert store.reads == 2
     assert result.read and result.valid_until == now[0] + VALID_FOR
     assert _fetched_at() == now[0]
@@ -2011,7 +2019,7 @@ def test_a_refresh_reads_hq_although_the_entry_is_young(host, now, refresh):
 def test_a_refreshed_entry_lasts_no_longer_than_any_other(host, now, refresh):
     store, _, _ = host
     refresh()
-    _load()
+    _startup()
     now[0] += VALID_FOR
     _load()
     assert store.reads == 2
@@ -2028,14 +2036,14 @@ def test_a_publish_during_the_refreshs_read_is_not_undone(host, now, refresh, mo
 
     monkeypatch.setattr(config_store, "_sql_attachment", published_mid_read)
     result = refresh()
-    _load()
+    _startup()
     assert result.read and result.valid_until is None
     assert _entries() == []
 
 
 def test_a_publish_after_a_refresh_still_drops_the_entry(host, now, refresh):
     refresh()
-    _load()
+    _startup()
     config_publish_signal.published()
     assert _entries() == []
 
@@ -2052,9 +2060,106 @@ def test_a_refresh_that_moves_the_floor_writes_nothing(host, now, refresh):
     before = _entry().read_bytes()
     store.publish(SHARED_FLEET + "delimiter: /\n")  # elsewhere: no local drop
     result = refresh()
-    assert _load()["delimiter"] == "/"
+    assert _startup()["delimiter"] == "/"
     assert result.read and result.valid_until is None
     assert _entry().read_bytes() == before  # the old floor's: no reader serves it
+
+
+def test_a_refresh_writes_once_at_the_end_of_startup_with_the_count(
+    host, now, refresh, monkeypatch
+):
+    """Never a second write after a check (a publication between them would be undone), and no
+    moment without a count, when a native reader falls back."""
+    monkeypatch.setattr(config_store, "_nudge_count", 0)
+    store, _, _ = host
+    _startup()
+    before = _entry().read_bytes()
+    written, write = [], config_store._write_shared
+
+    def recorded(path, entry):
+        written.append((path, entry["nudges"]))
+        return write(path, entry)
+
+    monkeypatch.setattr(config_store, "_write_shared", recorded)
+    now[0] += 1
+    refresh()
+    _load()
+    config_store.count_nudge()  # a later startup diagnostic
+    _load()  # served from what was just read
+    assert store.reads == 2 and written == [] and _entry().read_bytes() == before
+    config_store.note_startup_nudges()
+    config_store.note_startup_nudges()
+    assert written == [(_entry(), 1)]
+
+
+def test_a_publish_between_the_refreshs_read_and_write_is_not_undone(host, now, refresh):
+    _startup()
+    result = refresh()
+    _load()
+    config_publish_signal.published()
+    config_store.note_startup_nudges()
+    assert result.read and result.valid_until is None
+    assert _entries() == []
+
+
+def test_a_floor_moved_between_the_refreshs_read_and_write_writes_nothing(host, now, refresh):
+    store, _, _ = host
+    _startup()
+    before = _entry().read_bytes()
+    result = refresh()
+    _load()
+    store.publish(SHARED_FLEET + "delimiter: /\n")  # elsewhere: no local drop
+    store.write_floor()  # and another process verified it
+    config_store.note_startup_nudges()
+    assert result.read and result.valid_until is None
+    assert _entry().read_bytes() == before
+
+
+@pytest.mark.parametrize("failure", [OSError(28, "planted: no space"), 0])
+def test_a_publish_that_cannot_mark_still_drops_everything(
+    host, now, refresh, monkeypatch, failure
+):
+    """A marker that cannot be written (or only in part) goes with the entries, so a refresh
+    that read before the publication still writes nothing."""
+    _startup()
+    result = refresh()
+    _load()
+
+    def pwrite(*_):
+        if isinstance(failure, OSError):
+            raise failure
+        return failure
+
+    with monkeypatch.context() as patched:
+        patched.setattr(config_store.os, "pwrite", pwrite)
+        config_publish_signal.published()
+    assert _entries() == []
+    assert not (_shared_state() / config_store.REFRESH_EPOCH).exists()
+    config_store.note_startup_nudges()
+    assert result.valid_until is None and _entries() == []
+
+
+def test_a_marker_deleted_while_its_lock_is_awaited_is_no_marker(tmp_path, monkeypatch):
+    import fcntl
+
+    marker = tmp_path / config_store.REFRESH_EPOCH
+    marker.write_bytes(b"planted")
+    lock = fcntl.flock
+
+    def dropped_first(fd, operation):
+        marker.unlink()
+        lock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", dropped_first)
+    with config_store._refresh_epoch(tmp_path, create=False) as fd:
+        assert fd is None
+
+
+@pytest.mark.parametrize(("ttl", "applicable"), [(14, False), (15, True)])
+def test_a_refresh_needs_an_entry_that_lasts_long_enough(host, ttl, applicable):
+    document = copy.deepcopy(config.load_host())
+    document["hq"]["sql"]["cache_ttl"] = ttl
+    assert config_store.refresh_applicable(document) is applicable
 
 
 def test_a_refresh_that_cannot_read_leaves_the_old_entry(host, now, refresh, monkeypatch):
@@ -2081,7 +2186,7 @@ def test_the_refresh_verb_reports_what_it_wrote(host, now, refresh, capfd):
 
     def command():
         os.write(1, b"the command's own output\n")  # discarded, at the descriptor
-        _load()
+        _startup()
 
     assert config_refresh.run_refresh(command) == config_refresh.WRITTEN
     assert capfd.readouterr().out == f"config-refresh: written {now[0] + VALID_FOR:.3f}\n"
