@@ -13,6 +13,22 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.22 (2026-12-29)
+
+### Feat
+
+- **setup**: say what to do when bd 1.4.x meets a store that was not upgraded (bh-63drij)
+
+### Fix
+
+- **tests**: accept store_upgrade in the hive ready JSON stand-in (bh-5ze604)
+- **setup**: make the bd store upgrade guide safe to follow (bh-63drij)
+- **tests**: compare bh hq bd with the commands bd 1.3.4 has (bh-2gk5yt)
+
+### Perf
+
+- **cli**: load only what config get and hive status need (bh-jll5jw)
+
 ## v0.54.21 (2026-12-28)
 
 ### Fix

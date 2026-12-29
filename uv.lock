@@ -153,7 +153,7 @@ wheels = [
 
 [[package]]
 name = "beadhive"
-version = "0.54.21"
+version = "0.54.22"
 source = { editable = "." }
 dependencies = [
     { name = "attrs" },
