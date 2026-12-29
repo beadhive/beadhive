@@ -12,7 +12,7 @@ import os
 import signal
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 import pytest
@@ -24,13 +24,30 @@ pytestmark = pytest.mark.reads_repo(paths=["packages/*/src/**", "src/beadhive/**
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _await(path: Path) -> str:
-    """The content of ``path`` once its writer is done: a handshake with a child, not a delay."""
-    deadline = time.monotonic() + 120
-    while not (path.exists() and path.read_text().endswith("\n")):
-        assert time.monotonic() < deadline, f"{path.name} never written"
-        time.sleep(0.01)
-    return path.read_text().strip()
+class _Handshake:
+    """FIFOs a child reports its pid on: reading blocks until it writes, so nothing is timed."""
+
+    def __init__(self, directory: Path, *names: str) -> None:
+        self.paths = {name: directory / name for name in names}
+        for path in self.paths.values():
+            os.mkfifo(path)
+        self._held: list[int] = []
+
+    def give_up(self) -> None:
+        """Unblock every reader and writer with an empty line: the writer is not coming."""
+        for path in self.paths.values():
+            self._held.append(os.open(path, os.O_RDWR))  # held, so a later reader sees the line
+            os.write(self._held[-1], b"\n")
+
+    def pid(self, name: str, gave_up: str) -> int:
+        with self.paths[name].open() as fifo:
+            line = fifo.readline().strip()
+        assert line, f"{name} never written: {gave_up}"
+        return int(line)
+
+    def close(self) -> None:
+        for fd in self._held:
+            os.close(fd)
 
 
 def _gone(pid: int) -> bool:
@@ -42,14 +59,22 @@ def _gone(pid: int) -> bool:
 
 
 def test_an_error_before_the_read_is_taken_kills_it(monkeypatch, tmp_path):
-    pid_file = tmp_path / "pid"
-    command = ["sh", "-c", f"echo $$ > {pid_file}; exec sleep 600"]
-    monkeypatch.setattr(bd, "run", lambda args, cwd, **_: run.run(command, capture=True))
+    handshake = _Handshake(tmp_path, "pid")
+    command = ["sh", "-c", f"echo $$ > {handshake.paths['pid']}; exec sleep 600"]
+
+    def read(args, cwd, **_):
+        try:
+            return run.run(command, capture=True)
+        finally:
+            handshake.give_up()
+
+    monkeypatch.setattr(bd, "run", read)
 
     with pytest.raises(KeyError), bd.reading_ahead(["sql", "q"], tmp_path):
-        pid = int(_await(pid_file))
+        pid = handshake.pid("pid", "the read ended first")
         raise KeyError("planted")
 
+    handshake.close()
     assert _gone(pid)
 
 
@@ -83,10 +108,8 @@ def test_the_stoppable_run_answers_as_subprocess_run_does():
 # The gate query never answers; the parent lookup says it is there once the query runs.
 _STUB = """#!/bin/sh
 case " $* " in
-  *" sql "*) echo $$ > "$STUB_DIR/sql.pid"; exec sleep 600 ;;
-  *" show "*)
-    while [ ! -s "$STUB_DIR/sql.pid" ]; do sleep 0.01; done
-    echo $$ > "$STUB_DIR/show.pid"; exec sleep 600 ;;
+  *" sql "*) echo > "$STUB_DIR/running"; echo $$ > "$STUB_DIR/sql.pid"; exec sleep 600 ;;
+  *" show "*) read -r _ < "$STUB_DIR/running"; echo $$ > "$STUB_DIR/show.pid"; exec sleep 600 ;;
 esac
 echo '[]'
 """
@@ -131,21 +154,36 @@ def test_interrupting_bh_alone_stops_both_reads_and_ends_it(tmp_path):
         "BH_SKIP_SETUP_CHECK": "1",
         "STUB_DIR": str(tmp_path),
     }
+    handshake = _Handshake(tmp_path, "running", "sql.pid", "show.pid")
+    errors = tmp_path / "bh.stderr"
+    pids: list[int] = []
 
-    with subprocess.Popen(
-        [sys.executable, "-m", "beadhive", "work", "show", "tl-1"],
-        cwd=repo,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-    ) as bh:
+    with (
+        errors.open("w") as stderr,
+        subprocess.Popen(
+            [sys.executable, "-m", "beadhive", "work", "show", "tl-1"],
+            cwd=repo,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+        ) as bh,
+    ):
+        # A bh that ends before both reads run must fail the test, not leave it reading.
+        watcher = threading.Thread(target=lambda: (bh.wait(), handshake.give_up()))
+        watcher.start()
         try:
-            pids = [int(_await(tmp_path / name)) for name in ("sql.pid", "show.pid")]
+            for name in ("sql.pid", "show.pid"):
+                pids.append(handshake.pid(name, f"bh ended first, see {errors}"))
             bh.send_signal(signal.SIGINT)  # to bh alone, not its process group
             bh.wait(timeout=60)  # half the query's own limit: only a kill ends it this soon
         finally:
             bh.kill()
+            watcher.join()
+            handshake.close()
+            left = [pid for pid in pids if not _gone(pid)]
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
 
     assert bh.returncode != 0
-    assert [pid for pid in pids if not _gone(pid)] == []
+    assert left == []
