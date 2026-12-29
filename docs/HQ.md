@@ -358,7 +358,7 @@ No Dolt surgery, and nothing to hand-edit. Two halves:
 - **The HQ half** drops the rows that were never HQ's:
 
 ```sh
-bh hq prune-aggregate              # dry run: how many, and a sample
+bh hq prune-aggregate              # dry run: which beads, and where the copy goes
 bh hq prune-aggregate --confirm    # bd delete them, then re-assert HQ is clean
 bh hq push                         # publish the now-single-purpose database
 ```
@@ -369,8 +369,70 @@ own copy. The alternative (export the `hq-` beads, re-init, re-import) was rejec
 discards HQ's Dolt lineage and leaves every other host's clone diverged from a store it can no
 longer fast-forward to.
 
-Nothing is lost either way. Every pruned bead is a derived copy of a bead that still lives in
-its own hive, and `bh sync` puts the cross-hive view back in the hub where it belongs.
+Every pruned bead is meant to be a derived copy of a bead that still lives in its own hive, and
+`bh sync` puts the cross-hive view back in the hub where it belongs. An edit made only on HQ's
+copy is not in the hive, so `--confirm` first writes what it deletes (and the HQ beads whose
+links or text the delete rewrites) to `$BH_HOME/backups/hq/pruned-<instant>-<id>.jsonl`, mode
+0600, and prints the `bd import --allow-stale` that puts them back. Run later, that import
+overwrites any newer edit to the beads in the file. If the copy fails, nothing is deleted. No
+retention removes the file.
+
+`bh hq restore` of a Dolt-native backup overwrites the live store in place, so it first takes a
+pre-restore snapshot of that store under `$BH_HOME/backups/migrate/local/factory/hq/`, as
+`bh backup restore` does, and prints the command that brings it back: `bh backup restore <set>
+--hq`, or, where the restored store is another project than the one replaced (a re-made HQ
+restored from the old one's backup, which `bh backup restore` refuses), `bd backup restore
+<set>/dolt-native --force` in the HQ directory. Neither `hq restore` nor the `bd` command
+keeps the replaced store's registered remotes. The migrate root's retention
+(`backup.migrate_keep`) can later remove the set.
+
+If the snapshot fails, nothing is overwritten. Where something is writing to HQ, stop it and run
+the restore again. Where HQ's store does not open, see the next section.
+
+### Rebuild an HQ that does not open
+
+**Do not rebuild a healthy HQ.** Read the reason `bh hq restore` printed and go down this list.
+The server log is `dolt-server.log` in the shared server directory (`$BEADS_SHARED_SERVER_DIR`,
+else `~/.beads/shared-server`).
+
+- **Login or password.** The reason says `Access denied`. Fix the credentials this host gives the
+  server.
+- **bd version or schema.** The reason names a `schema` or a version. Run `bd version` and use the
+  bd that last wrote HQ ([UPGRADING.md](UPGRADING.md)).
+- **A lock.** The server does not start and its log says `is locked by another dolt process`. Stop
+  that process. This is not damage, although the reason `bh` prints does not mention a lock.
+- **Server down or not answering.** `bd dolt status` says it is not reachable. Start it
+  (`bd dolt start`, or your service manager) and try again. If it does not start, read the log:
+  rebuild only if it reports HQ's database as damaged (`corrupt manifest`, or other corrupt,
+  missing or unreadable files), not as locked.
+- **Wrong port or another server.** The reason says `database "hq" not found on Dolt server at`
+  an address, or (bd 1.3.4) only hints at `bd init`. Run `bd dolt status` in the HQ directory and
+  compare its host and port with your Dolt server's. If they differ, point `bd` at your server. A
+  damaged store gives the same words, so if they match, this item does not explain it.
+- **A hint to run `bd init`** (bd 1.3.4 can print `Use bd init only when creating a brand-new
+  project`). Do not run `bd init` for this. Go through the items above.
+
+Rebuild only after you have ruled out every item above, and then only if one of these is also
+true: your own server (the same host and port) answers and HQ still does not open, or it will not
+start and its log reports HQ's database as damaged.
+
+**What a rebuild loses:** HQ goes back to the backup. Beads and edits made after it stay only in
+the folders you move aside in step 2.
+
+You need the backup set, the directory under `$BH_HOME/backups/hq/`. Check that it holds
+`issues.jsonl` before you move anything. `bd backup restore --force` cannot open a damaged store,
+and `bh hq init` does nothing for a registered HQ.
+
+1. Stop the Dolt server. Every hive on it is unavailable until step 3. One bd started:
+   `bd dolt stop` in a hive directory or in HQ's. One run by a service: stop it with its manager.
+   Run no other `bh` or `bd` command before step 3, because bd may start the server again.
+2. Move both folders aside (do not delete them):
+   - `.beads/` in the HQ directory (`$BH_HOME/hq/`);
+   - HQ's database in the server's data directory: `$BEADS_SHARED_SERVER_DIR/dolt/hq`, and
+     `~/.beads/shared-server/dolt/hq` when that variable is not set.
+3. If a service runs the server, start it. Otherwise the next command starts it.
+   `bh hq restore --from <set> --level jsonl --confirm` makes a new HQ store.
+4. `bh hq restore --from <set> --confirm` restores the full backup over it.
 
 ## Authority modes {#authority-modes}
 

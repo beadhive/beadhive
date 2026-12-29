@@ -29,6 +29,10 @@ names. Restore reads BOTH generations — location and filename — because a ba
 took before the relocation is still the only pre-push copy of their HQ, and a restore path
 that silently stops seeing it is worse than no relocation at all.
 
+The ``native`` level therefore takes a pre-restore snapshot of the live store first
+(:func:`native_backup.take_snapshot`, as ``bh backup restore`` does, bh-hpe1z1) and overwrites
+nothing if that fails.
+
 Safety follows the ``bh hive retire`` convention already in the codebase: ``--dry-run``
 previews with zero mutation, a real run needs ``--confirm``. The ``tar`` artifact moves the
 existing store aside rather than deleting it, so a failed extract is recoverable; the
@@ -40,6 +44,7 @@ it's actually usable (see ``resolve_level``'s ``tar_usable`` gate).
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import tarfile
 from dataclasses import dataclass, field
@@ -246,7 +251,7 @@ def _run_tar(hq_dir, backup, out, *, dry_run, confirm):
 
 
 def _run_native(cfg, hq_dir, backup, out, *, dry_run, confirm):
-    _plan_native(hq_dir, backup, out)
+    _plan_native(cfg, hq_dir, backup, out)
     if dry_run:
         out.ok = True
         return out
@@ -297,15 +302,118 @@ def _apply_tar(hq_dir: Path, backup: BackupSet, out: RestoreResult) -> RestoreRe
 # ---- native level: full-fidelity restore over the connection (non-embedded HQ) -
 
 
-def _plan_native(hq_dir: Path, backup: BackupSet, out: RestoreResult) -> None:
+def _hq_slug() -> str:
+    return f"{registry.HQ_PROVIDER}/{registry.HQ_ORG}/{registry.HQ_REPO}"
+
+
+def _has_store(hq_dir: Path) -> bool:
+    """``.beads/`` is what makes HQ a store (``hub.ensure_store``'s own guard), wherever its data
+    lives."""
+    return (hq_dir / ".beads").is_dir()
+
+
+def _plan_native(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult) -> None:
+    from . import backup as backup_mod
+
     out.actions.append(
         f"bd backup restore {backup.native} --force (Dolt-native, over the connection — no "
         "move-aside step: unlike the tar level, this overwrites the live store in place)"
     )
+    if not _has_store(hq_dir):
+        out.actions.append(f"no HQ store at {hq_dir}, so there is nothing to snapshot first")
+        return
+    out.actions.append(
+        f"lost from the live store: every bead, edit and Dolt commit made in HQ since "
+        f"{backup.label} was taken"
+    )
+    out.actions.append(
+        "a pre-restore snapshot of the live store is taken first, as a new set under "
+        f"{backup_mod.migrate_hive_root(_hq_slug(), cfg)} (no snapshot, no restore)"
+    )
+
+
+def _snapshot_live(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult):
+    """Save the live store before :func:`_apply_native` overwrites it. Returns whether to go on,
+    and the snapshot taken (None with no store to save)."""
+    from . import native_backup
+
+    if not _has_store(hq_dir):
+        return True, None
+    shot = native_backup.take_snapshot(
+        cfg,
+        hq_dir,
+        slug=_hq_slug(),
+        prefix=registry.HQ_PREFIX,
+        attest_restore=False,
+        purpose="pre-restore",
+        allow_empty=True,  # a fresh HQ is what a restore is often run into
+        owner_only=True,  # it holds HQ's bead text and real remote URLs
+    )
+    if not shot.ok:
+        out.actions.extend(_failed_snapshot_lines(shot))
+        return False, shot
+    out.actions.append(f"✓ pre-restore snapshot of the live store: {shot.set_dir}")
+    return True, shot
+
+
+_REBUILD_DOCS = (
+    'docs/HQ.md, "Rebuild an HQ that does not open": '
+    "https://github.com/beadhive/beadhive/blob/main/docs/HQ.md#rebuild-an-hq-that-does-not-open"
+)
+
+
+def _failed_snapshot_lines(shot) -> list[str]:
+    """What a person is told when the live store could not be copied. bd's texts do not tell a
+    damaged store from a healthy one it refuses, so nothing is diagnosed here."""
+    lines = [
+        "✗ pre-restore snapshot of the live store failed: " + "; ".join(shot.errors),
+        "nothing was changed",
+    ]
+    if shot.source_moved:
+        return [*lines, "something is writing to HQ: stop it, then run this restore again"]
+    return [
+        *lines,
+        "solve that reason, then run this restore again (if something is writing to HQ, stop it)",
+        f"only when HQ's store is really damaged, see {_REBUILD_DOCS}",
+    ]
+
+
+def _project_id(cfg: dict, hq_dir: Path) -> str | None:
+    """The live store's project identity, or None when it cannot be read."""
+    try:
+        rows = engine.get_engine(cfg).query_rows(
+            hq_dir, "SELECT value FROM `metadata` WHERE `key` = '_project_id'"
+        )
+    except RuntimeError:
+        return None
+    return str(rows[0].get("value") or "") if rows else ""
+
+
+def _undo_line(cfg: dict, hq_dir: Path, shot) -> str:
+    """The command that brings the replaced store back. ``backup restore`` refuses a set of
+    another project (a re-made HQ restored from the old one's backup), so then it is bd's own."""
+    from . import native_backup
+
+    want = shot.manifest["fingerprint"]["components"].get("project_id", "")
+    live = _project_id(cfg, hq_dir)
+    if live is not None and live in ("", want):
+        return (
+            f"to undo: {config.BINARY_ALIAS} backup restore {shlex.quote(str(shot.set_dir))} "
+            f"--hq --confirm {_hq_slug()}"
+        )
+    return (
+        f"to undo: bd -C {shlex.quote(str(hq_dir))} backup restore "
+        f"{shlex.quote(str(shot.set_dir / native_backup.NATIVE_NAME))} --force"
+    )
 
 
 def _apply_native(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResult) -> RestoreResult:
+    go, shot = _snapshot_live(cfg, hq_dir, backup, out)
+    if not go:
+        return out
     res = engine.get_engine(cfg).backup_restore(hq_dir, backup.native)
+    if shot is not None:
+        out.actions.append(_undo_line(cfg, hq_dir, shot))
     if res.returncode:
         from .bd import err_line
 
@@ -325,7 +433,7 @@ def _plan_jsonl(hq_dir: Path, backup: BackupSet, out: RestoreResult) -> None:
     # testing the embedded store dir here would promise "create an HQ store" for a call that
     # then no-ops — and this is the level a non-embedded HQ now falls back to, so it is the
     # plan operators read (bh-kobw).
-    if not (hq_dir / ".beads").is_dir():
+    if not _has_store(hq_dir):
         out.actions.append(f"create an HQ store at {hq_dir} (prefix '{registry.HQ_PREFIX}')")
     out.actions.append(f"bd import {backup.jsonl} (upsert)")
 

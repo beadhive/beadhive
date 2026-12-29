@@ -354,6 +354,7 @@ class SnapshotResult:
     scratch_database: str = ""
     phase_reached: str = ""
     attested: bool = False
+    source_moved: bool = False  # it failed because the source was written to while being copied
 
     def outcome(self) -> HiveMigrationOutcome:
         state = "backup-attested" if self.ok else "needs-operator" if self.set_dir else "aborted"
@@ -427,9 +428,13 @@ def take_snapshot(
     dry_run: bool = False,
     attest_restore: bool = True,
     purpose: str = "",
+    allow_empty: bool = False,
+    owner_only: bool = False,
 ) -> SnapshotResult:
     """Take a snapshot set and attest it. Never raises on an operational failure: the result
-    carries ``ok`` and ``errors``. ``dry_run`` plans only (zero mutation)."""
+    carries ``ok`` and ``errors``. ``dry_run`` plans only (zero mutation). ``allow_empty`` takes
+    a store with no beads too (its export is empty); the count check below still applies.
+    ``owner_only`` makes the set directory 0700 before anything is written into it."""
     from . import engine as engine_mod
 
     hive_dir = Path(hive_dir)
@@ -463,6 +468,8 @@ def take_snapshot(
         except FileExistsError:
             set_dir = base / f"{backup_mod.stamp(now)}-{txn.rsplit('-', 1)[-1]}"
             set_dir.mkdir()
+        if owner_only:
+            set_dir.chmod(0o700)
     except OSError as exc:
         return _fail(res, f"cannot create the backup set: {exc}")
     res.set_dir = set_dir
@@ -493,7 +500,7 @@ def take_snapshot(
     if exp.returncode != 0 or not jsonl.is_file():
         return abort(f"JSONL export failed: {(getattr(exp, 'stderr', '') or '').strip()[-200:]}")
     issue_records, _other = _jsonl_counts(jsonl)
-    if issue_records == 0 and jsonl.stat().st_size == 0:
+    if issue_records == 0 and jsonl.stat().st_size == 0 and not allow_empty:
         return abort("JSONL export is empty")
 
     try:
@@ -509,6 +516,7 @@ def take_snapshot(
     except (cf.FingerprintError, RuntimeError) as exc:
         return abort(f"source fingerprint unavailable: {exc}")
     if issue_records != expected:
+        res.source_moved = True
         return abort(
             f"JSONL holds {issue_records} issue records but the store holds {expected}; "
             "refusing an inconsistent floor"
@@ -551,6 +559,7 @@ def take_snapshot(
         return _fail(res, f"source fingerprint unavailable after backup: {exc}")
     moved = cf.compare(fp0, fp1)
     if not moved.equal:
+        res.source_moved = True
         return _fail(res, f"source changed during the snapshot: {', '.join(moved.differing)}")
 
     sums = checksums_of(set_dir)
