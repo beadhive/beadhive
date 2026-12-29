@@ -504,6 +504,13 @@ def _handle_cli_error(exc: Exception) -> None:
         )
 
 
+def run_startup_failure(exc: Exception) -> None:
+    """Report a failure met before the command could run, as :func:`run` reports one met while
+    it ran: one line and exit 1."""
+    _handle_cli_error(exc)
+    raise SystemExit(1) from None
+
+
 def run(app: typer.Typer) -> None:
     """Run *app* as the ``bh`` process: the in-data fence resolver first, then the command, with
     a genuine unhandled error observed and surfaced as one stderr line and exit 1."""

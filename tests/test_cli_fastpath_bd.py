@@ -461,8 +461,8 @@ try:
     if {full!r}:  # the entry point's full-tree branch, forced
         from beadhive import config_store
         with config_store.process_load_memo():
-            from beadhive import cli
-            cli.main()
+            from beadhive.cli_entrypoint import _full_tree
+            _full_tree().main()
     else:
         from beadhive.cli_entrypoint import main
         main()
@@ -791,14 +791,18 @@ def test_with_hq_up_the_sql_host_runs_bd_on_both_trees(tmp_path, argv):
 def test_an_hq_config_outage_fails_a_read_closed_on_both_trees(tmp_path):
     """Trusted mode, a valid cached verified snapshot, every SQL pass failing. ``config.load()``
     never takes the cached fallback (only a hive-local ``load_fleet`` read may), so bd never
-    runs. The full tree dies importing ``beadhive.cli``; the fast tree fails at the shared error
-    boundary with one line."""
+    runs. The full tree fails importing ``beadhive.cli`` and the fast tree while it runs, both at
+    the shared error boundary with one line (bh-h1gt9d)."""
     fast, full = _on_both_trees(tmp_path, _OUTAGE_READ, "all").values()
 
     assert fast["bd"] == full["bd"] == []
-    assert full["code"] == "uncaught:SqlConfigUnavailable"
-    assert fast["code"] == 1
-    assert "✗ SqlConfigUnavailable: verified HQ config connection unavailable" in fast["stderr"]
+    assert fast["code"] == full["code"] == 1
+    for outcome in (fast, full):
+        assert (
+            "✗ SqlConfigUnavailable: verified HQ config connection unavailable"
+            in (outcome["stderr"])
+        )
+        assert "Traceback" not in outcome["stderr"]
     # the precondition holds: the cache is valid and a hive-local read did degrade to it
     assert "using the cached verified HQ config" in fast["stderr"]
 

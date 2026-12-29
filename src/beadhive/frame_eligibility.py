@@ -17,6 +17,7 @@ from . import hosts
 from .host_heartbeat_core import VerifiedObservation
 from .hq_authority_enforce import AuthorityEnforcementError, content_waived
 from .hq_authority_enforce import enforced as authority_enforced
+from .hq_sql_transport import hq_unreachable
 
 
 class EligibilityError(ValueError):
@@ -675,47 +676,23 @@ _READ_FAILURES: ContextVar[list | None] = ContextVar("bh_eligibility_read_failur
 def read_failures():
     """Collect the errors an eligibility decision inside this block turned into
     ``authority_available: False``, for a caller that must tell an unreachable HQ from a
-    refusing one (bh-mmmplz). The decision itself is unchanged."""
+    refusing one (bh-mmmplz). The decision itself is unchanged. A block inside another
+    hands its errors on to the outer one."""
+    outer = _READ_FAILURES.get()
     found: list[BaseException] = []
     token = _READ_FAILURES.set(found)
     try:
         yield found
     finally:
         _READ_FAILURES.reset(token)
+        if outer is not None:
+            outer.extend(found)
 
 
 def _note_read_failure(exc: BaseException) -> None:
     found = _READ_FAILURES.get()
     if found is not None:
         found.append(exc)
-
-
-def hq_unreachable(error: BaseException | None) -> bool:
-    """Whether `error` proves HQ could not be reached: its cause chain holds a connection that
-    was refused, timed out, found no route or a name that did not resolve. An HQ refusal in
-    the chain, or a cause that cannot be told apart, is not an outage: a frame that lost its
-    HQ credential must not read as cut off."""
-    import httpx
-
-    from . import hq_port
-    from .hq_sql_transport import connection_failure
-
-    chain: list[BaseException] = []
-    while error is not None and error not in chain:
-        chain.append(error)
-        error = error.__cause__ or error.__context__
-    answers = (hq_port.HqRefused, hq_port.HqGatewayForbidden)
-    if any(isinstance(link, answers) for link in chain):
-        return False
-    api = (httpx.ConnectError, httpx.ConnectTimeout)
-    return any(
-        getattr(link, "hq_unreachable", False)
-        or (
-            isinstance(link, api)
-            and any(isinstance(c, OSError) and connection_failure(c) for c in chain[at + 1 :])
-        )
-        for at, link in enumerate(chain)
-    )
 
 
 def _cached_standing_refusal(host_cfg, identity: str) -> str:
@@ -864,9 +841,11 @@ def require_eligible(host_id, hive=None, *, capability=None, **kwargs):
     With a capability, the elected-tenure cache (:mod:`beadhive.hq_tenure_cache`, bh-ofszz)
     answers first: the host daemon's current ``author`` / ``claim`` decision for the hive is
     used without an HQ read (never under ``attested``, whose boundary rereads HQ every time),
-    and a live read that finds HQ unreachable falls back to the cached decision under the
-    profile's tenure and lapse rules."""
+    and a live read that finds HQ unreachable (:func:`hq_unreachable`, never a failed login or
+    another answer) falls back to the cached decision under the profile's tenure and lapse
+    rules."""
     decision = _tenure_decision(host_id, hive, capability, kwargs, offline=False)
+    unused = ""
     if decision is None:
         # A bare ``{"prefix": ...}`` is decided against its catalog entry, with ONE decision and
         # so one authority read (bh-a6cm3). This used to take a full decision against the bare
@@ -885,19 +864,42 @@ def require_eligible(host_id, hive=None, *, capability=None, **kwargs):
                     return None
                 entry = _catalog_entry(hive["prefix"])
             hive = entry
-        decision = decision_for(host_id, hive, **kwargs)
+        with read_failures() as failed:
+            decision = decision_for(host_id, hive, **kwargs)
         if decision is not None:
             decision = decision.for_capability(capability)
         if decision is not None and not decision.allowed:
             from .hq_tenure_cache import authority_unavailable
 
             if authority_unavailable(decision):
-                decision = _tenure_decision(host_id, hive, capability, kwargs, offline=True) or (
-                    decision
-                )
+                # The cache stands in only for an HQ that was not reached (bh-h1gt9d).
+                if failed and all(map(hq_unreachable, failed)):
+                    decision = _tenure_decision(
+                        host_id, hive, capability, kwargs, offline=True
+                    ) or (decision)
+                elif failed:
+                    unused = _cache_unused(kwargs)
     if decision is not None and not decision.allowed:
-        raise EligibilityError(f"frame {host_id} ineligible: {decision.reason}")
+        raise EligibilityError(f"frame {host_id} ineligible: {decision.reason}{unused}")
     return decision
+
+
+def _cache_unused(kwargs) -> str:
+    """What to add to a refusal on a host that runs the elected-tenure cache, when HQ could
+    not be read and was not proven unreachable."""
+    from . import config, hq_tenure_cache
+
+    if kwargs.get("at") is not None or kwargs.get("hq_dir"):
+        return ""
+    try:
+        host_cfg = config.load_host()
+    except (FileNotFoundError, ValueError, OSError):
+        return ""
+    sql = (host_cfg.get("hq") or {}).get("sql") or {}
+    if sql.get("enabled") is not True or not hq_tenure_cache.enabled(host_cfg):
+        return ""
+    advice = hq_tenure_cache.binding_advice("hq.sql.reader and hq.sql.runtime")
+    return f" (HQ was not proven unreachable, so the cached decision does not apply; {advice})"
 
 
 def _tenure_decision(host_id, hive, capability, kwargs, *, offline):

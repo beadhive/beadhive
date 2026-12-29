@@ -105,6 +105,22 @@ def _local_reclaim_argv(argv: list[str]) -> list[str] | None:
     return None
 
 
+def _full_tree():
+    """:mod:`beadhive.cli`, whose import loads the configuration: when HQ cannot be read, one
+    line and exit 1 as for any other command's failure, not a traceback (bh-h1gt9d)."""
+    try:
+        from . import cli
+    except Exception as exc:
+        from .hq_sql_config import SqlConfigUnavailable
+
+        if not isinstance(exc, SqlConfigUnavailable):
+            raise
+        from . import cli_root
+
+        cli_root.run_startup_failure(exc)
+    return cli
+
+
 def main() -> None:
     """Run the cheap eager paths or lazily compose the full command tree."""
 
@@ -149,9 +165,7 @@ def main() -> None:
 
     if _invoked_verb(argv) in _LONG_LIVED_VERBS:
         startup_gc.cancel()
-        from . import cli
-
-        cli.main()
+        _full_tree().main()
         return
     # A one-shot verb resolves the effective config once (bh-pc9rf), from the first read on:
     # importing the command tree already loads it (logging), before ``cli._root`` runs.
@@ -168,7 +182,16 @@ def main() -> None:
             if fast is not None:
                 from . import cli_root
 
-                cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's startup reads
+                try:
+                    cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's reads
+                except Exception as exc:
+                    from .hq_sql_config import SqlConfigUnavailable
+
+                    if not isinstance(exc, SqlConfigUnavailable):
+                        raise
+                    # `config get` still answers from the host document; the rest stop here.
+                    if not cli_fastpath.selects_config_get(argv):
+                        cli_root.run_startup_failure(exc)
                 cli_root.run(fast)
                 return
         from . import cli_plugin_mounts
@@ -177,6 +200,4 @@ def main() -> None:
             _invoked_verb(argv)
         ):
             cli_plugin_mounts.defer()  # no plugin module is imported for a non-plugin verb
-        from . import cli
-
-        cli.main()
+        _full_tree().main()

@@ -162,9 +162,10 @@ def test_hostname_resolution_is_bounded_before_any_credential(monkeypatch, tmp_p
     resolver.chmod(0o700)
     monkeypatch.setattr(hq_sql_transport.sys, "executable", str(resolver))
     started = time.monotonic()
-    with pytest.raises(SqlTransportError, match="bounded SQL endpoint resolution unavailable"):
+    with pytest.raises(SqlTransportError, match="bounded SQL endpoint resolution unavailable") as e:
         _resolve_ipv4("slow.example.test", deadline=started + 0.1)
     assert time.monotonic() - started < 0.8
+    assert hq_sql_transport.hq_unreachable(e.value)  # no server was reached (bh-h1gt9d)
     assert _resolve_ipv4("127.0.0.1", deadline=time.monotonic() + 0.1) == "127.0.0.1"
 
 
