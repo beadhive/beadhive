@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import pytest
 from tests import test_trust_policy as _tp
+from tests import test_validation_remote_red_router as _rr
 from tests.test_trust_finish_exact import FACTS
 from tests.test_trust_policy import (
     BACKEND,
@@ -30,7 +31,7 @@ from tests.test_trust_policy import (
 
 from beadhive import selective_validation, validation_ledger, validation_records
 from beadhive.adapters.impact_git import GitTreeDiff
-from beadhive.bootstrap import attested_validation
+from beadhive.bootstrap import attested_validation, validation_routing
 from beadhive.modules.work.application.attested_store import (
     ATTESTED_DIR,
     TRUST_REPORTS_DIR,
@@ -38,6 +39,7 @@ from beadhive.modules.work.application.attested_store import (
 )
 from beadhive.modules.work.application.impact import FailClosedResolver
 from beadhive.modules.work.application.trust_policy import keyless_factory
+from beadhive.modules.work.application.validation_router import Candidate
 from beadhive.modules.work.contracts.trust_seam import (
     COLUMNS,
     Accepted,
@@ -334,7 +336,7 @@ def test_a_red_of_another_command_changes_nothing(gate):
 def test_unreadable_local_history_shares_nothing(gate, monkeypatch):
     revs = _three(gate)
     monkeypatch.setattr(validation_records, "run_store", lambda *_a, **_k: None)
-    reds = selective_validation._LocalReds(gate.entry)
+    reds = selective_validation._LocalReds(gate.entry, gate.cfg())
     assert "cannot be read" in reds(gate.tree(revs["source"]), CMD_HASH)
 
 
@@ -641,3 +643,160 @@ def test_shared_carry_refuses_an_affected_key_handed_to_it(gate):
         )
         == ()
     )
+
+
+# ---- every remote red this host knows of -------------------------------------------------------
+
+
+def _advisory(gate, rev: str, outcome: str = "fail", key: str = KEY) -> None:
+    """An unsigned shard record, as the reclaim pass or the advisory lane stores one."""
+    report = gate.repo.parent / f"junit-{key}-{outcome}.xml"
+    failure = "<failure/>" if outcome == "fail" else ""
+    report.write_text(
+        f'<testsuite><testcase classname="c" name="n">{failure}</testcase></testsuite>'
+    )
+    verdict = {
+        "schema": 1,
+        "tree": gate.tree(rev),
+        "sha": rev,
+        "key": key,
+        "backend": "gh-actions",
+        "run_url": "https://github.com/example/example/actions/runs/1",
+        "wall_seconds": 1.0,
+        "outcome": outcome,
+        "exit_code": {"pass": 0, "fail": 1, "error": None}[outcome],
+    }
+    validation_records.ingest_advisory(gate.repo, verdict, [report])
+
+
+@pytest.mark.parametrize("outcome", ["fail", "error"])
+@pytest.mark.parametrize("where", ["head", "base", "source"])
+def test_an_advisory_red_wins(gate, where, outcome):
+    revs = _three(gate)
+    _advisory(gate, revs[where], outcome)
+    ran, out = gate.run(revs["base"], revs["head"])
+    assert UNIT in ran and CARRIED not in out and f"advisory/{gate.tree(revs[where])}" in out
+
+
+def test_an_advisory_red_bars_the_same_trees_shared_result(gate):
+    head = gate.docs("1")
+    gate.plant(head)
+    _advisory(gate, head)
+    ran, out = gate.run(gate.c0, head)
+    assert UNIT in ran and REUSED not in out and "a remote red is recorded" in out
+
+
+def test_an_advisory_pass_or_another_keys_red_changes_nothing(gate):
+    revs = _three(gate)
+    _advisory(gate, revs["source"], "pass")
+    _advisory(gate, revs["head"], "fail", key="docs")
+    ran, _out = gate.run(revs["base"], revs["head"])
+    assert UNIT not in ran
+
+
+@pytest.mark.parametrize("policy", [{"*": "local"}, {"*": "fail"}], ids=["local", "fail-undecided"])
+def test_a_gate_red_is_kept_and_then_bars_sharing(gate, policy):
+    """The router's own wait, its real advisory store, then the next gate over the same tree."""
+
+    class Sharing(_rr.Trust):
+        def shares(self, _entry, boundary):
+            return boundary in ("submit", "merge")
+
+    revs = _three(gate)
+    backend = _rr.fake(gate.repo.parent / "gh-run", failing=frozenset({"unit-1-of-1"}))
+    backend.unsigned = True
+    router, _seen = _rr.router(gate.repo.parent / "gh-run", Sharing(policy), backend)
+    router.io = replace(
+        router.io,
+        store_shards=validation_routing._store_shards(
+            lambda verdict, paths, name: validation_records.ingest_advisory(
+                gate.repo, verdict, paths, backend_name=name
+            ),
+            lambda line: pytest.fail(line),
+        ),
+    )
+    head = revs["head"]
+    candidate = Candidate(tree=gate.tree(head), commit=head, bead="bh-x")
+    runs = _rr.LocalRuns()
+    assert router.start([_rr.key(KEY)], candidate).finish(runs) == {KEY: 0}
+    assert runs.ran == [KEY]  # as before: it reran locally
+    ran, out = gate.run(revs["base"], head)
+    assert UNIT in ran and CARRIED not in out and "a remote red is recorded" in out
+
+
+# ---- unreadable history shares nothing ----------------------------------------------------------
+
+
+def _manifest(gate, name: str, text: str, *, mtime: float | None = None) -> str:
+    path = gate.root / "runs" / name / "manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return str(path)
+
+
+@pytest.mark.parametrize("text", ['{"run_id": "run-broken", "verd', "", '{"run_id": "other"}'])
+def test_an_unreadable_run_manifest_shares_nothing_and_is_named(gate, text):
+    revs = _three(gate)
+    path = _manifest(gate, "run-broken", text)
+    ran, out = gate.run(revs["base"], revs["head"])
+    assert UNIT in ran and CARRIED not in out
+    assert f"unreadable run manifest {path}"[:100] in out
+
+
+def test_an_unreadable_run_manifest_bars_the_same_trees_shared_result(gate):
+    head = gate.docs("1")
+    gate.plant(head)
+    _manifest(gate, "run-broken", "{")
+    ran, out = gate.run(gate.c0, head)
+    assert UNIT in ran and REUSED not in out and "unreadable run manifest" in out
+
+
+def test_a_broken_manifest_older_than_the_ledger_ttl_is_ignored(gate):
+    revs = _three(gate)
+    _manifest(gate, "run-ancient", "{", mtime=1)
+    (gate.root / "runs" / "run-claimed").mkdir()  # claimed, nothing written yet
+    ran, _out = gate.run(revs["base"], revs["head"])
+    assert UNIT not in ran
+
+
+def test_the_age_of_a_broken_manifest_is_read_on_the_given_clock(gate):
+    _manifest(gate, "run-broken", "{", mtime=1_000)
+    cfg = gate.cfg()
+    cfg["work"]["ledger_ttl"] = "PT1H"
+    young = selective_validation._LocalReds(gate.entry, cfg, clock=lambda: 1_000 + 3599)
+    old = selective_validation._LocalReds(gate.entry, cfg, clock=lambda: 1_000 + 3601)
+    assert "run-broken" in young("a" * 40, CMD_HASH) and old("a" * 40, CMD_HASH) == ""
+
+
+HISTORY = {
+    "truncated trust report": (TRUST_REPORTS_DIR, f"{CMD_HASH}/x-1.json", '{"key": "un'),
+    "trust report without checks": (TRUST_REPORTS_DIR, f"{CMD_HASH}/x-1.json", '{"key": "unit"}'),
+    "truncated advisory record": ("advisory", "unit.shard-1-of-1.json", "{"),
+    "advisory record that is no object": ("advisory", "unit.shard-1-of-1.json", "[]"),
+}
+
+
+@pytest.mark.parametrize("kind,name,text", HISTORY.values(), ids=HISTORY.keys())
+@pytest.mark.parametrize("where", ["head", "base", "source"])
+def test_an_unreadable_remote_record_shares_nothing_and_is_named(gate, where, kind, name, text):
+    revs = _three(gate)
+    path = gate.root / kind / gate.tree(revs[where]) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    ran, out = gate.run(revs["base"], revs["head"])
+    assert UNIT in ran and CARRIED not in out
+    assert "unreadable" in out and f"{kind}/{gate.tree(revs[where])}" in out
+
+
+@pytest.mark.parametrize("kind", [TRUST_REPORTS_DIR, "advisory"])
+def test_a_history_folder_that_cannot_be_listed_shares_nothing(gate, kind):
+    revs = _three(gate)
+    tree = gate.tree(revs["source"])
+    folder = gate.root / kind / tree
+    if kind == TRUST_REPORTS_DIR:
+        folder = folder / CMD_HASH
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("not a directory")
+    assert "unreadable" in AttestedStore(gate.root).red_reported(tree, CMD_HASH, KEY)

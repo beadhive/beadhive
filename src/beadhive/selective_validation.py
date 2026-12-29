@@ -1213,7 +1213,7 @@ def _attested_reuse(
             target_ref=target_ref,
             integration_branch=config.integration_branch(cfg, entry),
             settings=lambda: hive_trust_settings(cfg, entry),
-            local_red=_LocalReds(entry),
+            local_red=_LocalReds(entry, cfg),
             **({"finish": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
         )
@@ -1227,11 +1227,18 @@ class _LocalReds:
 
     A red is any retained completed run of the tree and command that failed, whenever it ran:
     a later green run is this host's own proof and needs no shared one, and exit 75 is unknown,
-    not red.  The run manifests are read once, on the first question."""
+    not red.  The run manifests are read once, on the first question.
 
-    def __init__(self, entry) -> None:
+    A manifest that cannot be read may be any tree's red, so it bars every shared result of the
+    hive, naming the file, while it is younger than ``work.ledger_ttl``: past that age the
+    ledger keeps no verdict it could have held, and one broken file does not end sharing."""
+
+    def __init__(self, entry, cfg, *, clock: Callable[[], float] = time.time) -> None:
         self.entry = entry
+        self.cfg = cfg
+        self.clock = clock
         self._reds: dict[tuple[str, str], str] | None = None
+        self._unreadable = ""
 
     def refresh(self) -> None:
         """Forget what was read: another gate may have run since."""
@@ -1240,24 +1247,49 @@ class _LocalReds:
     def __call__(self, tree: str, command_hash: str) -> str:
         try:
             if self._reds is None:
-                self._reds = self._read()
+                self._reds, self._unreadable = self._read()
         except Exception as exc:  # fail closed: unreadable history shares nothing
             return f"local reds cannot be read ({type(exc).__name__})"
-        return self._reds.get((tree, command_hash), "")
+        return self._unreadable or self._reds.get((tree, command_hash), "")
 
-    def _read(self) -> dict[tuple[str, str], str]:
+    def _read(self) -> tuple[dict[tuple[str, str], str], str]:
         from . import registry
 
         store = validation_records.run_store(registry.hive_dir(self.entry))
         if store is None:
             raise OSError("no run store")
-        return {
+        runs = store.runs()
+        unreadable = ""
+        # The scan skips what it cannot parse; find those directories.
+        seen = {run.get("run_id") for run in runs}
+        try:
+            names = sorted(path.name for path in store.runs_dir.iterdir() if path.is_dir())
+        except FileNotFoundError:
+            names = []
+        for name in names:
+            if name in seen:
+                continue
+            manifest = store.runs_dir / name / "manifest.json"
+            try:
+                value = json.loads(manifest.read_bytes())
+                if not isinstance(value, dict) or value.get("run_id") != name:
+                    raise ValueError("not this run's manifest")
+                runs.append(value)  # written since the scan
+            except FileNotFoundError:
+                continue  # claimed, nothing written yet
+            except (OSError, ValueError):
+                if self.clock() - manifest.stat().st_mtime < config.ledger_ttl(
+                    self.cfg, self.entry
+                ):
+                    unreadable = f"unreadable run manifest {manifest}"
+        reds = {
             (run.get("tree"), run.get("command_hash")): f"a local red (run {run['run_id']})"
-            for run in store.runs()
+            for run in runs
             if validation_records.is_completed_verdict(run)
             and run.get("verdict") == "red"
             and run.get("exit_code") != 75
         }
+        return reds, unreadable
 
 
 def finish_in_flight(entry, cfg, epic: str) -> str:

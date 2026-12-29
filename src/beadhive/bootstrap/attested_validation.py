@@ -234,8 +234,7 @@ class AttestedReuse:
             return "local reds cannot be read"
         if found := self.local_red(tree, cmd_hash):
             return found
-        report = self.store.red_reported(tree, cmd_hash, key)
-        return f"a remote red is recorded ({report})" if report else ""
+        return self.store.red_reported(tree, cmd_hash, key)
 
     def recent_trees(self, cmd_hash: str, *, exclude: Iterable[str], limit: int) -> list[str]:
         """At most ``limit`` of the newest attested trees of ``cmd_hash`` not in ``exclude``:

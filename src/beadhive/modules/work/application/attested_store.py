@@ -34,7 +34,8 @@ for: a reader at ``release-exact`` sees only records accepted at ``release-exact
 **Shared results** (trust ADR Amendment PE.3).  A reader whose trust entry sets ``share`` asks
 :meth:`AttestedStore.find` with no column, lists the newest trees of a command with
 :meth:`AttestedStore.attested_trees` (where to look, never proof) and asks
-:meth:`AttestedStore.red_reported` for a remote red this host recorded.
+:meth:`AttestedStore.red_reported` for a remote red this host recorded, in its trust reports
+or its advisory records.
 
 Files are written atomically (temp file + rename); a store that cannot be written raises
 ``OSError`` to the caller, never a silent pass.
@@ -67,6 +68,8 @@ __all__ = [
 
 ATTESTED_DIR = "attested"
 TRUST_REPORTS_DIR = "trust-reports"
+#: ``validation_records.ADVISORY_DIR``: read only to refuse a shared result.
+ADVISORY_DIR = "advisory"
 ATTESTED_KIND = "attested"
 TRUST_REPORT_KIND = "trust-report"
 RECORD_SCHEMA = 1
@@ -279,17 +282,23 @@ class AttestedStore:
         )
 
     def red_reported(self, tree: str, cmd_hash: str, key: str) -> str:
-        """The trust report file that records a remote run of ``key`` at ``(tree, cmd_hash)``
-        ending other than ``pass``, or ``""``.  Read only to refuse (Amendment PE.1): a report
-        is never proof, and this one can only cost a run."""
+        """Why what this host recorded of remote runs bars a shared result of ``key`` at
+        ``(tree, cmd_hash)``, or ``""`` (Amendment PE.1).
+
+        Two records are read, neither ever proof: the trust reports of this tree and command
+        (the ``green`` check's answer about a read document) and the advisory shard records of
+        this tree and key, signed or not, whose command is not recorded.  Any outcome other than
+        ``pass`` bars.  A record that cannot be read bars too, naming the file: it may be the
+        red.  Both can only cost a run."""
         try:
-            folder = self._folder(TRUST_REPORTS_DIR, tree, cmd_hash)
+            reports = self._folder(TRUST_REPORTS_DIR, tree, cmd_hash)
         except ValueError:
             return ""
-        for path in sorted(folder.glob("*.json")):
+        for path, report in self._history(reports):
             try:
-                report = json.loads(path.read_bytes())
-                if report.get("key") != key:
+                if report is None:
+                    return f"unreadable trust report {path.relative_to(self.root)}"
+                if report["key"] != key:
                     continue
                 for check in report["checks"]:
                     # "outcome ..." is the green check's own answer about a read document;
@@ -299,10 +308,40 @@ class AttestedStore:
                         and check["ok"] is False
                         and str(check["detail"]).startswith("outcome ")
                     ):
-                        return path.name
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        return f"a remote red is recorded ({path.relative_to(self.root)})"
+            except (KeyError, TypeError):
+                return f"unreadable trust report {path.relative_to(self.root)}"
+        advisory = self.root / ADVISORY_DIR / tree
+        for path, record in self._history(advisory):
+            if path != advisory and path.name.rsplit(".shard-", 1)[0] != key:
                 continue
+            outcome = record.get("outcome") if record is not None else None
+            if record is None or record.get("tree") != tree or not isinstance(outcome, str):
+                return f"unreadable advisory record {path.relative_to(self.root)}"
+            if outcome != "pass":
+                return f"a remote red is recorded ({path.relative_to(self.root)})"
         return ""
+
+    @staticmethod
+    def _history(folder: Path) -> Iterator[tuple[Path, dict | None]]:
+        """``(file, document)`` for each ``*.json`` of a history ``folder``; ``None`` for one
+        that cannot be read or is no object, and ``(folder, None)`` for a folder that cannot
+        be listed.  A missing folder or a file removed meanwhile is nothing."""
+        try:
+            paths = sorted(path for path in folder.iterdir() if path.name.endswith(".json"))
+        except FileNotFoundError:
+            return
+        except OSError:
+            yield folder, None
+            return
+        for path in paths:
+            try:
+                value = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                value = None
+            yield path, value if isinstance(value, dict) else None
 
     def find(
         self, tree: str, cmd_hash: str, key: str, *, boundary: str | None = None

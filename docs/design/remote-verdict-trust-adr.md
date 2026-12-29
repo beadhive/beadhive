@@ -1000,7 +1000,7 @@ trust it is **superseded** by the per-type roots of section 3.
 | The JUnit report is missing, vacuous, or its digest is wrong | advisory (1.7) |
 | Shards are missing, or do not reconcile or are not disjoint | `error`, advisory (`remote_backend.py`, `reconcile_shards`) |
 | A cosign-key verdict without a signed time, or an old one | advisory (section 5) |
-| A remote red | never blocks; the key runs locally (section 1). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted) would make this the default `local` of an operator setting `on_remote_red` Under [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), a recorded one also refuses a shared result (PE.3, as built). |
+| A remote red | never blocks; the key runs locally (section 1). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted) would make this the default `local` of an operator setting `on_remote_red`. Under [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), a recorded one also refuses a shared result (PE.3, as built). |
 | Trust config absent, invalid, or naming a refused column | off for that entry; a refused column is a config validation error, not a silent drop |
 | A `work.validation_trust` entry set in a per-hive or host layer, naming `local` as its `type`, or whose name matches a routed entry of a different `type` in a hive (checked per hive, on its effective config) | refused by `problems()`, loud (section 8; `bh-c93ba` failure row 25) |
 | A `work.validation_trust` entry whose name matches no routed entry in a hive | inert in that hive, never consulted and not refused; that hive's `bh doctor` notes it (section 8) |
@@ -3370,9 +3370,17 @@ integration branch. A host setting may require a local run of the remote keys on
 - The sources are the receipt's base tree, then (with `work.gate.carry.high_water`) at most
   `work.gate.carry.max_roots` of the newest attested trees of the command, per key.
 - A red is stricter than PE.1 asks. Any retained local run of the tree and command that ended
-  red bars a shared result, whenever it ran; exit 75 is unknown, not red. So does a trust report
-  on this host of a remote run that ended other than `pass`. Either is asked of the head's tree,
-  the base tree and the source's tree.
+  red bars a shared result, whenever it ran; exit 75 is unknown, not red. So does a remote run
+  that ended other than `pass`, as this host recorded it: a trust report of the tree and command,
+  or an advisory shard record of the tree and key, signed or not. Either is asked of the head's
+  tree, the base tree and the source's tree.
+- So that a gate's red under `on_remote_red: local` is seen, a gate of a sharing entry stores the
+  shard records of a key with a shard that did not pass in the advisory store (RR.7 stores none).
+  That store keeps one record per tree, key and shard, so a later advisory ingest of the same
+  shard replaces the red.
+- Unreadable history shares nothing and is named. A trust report or advisory record that cannot
+  be read bars its own tree and key. A run manifest that cannot be read may be any tree's, so it
+  bars every shared result of the hive while it is younger than `work.ledger_ttl`.
 - Only records in this host's attested store are read.
 - An older `bh` refuses the unknown `share` key. Set it only once every host runs a release that
   knows it.

@@ -109,8 +109,13 @@ newest attested trees for the same command. Every check above runs again at each
 is written.
 
 A red for the same tree and command wins: any retained local run that ended red (exit 75 is not
-red), or a remote run this host recorded as not passing, at the head, the base or the source. The
-gate then runs the key and says why. The merge onto the integration branch is unchanged.
+red), or a remote run this host recorded as not passing (trust reports and advisory records), at
+the head, the base or the source. The gate then runs the key and says why. The merge onto the
+integration branch is unchanged.
+
+History that cannot be read shares nothing, and the line names the file. A broken trust report or
+advisory record affects its own tree and key; delete or repair it to share again. A broken run
+manifest affects every key of the hive until it is older than `work.ledger_ttl`.
 
 Publish the setting only once every host runs a release that knows it: an older `bh` refuses the
 unknown key.
