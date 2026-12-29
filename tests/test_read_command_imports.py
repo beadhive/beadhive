@@ -53,12 +53,18 @@ try:
 except SystemExit as exc:
     code = exc.code
 loaded = sorted(m for m in {modules!r} if m in sys.modules)
-print(json.dumps({{"code": code or 0, "loaded": loaded}}))
+ours = sorted(m for m in sys.modules if m.startswith("beadhive"))
+print(json.dumps({{"code": code or 0, "loaded": loaded, "ours": ours}}))
 """
 
 
 #: The one-command trees, which need not even the ``work`` group.
 LEAVES = [["hive", "list"], ["hive", "status"], ["config", "get", "providers"]]
+
+#: The most ``beadhive*`` modules each may load on the fixture hive, about 5 % above the count
+#: when set: :data:`UNUSED` names a few, this holds back everything else. Raise a ceiling only for
+#: a module the command really needs.
+CEILINGS = {"hive list": 236, "hive status": 236, "config get": 110}
 
 
 @pytest.mark.parametrize(
@@ -87,7 +93,17 @@ def test_a_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, ar
 
     lines = result.stdout.strip().splitlines()
     assert lines, result.stderr
-    assert json.loads(lines[-1]) == {"code": 0, "loaded": []}, result.stderr
+    outcome = json.loads(lines[-1])
+    ours = outcome.pop("ours")
+    assert outcome == {"code": 0, "loaded": []}, result.stderr
+    name = " ".join(argv[:2])
+    if name in CEILINGS:
+        assert len(ours) <= CEILINGS[name], (
+            f"`bh {name}` loaded {len(ours)} beadhive modules, over its ceiling of "
+            f"{CEILINGS[name]}. Find the new import with "
+            f"`python -X importtime -c 'from beadhive.cli_entrypoint import main; main()' "
+            f"{' '.join(argv)}`. Loaded now: {' '.join(ours)}"
+        )
 
 
 class _Memo:
