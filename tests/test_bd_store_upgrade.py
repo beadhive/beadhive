@@ -174,3 +174,74 @@ def test_a_failed_claim_adds_the_advice_and_keeps_the_exit(claim_world, capsys):
 def test_a_claim_that_works_checks_nothing(claim_world, capsys):
     work_lifecycle._naming_unupgraded_store(lambda *_a: None)({}, "", "zf-1", "dev/x")
     assert claim_world == [] and capsys.readouterr().err == ""
+
+
+def test_an_embedded_store_is_read_without_a_server(monkeypatch, hive):
+    (hive / ".beads" / "metadata.json").write_text('{"dolt_mode": "embedded"}')
+    _bd_answers(monkeypatch, stderr=UNREADABLE)
+    monkeypatch.setattr(
+        dolt_health,
+        "probe_raw_schema_version",
+        lambda *_a, **_k: dolt_health.SchemaProbeResult(66, "raw"),
+    )
+    assert "schema v66" in dolt_health.store_upgrade_advice(hive, NEW)
+
+
+def test_a_notice_beside_an_answer_that_succeeded_is_not_a_refusal(monkeypatch, hive):
+    _bd_answers(monkeypatch, stdout="not json", stderr=REMOTE_REFUSAL, returncode=0)
+    assert dolt_health.store_upgrade_advice(hive, NEW) is None
+
+
+def test_the_printed_command_quotes_a_path_with_a_space(monkeypatch, tmp_path):
+    (tmp_path / "a b" / ".beads").mkdir(parents=True)
+    advice = dolt_health.store_upgrade_advice(tmp_path / "a b", NEW, store_schema=lambda _h: 66)
+    assert f"bd -C '{tmp_path}/a b' migrate schema" in advice
+
+
+@pytest.mark.parametrize("kind", ["single", "group", "collapse"])
+def test_every_kind_of_claim_adds_the_advice_when_it_fails(monkeypatch, hive, capsys, kind):
+    def refused(*_a, **_k):
+        raise typer.Exit(1)
+
+    work = SimpleNamespace(
+        work_logic=SimpleNamespace(opt_str=lambda value: value),
+        guard=SimpleNamespace(guard_capability=lambda *a, **k: None),
+        work_intake=SimpleNamespace(load_hooks=refused if kind == "single" else lambda _c: None),
+        work_group=SimpleNamespace(claim_group=refused, claim_collapsed=refused),
+        worktree=SimpleNamespace(locate=lambda *a: (None, hive, None, None)),
+    )
+    monkeypatch.setattr(work_lifecycle, "_work", lambda: work)
+    monkeypatch.setattr(work_lifecycle, "admit_memory", lambda _c: None)
+    monkeypatch.setattr(dolt_health, "store_upgrade_advice", lambda main: "the advice")
+
+    with pytest.raises(typer.Exit):
+        if kind == "single":
+            work_lifecycle.claim_single_bead({}, "", "zf-1", "dev/x")
+        else:
+            work_lifecycle.claim(
+                bead="",
+                as_="dev/x",
+                group="zf-1,zf-2" if kind == "group" else "",
+                collapse="zf-9" if kind == "collapse" else "",
+                hive="",
+                preview=False,
+                as_json=False,
+            )
+
+    assert "the advice" in capsys.readouterr().err
+
+
+def test_a_claim_on_a_hive_that_does_not_exist_says_so_once(monkeypatch, capsys):
+    def locate(*_a):
+        typer.echo("✗ no hive matching 'nosuch'", err=True)
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(
+        work_lifecycle,
+        "_work",
+        lambda: SimpleNamespace(worktree=SimpleNamespace(locate=locate)),
+    )
+    with pytest.raises(typer.Exit):
+        work_lifecycle._naming_unupgraded_store(locate)({}, "nosuch", "zf-1", "dev/x")
+
+    assert capsys.readouterr().err.count("no hive matching") == 1

@@ -36,7 +36,8 @@ import functools
 import importlib
 import os
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -484,7 +485,9 @@ def _naming_unupgraded_store(attempt):
             try:
                 from . import dolt_health
 
-                main = _work().worktree.locate(cfg, hive, ids.split(",")[0].strip())[1]
+                # Silent: a claim that failed on the hive itself has already said so.
+                with redirect_stderr(StringIO()):
+                    main = _work().worktree.locate(cfg, hive, ids.split(",")[0].strip())[1]
                 advice = dolt_health.store_upgrade_advice(main)
             except Exception:  # the claim's own failure is what must reach the user
                 advice = None

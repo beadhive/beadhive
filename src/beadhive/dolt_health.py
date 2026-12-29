@@ -78,6 +78,7 @@ import errno
 import json
 import os
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -721,7 +722,7 @@ def store_upgrade_advice(
         f"it until it is at v{bd_version.MIGRATED_STORE_SCHEMA}.\n"
         "  The upgrade is one way: bd 1.3.x cannot open the store afterwards.\n"
         f"  Push and back up first. bd {shown} cannot push this store: use bd 1.3.x for that.\n"
-        f"  Then run: bd -C {hive_dir} migrate schema\n"
+        f"  Then run: bd -C {shlex.quote(str(hive_dir))} migrate schema\n"
         "  If bd refuses because the store has a remote and no other machine uses it, "
         "add --force.\n"
         f"  Guide: {UPGRADE_GUIDE_URL}"

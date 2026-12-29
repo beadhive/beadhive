@@ -138,11 +138,22 @@ anything, and never call `gh` to make up a name.
 
 For one person with one machine and one bead store. If more than one machine uses the store, stop
 and follow [the full runbook](#bd-134--140--the-store-migration) instead: two copies upgraded
-separately cannot be merged again.
+separately cannot be merged again. If one shared server holds several of your stores, read
+[that section](#several-stores-on-one-shared-server) before you start.
 
 **The upgrade is one way.** bd 1.3.x cannot open an upgraded store. The only way back is to
 restore the copy from step 3, and everything written after that copy is lost. `bh` never upgrades
-a store by itself. Run the steps in your checkout, the folder that holds `.beads`.
+a store by itself.
+
+Run every step in one shell, in the main checkout of the repository (not in a git worktree, which
+holds only part of `.beads`). This command takes you there from any checkout or worktree:
+
+```sh
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+```
+
+An embedded store (made by a plain `bd init`) has no server: skip every `bd dolt start`,
+`bd dolt stop` and `bd sql` below, except in the first command of step 3, which works as it is.
 
 ### 1. Check
 
@@ -170,32 +181,40 @@ into its own folder and point `OLD_BD` at that file. Otherwise your `bd` is the 
 OLD_BD=bd                          # or: OLD_BD=/path/to/unpacked/bd
 "$OLD_BD" dolt commit -m 'before the bd 1.4 upgrade'    # "Nothing to commit." is fine
 "$OLD_BD" count                    # write the number down
+"$OLD_BD" list --limit 1           # and one bead you know
 "$OLD_BD" dolt remote list
 "$OLD_BD" dolt push                # skip if no remote is listed
 ```
 
-If there is no remote you can push to, the copy from step 3 is your only backup.
+If the push is rejected, stop here and sort that out first. With no remote at all, the copy from
+step 3 is your only backup.
 
 ### 3. Back up
 
-Stop the store's server, then copy the files into a new folder:
+The copy must be made with the server stopped. Ask bd where the data is, then stop the server:
+
+**A Dolt server that you run yourself** (a service or a container): skip `bd dolt start` and
+`bd dolt stop` in every step. Here, stop your server, set `DATA` to its data folder by hand in
+place of the first two commands below, and start it again after the copy.
 
 ```sh
+DATA=$({ bd dolt start || bd dolt status; } 2>&1 | sed -n 's/^ *Data: *//p')
 bd dolt stop
-BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
-mkdir "$BK"
-cp -a .beads "$BK/beads"
-grep shared-server .beads/config.yaml
+bd dolt status
 ```
 
-If the last command prints `shared-server: true`, the store's data is not in `.beads`. Copy it too:
+The last command must say `not running`, `not reachable` or `embedded`. If it says `running`, do
+not go on.
 
 ```sh
-cp -a ~/.beads/shared-server/dolt "$BK/shared-dolt"
+DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' .beads/metadata.json)
+BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
+mkdir "$BK" && cp -a .beads "$BK/beads" && cp -a "${DATA:?}" "$BK/data"
+test -d "$BK/data/$DB/.dolt" && echo "backup is complete" || echo "DO NOT GO ON: no database $DB"
 ```
 
-If a service of yours keeps the server running, stop the service before you copy. Keep the backup
-folder until you are sure of the upgrade, and note its path.
+Go on only after `backup is complete`. Keep that folder until you are sure of the upgrade, and
+note `BK` and `DATA`.
 
 ### 4. Upgrade
 
@@ -219,43 +238,77 @@ bd migrate schema
   bd migrate schema --force
   ```
 
-A shared server can hold several stores. Each one is upgraded on its own: run steps 2 to 5 in each
-checkout.
-
 ### 5. Verify
 
 ```sh
 bd sql 'SELECT MAX(version) FROM schema_migrations'    # 74
 bd count                                               # the number from step 2
+bd list --limit 1                                      # the bead from step 2
 bd dolt push                                           # skip if you have no remote
-bd migrate hooks --dry-run                             # shows what bd would change in git hooks
-bd hooks install                                       # refreshes bd's git hooks
 bh hive ready -v
 ```
 
 ### Way back
 
-This restores the copy from step 3. Writes made since are lost, and on a shared server that means
-writes to every store on it. Set `BK` to the folder from step 3 if the shell no longer has it.
+This restores the copy from step 3. Writes made since are lost. Use the same shell, or set `BK`
+and `DATA` again, and go to the main checkout. Stop the server (or your own service):
 
 ```sh
 bd dolt stop
+bd dolt status                     # must not say "running"
 mv .beads "${BK:?}/beads-upgraded" && cp -a "$BK/beads" .beads
+mv "${DATA:?}" "$BK/data-upgraded" && cp -a "$BK/data" "$DATA"
 ```
 
-For a store on the shared server, restore its data too:
+Then put bd 1.3.x first on `PATH` again (with Homebrew, use the unpacked release from step 2),
+and:
 
 ```sh
-mv ~/.beads/shared-server/dolt "${BK:?}/shared-dolt-upgraded" &&
-  cp -a "$BK/shared-dolt" ~/.beads/shared-server/dolt
+bd dolt start                      # or start your own service
+bd count                           # the number from step 2
 ```
-
-Then put bd 1.3.x first on `PATH` again (with Homebrew, use the unpacked release from step 2) and
-run `bd count`.
 
 If you pushed the upgraded store, the remote still holds it, and a `bd dolt pull` would upgrade you
 again. To overwrite the remote with the restored store, run `bd dolt push --force` with bd 1.3.x,
 before any pull.
+
+### Several stores on one shared server
+
+The stores share one data folder, so make **one** copy before the first upgrade and use only that
+one to go back. Going back takes every store back.
+
+1. Do steps 1 and 2 in the main checkout of every store.
+2. In one of them, set `DATA` and stop the server as in step 3. Then make the one copy, with the
+   main checkouts listed in `STORES`:
+
+   ```sh
+   STORES=(/path/to/first /path/to/second)
+   BK=~/bd-backup-$(date +%Y%m%d-%H%M%S)
+   mkdir "$BK" && cp -a "${DATA:?}" "$BK/data"
+   n=0
+   for s in "${STORES[@]}"; do
+     n=$((n+1))
+     DB=$(sed -n 's/.*"dolt_database": *"\([^"]*\)".*/\1/p' "$s/.beads/metadata.json")
+     cp -a "$s/.beads" "$BK/beads-$n" && test -d "$BK/data/$DB/.dolt" &&
+       echo "backup is complete: $s" || echo "DO NOT GO ON: $s"
+   done
+   ```
+
+3. Do steps 4 and 5 in each checkout.
+
+To go back, stop the server once, check it with `bd dolt status`, then:
+
+```sh
+n=0
+for s in "${STORES[@]}"; do
+  n=$((n+1))
+  mv "$s/.beads" "${BK:?}/upgraded-$n" && cp -a "$BK/beads-$n" "$s/.beads"
+done
+mv "${DATA:?}" "$BK/data-upgraded" && cp -a "$BK/data" "$DATA"
+```
+
+Put bd 1.3.x back, run `bd dolt start` once, then `bd count` in each checkout, and
+`bd dolt push --force` in each one you had pushed after its upgrade.
 
 ## bd 1.4.0 → 1.4.2 — a binary swap
 

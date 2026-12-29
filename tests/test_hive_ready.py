@@ -1369,3 +1369,42 @@ def test_dolt_remote_name_mismatch_is_a_required_failure(world, monkeypatch):
     line = _remote_line(world)
     assert (line.required, line.state) == (True, "missing")
     assert line.detail.startswith("name-mismatch")
+
+
+def _unupgraded_store(monkeypatch):
+    from beadhive import dolt_health
+
+    asked = []
+
+    def advise(root):
+        asked.append(root)
+        return "the store needs an upgrade"
+
+    monkeypatch.setattr(dolt_health, "store_upgrade_advice", advise)
+    return asked
+
+
+def test_bh_hive_ready_reads_the_store_for_an_upgrade(world, monkeypatch, capsys):
+    main = _make_ready(world)
+    asked = _unupgraded_store(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        hive_ready.run_check(cwd=main)
+
+    assert "the store needs an upgrade" in capsys.readouterr().out
+    assert len(asked) == 1
+
+
+def test_the_heartbeat_readiness_probe_never_reads_the_store_for_an_upgrade(world, monkeypatch):
+    """The heartbeat wants ``.ready`` alone; that read can take many seconds (bh-63drij)."""
+    from beadhive import bd, heartbeat_report
+
+    main = _make_ready(world)
+    asked = _unupgraded_store(monkeypatch)
+    pinged = SimpleNamespace(returncode=0, stdout='{"status": "ok"}')
+    monkeypatch.setattr(registry, "hive_dir", lambda _entry: main)
+    monkeypatch.setattr(bd, "routes", lambda _d: SimpleNamespace(database_ping=lambda **_k: pinged))
+    monkeypatch.chdir(main)
+
+    assert heartbeat_report.hive_ready({"prefix": "zf"}) is True
+    assert asked == []
