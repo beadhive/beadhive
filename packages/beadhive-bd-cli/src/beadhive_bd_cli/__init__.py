@@ -20,19 +20,72 @@ by name (``beadhive.bd_cli``) and supplies its own ``bd`` invocation seam as the
 
 from __future__ import annotations
 
-from . import coordination, reads
-from .lifecycle import CliIssues, CliLeases, CliStateReads
-from .planning import KICKOFF_REASON, RELEASE_HOLD_MARKER, CliMoleculeFiler, CliPlanningGates
-from .review import CliGateOperations, CliReviewSession, CliStateLabels, CliStateOperations
-from .routes import CliRoutes, github_pull_only_argv, github_repull_argv, public_snapshot_argv
-from .transport import (
-    BdResult,
-    BdTransport,
-    SubprocessBd,
-    err_line,
-    names_bead,
-    parse_json_tail,
-)
+import importlib
+from typing import TYPE_CHECKING, Any
+
+# Every name below is imported when first asked for (bh-lx768n): ``lifecycle``, ``planning`` and
+# ``routes`` bring in ``beadhive_core`` and with it the generated ``bd serve`` models, which a
+# caller of the gate or read routes does not need.
+if TYPE_CHECKING:
+    from . import coordination, reads
+    from .lifecycle import CliIssues, CliLeases, CliStateReads
+    from .planning import KICKOFF_REASON, RELEASE_HOLD_MARKER, CliMoleculeFiler, CliPlanningGates
+    from .review import CliGateOperations, CliReviewSession, CliStateLabels, CliStateOperations
+    from .routes import CliRoutes, github_pull_only_argv, github_repull_argv, public_snapshot_argv
+    from .transport import (
+        BdResult,
+        BdTransport,
+        SubprocessBd,
+        err_line,
+        names_bead,
+        parse_json_tail,
+    )
+
+_SUBMODULES = ("coordination", "reads")
+_EXPORTS = {
+    name: module
+    for module, names in {
+        "lifecycle": ("CliIssues", "CliLeases", "CliStateReads"),
+        "planning": (
+            "KICKOFF_REASON",
+            "RELEASE_HOLD_MARKER",
+            "CliMoleculeFiler",
+            "CliPlanningGates",
+        ),
+        "review": (
+            "CliGateOperations",
+            "CliReviewSession",
+            "CliStateLabels",
+            "CliStateOperations",
+        ),
+        "routes": (
+            "CliRoutes",
+            "github_pull_only_argv",
+            "github_repull_argv",
+            "public_snapshot_argv",
+        ),
+        "transport": (
+            "BdResult",
+            "BdTransport",
+            "SubprocessBd",
+            "err_line",
+            "names_bead",
+            "parse_json_tail",
+        ),
+    }.items()
+    for name in names
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SUBMODULES:
+        return importlib.import_module(f".{name}", __name__)
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value
+
 
 DISTRIBUTION = "beadhive-bd-cli"
 

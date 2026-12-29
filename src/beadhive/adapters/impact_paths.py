@@ -74,6 +74,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-bd-cli": (
         "tests/test_bd_cli.py",
         "tests/test_bd_cli_boundary.py",
+        "tests/test_bd_cli_lazy_imports.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_gate_lookup.py",
