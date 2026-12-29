@@ -8,8 +8,8 @@ receipt, the key checkouts, the remote runtime, and the three ledger calls ``pre
 
 | Case | Tests |
 |---|---|
-| Submit sends for a leaf bead; never for a child of an epic | ``test_submit_sends_*``,
-  ``test_submit_of_a_child_*`` |
+| Submit sends for a leaf bead; never for an epic or its child | ``test_submit_sends_*``,
+  ``test_submit_of_*`` |
 | A send that fails: submit stands | ``test_a_send_that_fails_*`` |
 | Off: nothing of it is called by any verb | ``test_off_*`` |
 | Bounce and abandon stop the bead's runs | ``test_bounce_and_abandon_*`` |
@@ -95,6 +95,26 @@ def test_submit_of_a_child_of_an_epic_sends_nothing(hive, fakebd, monkeypatch, t
     assert ahead.sent() == []
 
 
+def test_submit_of_an_epic_sends_nothing(hive, fakebd, monkeypatch, tmp_path):
+    """Its base is the integration branch too: only the tracker's type keeps it out."""
+    fakebd.seed("pd-12", title="epic", issue_type="epic")
+    _w._mol_branch(hive, "pd-12")
+    fakebd.seed("pd-12.1", title="t", parent="pd-12", issue_type="task")
+    work.claim(bead="pd-12.1", as_="", hive="myrepo")
+    _w._commit(_w._wt_of(hive, "pd-12.1"), "feat: child work")
+    work.submit(bead="pd-12.1", hive="myrepo")
+    fakebd.approve("pd-12.1")
+    _fw._merge("pd-12.1")
+    _w._git("checkout", "-q", "main", cwd=hive.main)
+    work.claim(bead="pd-12", as_="disp/one", hive="myrepo")
+    _fw._wire(monkeypatch, tmp_path)
+    ahead = _Ahead(monkeypatch)
+
+    work.submit(bead="pd-12", hive="myrepo")
+
+    assert ahead.sent() == []
+
+
 def test_a_send_that_fails_leaves_the_submit_standing(hive, fakebd, monkeypatch, tmp_path, capsys):
     _ready(hive, fakebd, "pd-3")
     _fw._wire(monkeypatch, tmp_path)
@@ -157,9 +177,12 @@ def test_the_merge_waits_before_the_slot_and_the_gate_knows(hive, fakebd, monkey
     seen: list[tuple[float, bool]] = []
     real = selective_validation._gate_router
 
+    routers: list = []
+
     def gate_router(*a, **k):
         seen.append(selective_validation._MERGE_WAITED.get())
-        return real(*a, **k)
+        routers.append(real(*a, **k))
+        return routers[-1]
 
     monkeypatch.setattr(selective_validation, "_gate_router", gate_router)
 
@@ -168,6 +191,7 @@ def test_the_merge_waits_before_the_slot_and_the_gate_knows(hive, fakebd, monkey
     kinds = [call[0] for call in ahead.calls]
     assert kinds.index("waited") < kinds.index("slot") and "collect" in kinds[: kinds.index("slot")]
     assert seen and set(seen) == {(7.0, False)}
+    assert routers and all(router.waited == 7.0 for router in routers)
 
 
 def _timed(ahead, real):
