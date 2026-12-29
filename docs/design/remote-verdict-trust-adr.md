@@ -3420,6 +3420,7 @@ integration branch. A host setting may require a local run of the remote keys on
   branch before it is published.
 - An older `bh` refuses `finish` in `accept_at` and `shadow_at`, and the unknown
   `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24.
+
 ### Who reads proof (`bh-cm0sa6`)
 
 Every place that decides whether a key is already proven, what it reads, and whether it should
