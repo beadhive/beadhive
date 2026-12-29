@@ -117,8 +117,10 @@ History that cannot be read shares nothing, and the line names the file. A broke
 advisory record affects its own tree and key; delete or repair it to share again. A broken run
 manifest affects every key of the hive until it is older than `work.ledger_ttl`.
 
-Publish the setting only once every host runs a release that knows it: an older `bh` refuses the
-unknown key.
+The key needs readers on 0.54.24 or newer, because an older `bh` refuses the unknown key.
+`bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
+release; it cannot see the version of every host, so upgrade them all first (see
+[CONFIGURATION.md](CONFIGURATION.md), live-reader preflight).
 
 ## `bh doctor`
 

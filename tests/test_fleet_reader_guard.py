@@ -725,3 +725,16 @@ def test_a_reader_below_the_remote_red_floor_is_refused(monkeypatch, dotted, val
     assert "frame f1 on 0.54.5" in refusal
     monkeypatch.setattr(guard, "fleet_readers", lambda: [("frame f1", "0.54.6")])
     assert guard.preflight(dotted, value) == (None, [])
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_trust_entrys_share_key_needs_readers_that_know_it(monkeypatch, value):
+    """bh-fy971z: ``share`` is new after 0.54.23, so either value of it is floored."""
+    key = "work.validation_trust.gh-actions.share"
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.23"), ("frame f2", "0.54.24")])
+    refusal, _ = guard.preflight(key, value)
+    assert refusal is not None and "work.validation_trust.*.share" in refusal
+    assert "0.54.24 or newer" in refusal and "frame f1 on 0.54.23" in refusal
+    assert "frame f2" not in refusal
+    whole, _ = guard.preflight("work.validation_trust", {"gh-actions": {"share": value}})
+    assert whole == refusal

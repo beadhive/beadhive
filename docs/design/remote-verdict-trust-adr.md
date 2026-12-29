@@ -3377,10 +3377,12 @@ integration branch. A host setting may require a local run of the remote keys on
 - So that a gate's red under `on_remote_red: local` is seen, a gate of a sharing entry stores the
   shard records of a key with a shard that did not pass in the advisory store (RR.7 stores none).
   That store keeps one record per tree, key and shard, so a later advisory ingest of the same
-  shard replaces the red.
+  shard replaces the red. A later advisory ingest of the tree and key with a different shard
+  count also removes it.
 - Unreadable history shares nothing and is named. A trust report or advisory record that cannot
   be read bars its own tree and key. A run manifest that cannot be read may be any tree's, so it
   bars every shared result of the hive while it is younger than `work.ledger_ttl`.
 - Only records in this host's attested store are read.
-- An older `bh` refuses the unknown `share` key. Set it only once every host runs a release that
-  knows it.
+- An older `bh` refuses the unknown `share` key, so the fleet reader guard floors it at 0.54.24:
+  `bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
+  release. It does not see every host's version, so upgrade them all first.
