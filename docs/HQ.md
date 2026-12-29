@@ -391,18 +391,28 @@ the restore again. Where HQ's store does not open, see the next section.
 
 ### Rebuild an HQ that does not open
 
-**Do not rebuild a healthy HQ.** Read the reason `bh hq restore` printed. It is **not** a damaged
-store when it is one of these:
+**Do not rebuild a healthy HQ.** Read the reason `bh hq restore` printed and go down this list.
+The server log is `dolt-server.log` in the shared server directory (`$BEADS_SHARED_SERVER_DIR`,
+else `~/.beads/shared-server`).
 
-- **Login or password** (`Access denied`): fix the credentials this host gives the server.
-- **bd version or schema mismatch** (the reason names a `schema` or a version): compare
-  `bd version` with the bd that last wrote HQ, and use that one ([UPGRADING.md](UPGRADING.md)).
-- **Wrong port or another server**: `bd dolt status` in the HQ directory shows the host and port it
-  reaches; compare them with your Dolt server's.
-- **Server down or not answering**: `bd dolt status` says so. Start it (`bd dolt start`, or your
-  service manager) and try again. Rebuild only if it will not start and its log
-  (`dolt-server.log` in the shared server directory) names HQ's database.
-- **A lock** (the reason names a `lock`): another process holds the store; let it finish or stop it.
+- **Login or password.** The reason says `Access denied`. Fix the credentials this host gives the
+  server.
+- **bd version or schema.** The reason names a `schema` or a version. Run `bd version` and use the
+  bd that last wrote HQ ([UPGRADING.md](UPGRADING.md)).
+- **A lock.** The server does not start and its log says `is locked by another dolt process`. Stop
+  that process. This is not damage, although the reason `bh` prints does not mention a lock.
+- **Server down or not answering.** `bd dolt status` says it is not reachable. Start it
+  (`bd dolt start`, or your service manager) and try again. If it does not start, read the log:
+  rebuild only if it reports HQ's database as damaged (`corrupt manifest`, or other corrupt,
+  missing or unreadable files), not as locked.
+- **Wrong port or another server.** The reason says `database "hq" not found on Dolt server at`
+  an address. A damaged store gives the same words, so compare that port with your Dolt server's.
+  If they differ, point `bd` at your server.
+- **A hint to run `bd init`** (bd 1.3.4 can print `Use bd init only when creating a brand-new
+  project`). Do not run `bd init` for this. Go through the items above.
+
+Rebuild only when none of these explains it: your own server answers and HQ still does not open,
+or it will not start and its log reports HQ's database as damaged.
 
 **What a rebuild loses:** HQ goes back to the backup. Beads and edits made after it stay only in
 the folders you move aside in step 2.
