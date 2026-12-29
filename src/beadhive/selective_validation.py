@@ -1263,7 +1263,8 @@ class _LocalReds:
         # The scan skips what it cannot parse; find those directories.
         seen = {run.get("run_id") for run in runs}
         try:
-            names = sorted(path.name for path in store.runs_dir.iterdir() if path.is_dir())
+            with os.scandir(store.runs_dir) as found:
+                names = sorted(entry.name for entry in found if entry.is_dir())
         except FileNotFoundError:
             names = []
         for name in names:
