@@ -63,7 +63,8 @@ def child_environment(environ: Mapping[str, str]) -> dict[str, str]:
 def _applicable() -> bool:
     """Whether this host has an entry to keep young: an SQL-route HQ in trusted mode, the
     cross-process cache on, and no elected-tenure cache (which serves reads without one)."""
-    from . import config, config_store, hq_tenure_cache
+    from . import config_store, hq_tenure_cache
+    from .config_consumer_ports import daemon_settings as config
     from .hq_port import configured_route
 
     try:
