@@ -27,6 +27,8 @@ pytestmark = pytest.mark.reads_repo(
         "tests/harness/**",
         "tests/oracle/*.json",
         "tests/oracle/*.md",
+        "docs/design/attest-catalog-snapshot-v1.json",
+        "src/beadhive/**",
     ]
 )
 
@@ -72,12 +74,12 @@ _OPS = f"{_SRC}native/ops/"
         # A parity binary's own test file, or native_bd's support module.
         (["crates/beadhive/tests/native_config_write.rs"], {"native_config_write"}),
         (["crates/beadhive/tests/support/mod.rs"], {"native_bd"}),
-        # The payload's side of config and bd parity.
-        (
-            ["src/beadhive/config_edit.py"],
-            {"native_config_write", "native_config_parity", "native_bd"},
-        ),
-        (["src/beadhive/bd_passthrough.py"], {"native_bd"}),
+        # The payload's side: config and dispatch reach all four (the replay's delegated cases
+        # too); the passthrough reaches the replay and native_bd.
+        (["src/beadhive/config_edit.py"], set(PARITY)),
+        (["src/beadhive/cli_fastpath.py"], set(PARITY)),
+        (["src/beadhive/bd_passthrough_cli.py"], {"native_replay", "native_bd"}),
+        (["src/beadhive/bd.py"], {"native_replay", "native_bd"}),
         # Inert: a non-parity test binary, a #[cfg(test)] module, the generator crate, docs.
         (["crates/beadhive/tests/wire_conformance.rs"], set()),
         ([f"{_SRC}runtime/tests.rs"], set()),
@@ -508,6 +510,75 @@ def test_the_inert_fixtures_and_support_are_read_by_no_parity_binary() -> None:
     assert not any("harness" in path.read_text(encoding="utf-8") for path in others)
     manifest = (_CRATE / "Cargo.toml").read_text(encoding="utf-8")
     assert not re.search(r"^bd-api-v0-client-gen\s*=", manifest, re.MULTILINE)
+
+
+# --- the rust key's selectors and the parity inputs are one list (bh-ob7h48) --------------
+
+#: The ``rust`` key's selectors as published before bh-ob7h48. The snapshot may still hold them
+#: until the operator publishes ``KEY_SELECTORS``; drop this once it is regenerated.
+_PUBLISHED_BEFORE = (
+    "crates/*",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rustfmt*.toml",
+    "deny.toml",
+    ".cargo/*",
+    ".mise.toml",
+    "scripts/rust-*",
+    "docs/schemas/wire/*",
+)
+#: One file of each kind a parity test reads and the old selectors missed.
+_READ_BY_PARITY = (
+    "src/beadhive/config.py",
+    "src/beadhive/modules/config/contracts.py",
+    "src/beadhive/bd_passthrough_cli.py",
+    "src/beadhive/bd.py",
+    "src/beadhive/cli_fastpath.py",
+    "tests/harness/oracle_runner.py",
+    "tests/harness/beads.py",
+    "tests/oracle/native-owned.json",
+    "scripts/isolation.py",
+)
+_SNAPSHOT = "docs/design/attest-catalog-snapshot-v1.json"
+
+
+def _key_affected(path: str, selectors) -> bool:
+    return any(subset.matches_path(path, pattern) for pattern in selectors)
+
+
+@pytest.mark.parametrize("path", _READ_BY_PARITY)
+def test_a_file_a_parity_test_reads_makes_the_rust_key_affected(path) -> None:
+    assert (ROOT / path).is_file(), path
+    assert not _key_affected(path, _PUBLISHED_BEFORE)  # the bug: an old result was reused
+    assert _key_affected(path, subset.KEY_SELECTORS)
+
+
+def test_a_python_change_outside_the_list_still_reuses_the_rust_result() -> None:
+    for path in ("src/beadhive/work.py", "src/beadhive/worktree.py", "tests/harness/hive.py"):
+        assert (ROOT / path).is_file(), path
+        assert not _key_affected(path, subset.KEY_SELECTORS), path
+
+
+def test_the_key_selects_every_parity_input_and_all_it_selected_before() -> None:
+    for name, binary in subset.PARITY.items():
+        for pattern in binary.inputs:
+            # A pattern is a path to fnmatch: a selector covering the pattern covers its matches.
+            assert _key_affected(pattern, subset.KEY_SELECTORS), f"{name}: {pattern}"
+    for pattern in _PUBLISHED_BEFORE:
+        assert _key_affected(pattern, subset.KEY_SELECTORS), pattern
+
+
+@pytest.mark.reads_repo(paths=[_SNAPSHOT])
+def test_the_published_rust_selectors_are_the_parity_inputs_or_await_publication() -> None:
+    document = json.loads((ROOT / _SNAPSHOT).read_text(encoding="utf-8"))
+    rust = next(key for key in document["attest"]["keys"] if key["name"] == "rust")
+    published = tuple(rust["selectors"]["paths"].split())
+
+    assert published in (subset.KEY_SELECTORS, _PUBLISHED_BEFORE), (
+        "the rust key and scripts/rust-check-subset.py differ: the operator publishes "
+        "KEY_SELECTORS, then scripts/generate_attest_catalog_snapshot.py --write"
+    )
 
 
 def test_the_justfile_subset_recipe_runs_this_script_with_its_base() -> None:
