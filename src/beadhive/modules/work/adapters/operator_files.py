@@ -72,16 +72,24 @@ def operator_file_issue(
     listed = [git("ls-files", *options, "--directory", "-z") for options in listings]
     if any(result.returncode != 0 for result in listed):
         return f"cannot inspect operator files in {main}"
-    # A tracked file or link that is now a folder: neither listing above names what the folder
-    # holds, so it is asked for by name.
-    deleted = git("diff-files", "--name-only", "--diff-filter=DT", "-z")  # T: now a repository
-    if deleted.returncode != 0:
+    # A file or link of `base` that is now a folder: neither listing above names what the folder
+    # holds, so it is asked for by name. Against `base`, not the index: a checkout writes the
+    # files of `base`, whatever has been staged since.
+    changed = git("diff-index", "--name-only", "--no-renames", "--diff-filter=DT", "-z", base)
+    if changed.returncode != 0:
         return f"cannot inspect operator files in {main}"
     replaced = [
         path
-        for path in (deleted.stdout or "").split("\0")
+        for path in (changed.stdout or "").split("\0")
         if path and (main / path).is_dir() and not (main / path).is_symlink()
     ]
+    if replaced:
+        of_base = git("ls-tree", "-r", "-z", base)
+        if of_base.returncode != 0:
+            return f"cannot inspect operator files in {main}"
+        # the folder of a submodule is its checkout, not something in its place
+        kept = submodules(of_base.stdout or "")
+        replaced = [path for path in replaced if path not in kept]
     if not replaced and not any((result.stdout or "").strip("\0") for result in listed):
         return ""
 

@@ -330,6 +330,87 @@ def test_a_retire_snapshot_refuses_over_a_repository_in_place_of_a_tracked_path(
     assert (nested / "work.txt").read_text() == MINE
 
 
+def _own_repository(at):
+    at.mkdir(parents=True)
+    _git("init", "-q", cwd=at)
+    _git("config", "user.email", "n@example.com", cwd=at)
+    _git("config", "user.name", "n", cwd=at)
+    _commit(at, "work.txt", MINE)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "below"),
+    [
+        (("rm", "-q", "--cached", "data"), None, ""),
+        (("rm", "-q", "data"), None, ""),
+        (("rm", "-q", "--cached", "data"), None, "deep"),
+        (("rm", "-q", "data"), None, "deep"),
+        (None, "add", ""),
+        (None, "add, then edit", "deep"),
+        (("mv", "data", "moved"), None, ""),
+    ],
+    ids=["rm-cached", "rm", "rm-cached-deep", "rm-deep", "added", "added-deep-edit", "mv"],
+)
+def test_a_retire_snapshot_refuses_over_a_repository_once_the_index_knows(
+    tmp_path, monkeypatch, before, after, below
+):
+    """The switch back writes the files of ``HEAD``, whatever has been staged since."""
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    _commit(repo, "data", "tracked")
+    if before:
+        _git(*before, cwd=repo)
+    (repo / "data").unlink(missing_ok=True)
+    nested = repo / "data" / below
+    _own_repository(nested)
+    if after:
+        _git("add", "-A", cwd=repo)
+    if after == "add, then edit":
+        (nested / "later.txt").write_text(MINE)
+
+    with pytest.raises(RuntimeError, match="cannot snapshot.*: data"):
+        safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (nested / "work.txt").read_text() == MINE
+    assert _gitout("branch", "--list", "wip/x", cwd=repo) == ""
+
+
+def test_a_retire_snapshot_is_not_stopped_by_a_submodule_dropped_from_the_index(
+    tmp_path, monkeypatch
+):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    library = tmp_path / "library"
+    _own_repository(library)
+    _git(
+        "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "sub", cwd=repo
+    )
+    _git("commit", "-qm", "feat: sub", cwd=repo)
+    _git("rm", "-q", "--cached", "sub", cwd=repo)
+    (repo / "wip.txt").write_text("wip")
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert (repo / "sub/work.txt").read_text() == MINE
+
+
+def test_a_retire_snapshot_of_staged_and_unstaged_work_goes_on(tmp_path, monkeypatch):
+    _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    for name in ("gone.txt", "old.txt", "dir/inner.txt", "edited.txt"):
+        _commit(repo, name, f"{name}\n")
+    _plant(repo, repo, ".venv/lib/a.py", ignore=".venv/")
+    _git("rm", "-q", "gone.txt", cwd=repo)
+    _git("mv", "old.txt", "new.txt", cwd=repo)
+    (repo / "dir/inner.txt").unlink()
+    (repo / "dir").rmdir()
+    (repo / "dir").write_text("now a file")
+    (repo / "edited.txt").write_text("wip")
+
+    safety._snapshot_dirty_branch(str(repo), "main", "wip/x", False, False)
+
+    assert _gitout("show", "wip/x:dir", cwd=repo) == "now a file"
+    assert _gitout("show", "wip/x:edited.txt", cwd=repo) == "wip"
+    assert (repo / ".venv/lib/a.py").read_text() == MINE
+
+
 def test_a_retire_snapshot_takes_a_file_that_is_not_ignored(tmp_path, monkeypatch):
     """``add -A`` commits it, so the switch back loses nothing: no reason to refuse."""
     _cfg, _entry, repo = _ensure_hive(tmp_path, monkeypatch)
