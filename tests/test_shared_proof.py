@@ -148,7 +148,7 @@ class Gate:
         validation_ledger.record(self.entry, rev, cmd, rc, cfg=self.cfg())
 
     def run(
-        self, base: str, head: str, cfg=None, *, phase="check", target=BEAD, candidate=None
+        self, base: str, head: str, cfg=None, *, phase="check", target=BEAD, candidate=None, **more
     ) -> tuple[list[str], str]:
         """One gate; what it ran and everything it said."""
         cfg = cfg if cfg is not None else self.cfg()
@@ -183,6 +183,7 @@ class Gate:
             phase=phase,
             target_ref=target,
             candidate=candidate,
+            **more,
         )
         assert rc == 0
         out = self.capsys.readouterr()

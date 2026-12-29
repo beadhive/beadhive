@@ -2323,6 +2323,10 @@ def _run(
             repo_path or str(registry.hive_dir(entry)), head_rev, str(name), candidate
         )
     candidate = _unless_in_flight(entry, cfg, candidate)
+    if lands_bead:  # with finish listed nowhere this is today's merge, byte for byte
+        from .bootstrap.attested_validation import may_accept_at
+
+        lands_bead = may_accept_at(cfg, "finish")
     attest = config.attest_config(cfg, entry)
     keys = attest_keys(attest)
     if not keys:
