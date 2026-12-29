@@ -13,6 +13,45 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.23 (2026-12-29)
+
+### Feat
+
+- **release**: run rust once on the release tree after a push (bh-mv65ha)
+
+### Fix
+
+- **safety**: leave submodules as they are when undoing or switching (bh-mq1elp)
+- **safety**: check what the snapshot's switch back writes by one rule (bh-mq1elp)
+- **safety**: ask what HEAD would write, not the index (bh-mq1elp)
+- **safety**: list leftovers by file and keep replaced folders (bh-mq1elp)
+- **safety**: keep what an abort or cleanup would delete (bh-mq1elp)
+- **safety**: do not let git write over an ignored file (bh-mq1elp)
+- **hq**: keep the password off the screen in the hq advice (bh-h1gt9d)
+- **hq**: close the review gaps on a refused hq read (bh-h1gt9d)
+- **hq**: keep a failed hq login off the tenure cache (bh-h1gt9d)
+- **hq**: leave the diagnosis of a failed snapshot to the reader
+- **hq**: print the rebuild only for a store a running server cannot open
+- **hq**: print recovery commands that work after a restore or prune (bh-hpe1z1)
+- **hq**: keep a copy before hq restore overwrites and hq prune deletes (bh-hpe1z1)
+- **release**: keep landed commits in the printed way back
+- **release**: do not reset over work the release did not make (bh-b7ezr8)
+- **validation**: select the rust key for the Python its parity tests read (bh-ob7h48)
+- **onboard**: never advise committing credentials or delete a racing run's copy
+- **onboard**: close the second review's gaps in keeping the user's files
+- **onboard**: do not refuse over a server bd started during the preflight
+- **onboard**: read .beads and index names whatever bytes they hold
+- **onboard**: keep what the review found onboarding could still lose
+- **onboard**: keep every file that could be saved still saveable
+- **onboard**: never delete or empty files the user already had
+- **release**: run the rust key outside the venv by hand too (bh-mv65ha)
+- **release**: make the rust run restartable and answerable (bh-mv65ha)
+
+### Perf
+
+- **work**: import the bd routes on demand and kill an abandoned early read (bh-lx768n)
+- **work**: load less for work show and read its gates alongside (bh-1a2rcn)
+
 ## v0.54.22 (2026-12-29)
 
 ### Feat
