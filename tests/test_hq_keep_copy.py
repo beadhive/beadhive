@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import backup, dolt_health, hq, hq_restore, native_backup
+from beadhive import backup, engine, hq, hq_restore, native_backup
 
 # ---- hq restore, native level ---------------------------------------------------------------
 
@@ -93,8 +93,8 @@ def test_a_failed_snapshot_overwrites_nothing_and_says_so(native):
     assert not out.ok
     assert "restore" not in native.calls
     text = "\n".join(out.actions)
-    assert "nothing was overwritten: JSONL export failed: disk full" in text
-    assert "fix the reason above" in text and "bd -C" not in text
+    assert "JSONL export failed: disk full\nnothing was changed" in text
+    assert "solve that reason" in text and "bd -C" not in text
 
 
 def test_a_store_being_written_to_is_never_answered_with_an_overwrite(native):
@@ -105,35 +105,22 @@ def test_a_store_being_written_to_is_never_answered_with_an_overwrite(native):
     text = "\n".join(_restore(native, dry_run=False, confirm=True).actions)
 
     assert "something is writing to HQ: stop it, then run this restore again" in text
-    assert "bd -C" not in text and "rebuild" not in text
+    assert "bd -C" not in text and "rebuild" not in text.lower()
     assert "restore" not in native.calls
 
 
-@pytest.mark.parametrize(
-    ("opens", "answers", "rebuild"),
-    [(False, True, True), (False, False, False), (True, True, False), (True, False, False)],
-)
-def test_the_rebuild_is_printed_only_for_a_store_an_answering_server_cannot_open(
-    native, monkeypatch, opens, answers, rebuild
-):
-    native.result.ok, native.result.errors = False, ["registry unreadable: remotes: exit 1"]
-    native.chosen.jsonl = native.chosen.directory / "issues.jsonl"
-    if not opens:
+def test_a_failed_snapshot_prints_the_reason_and_only_points_at_the_rebuild(native):
+    native.result.ok, native.result.errors = False, ["registry unreadable: remotes: denied"]
 
-        def refuse(self, cwd, sql):
-            raise RuntimeError("database not found")
+    lines = _restore(native, dry_run=False, confirm=True).actions
 
-        monkeypatch.setattr(_Engine, "query_rows", refuse)
-    monkeypatch.setattr(
-        dolt_health, "probe_shared_server", lambda: SimpleNamespace(reachable=answers)
+    failed = lines.index(
+        "✗ pre-restore snapshot of the live store failed: registry unreadable: remotes: denied"
     )
-
-    text = "\n".join(_restore(native, dry_run=False, confirm=True).actions)
-
-    again = f"bh hq restore --from {native.chosen.directory}"
-    assert (f"{again} --level jsonl --confirm" in text) is rebuild, text
-    assert (f"move aside {native.live / '.beads'}" in text) is rebuild
-    assert ("no Dolt server answers" in text) is (not opens and not answers)
+    changed, solve, pointer = lines[failed + 1 :]
+    assert changed == "nothing was changed" and "run this restore again" in solve
+    assert "docs/HQ.md#rebuild-an-hq-that-does-not-open" in pointer
+    assert not any("move" in line or "--level jsonl" in line for line in lines[failed:])
 
 
 def test_the_snapshot_folder_is_private_before_anything_is_written(tmp_path, monkeypatch):
@@ -299,3 +286,12 @@ def test_the_prune_preview_names_every_bead_and_where_the_copy_goes(pruning, cap
     assert "Would delete: zz-d1, zz-d10" in out
     assert f"pruned-*.jsonl file in {backup.hq_root()}" in out
     assert pruning.deleted == [] and _copies() == []
+
+
+def test_bds_reason_on_stdout_is_not_reduced_to_an_exit_code(tmp_path, monkeypatch):
+    """``bd sql --json`` reports a stopped server on stdout; "exit 1" tells a person nothing."""
+    said = SimpleNamespace(returncode=1, stdout='{\n  "error": "server unreachable"\n}', stderr="")
+    bd_engine = engine.BdEngine()
+    monkeypatch.setattr(bd_engine, "invoke", lambda *a, **kw: said)
+
+    assert bd_engine.read_registry(tmp_path).error == "remotes: server unreachable"

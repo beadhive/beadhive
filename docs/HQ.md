@@ -391,16 +391,25 @@ the restore again. Where HQ's store does not open, see the next section.
 
 ### Rebuild an HQ that does not open
 
-A stopped Dolt server looks the same as a broken store, and the rebuild throws HQ back to the
-backup. So first **start the server and try again** (`bd dolt start` in a hive directory, or your
-service manager). Rebuild only if one of these is true:
+**Do not rebuild a healthy HQ.** Read the reason `bh hq restore` printed. It is **not** a damaged
+store when it is one of these:
 
-- the server answers, and `bh hq bd list` still fails;
-- the server will not start, and its log (`dolt-server.log` in the shared server directory) names
-  HQ's database.
+- **Login or password** (`Access denied`): fix the credentials this host gives the server.
+- **bd version or schema mismatch** (the reason names a `schema` or a version): compare
+  `bd version` with the bd that last wrote HQ, and use that one ([UPGRADING.md](UPGRADING.md)).
+- **Wrong port or another server**: `bd dolt status` in the HQ directory shows the host and port it
+  reaches; compare them with your Dolt server's.
+- **Server down or not answering**: `bd dolt status` says so. Start it (`bd dolt start`, or your
+  service manager) and try again. Rebuild only if it will not start and its log
+  (`dolt-server.log` in the shared server directory) names HQ's database.
+- **A lock** (the reason names a `lock`): another process holds the store; let it finish or stop it.
 
-`bd backup restore --force` cannot open such a store either, and `bh hq init` does nothing for a
-registered HQ. You need the backup set, the directory under `$BH_HOME/backups/hq/`.
+**What a rebuild loses:** HQ goes back to the backup. Beads and edits made after it stay only in
+the folders you move aside in step 2.
+
+You need the backup set, the directory under `$BH_HOME/backups/hq/`. Check that it holds
+`issues.jsonl` before you move anything. `bd backup restore --force` cannot open a damaged store,
+and `bh hq init` does nothing for a registered HQ.
 
 1. Stop the Dolt server. Every hive on it is unavailable until step 3. One bd started:
    `bd dolt stop` in a hive directory or in HQ's. One run by a service: stop it with its manager.

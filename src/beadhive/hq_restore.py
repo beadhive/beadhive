@@ -350,57 +350,31 @@ def _snapshot_live(cfg: dict, hq_dir: Path, backup: BackupSet, out: RestoreResul
         owner_only=True,  # it holds HQ's bead text and real remote URLs
     )
     if not shot.ok:
-        out.actions.append(
-            "✗ pre-restore snapshot of the live store failed; nothing was overwritten: "
-            + "; ".join(shot.errors)
-        )
-        if shot.source_moved:
-            out.actions.append("something is writing to HQ: stop it, then run this restore again")
-        else:
-            out.actions.extend(_cannot_snapshot_advice(cfg, hq_dir, backup))
+        out.actions.extend(_failed_snapshot_lines(shot))
         return False, shot
     out.actions.append(f"✓ pre-restore snapshot of the live store: {shot.set_dir}")
     return True, shot
 
 
-def _cannot_snapshot_advice(cfg: dict, hq_dir: Path, backup: BackupSet) -> list[str]:
-    """What to do when the live store cannot be copied. ``bd backup restore --force`` does not
-    open a broken store either, and ``hq init`` is a no-op on a registered HQ: the way back is a
-    new store from the JSONL level, then this level over it.
+_REBUILD_DOCS = (
+    'docs/HQ.md, "Rebuild an HQ that does not open": '
+    "https://github.com/beadhive/beadhive/blob/main/docs/HQ.md#rebuild-an-hq-that-does-not-open"
+)
 
-    A stopped server looks like a broken store, and the rebuild throws HQ back to the backup, so
-    the steps are printed only when the server answers and HQ's store does not open."""
-    from . import dolt_health
 
-    lines = ["fix the reason above and run this restore again"]
-    # The query goes first: bd may start a stopped server for it.
-    if backup.jsonl is None or _project_id(cfg, hq_dir) is not None:
-        return lines
-    docs = 'docs/HQ.md, "Rebuild an HQ that does not open"'
-    if store_locator.is_embedded_mode(hq_dir):
-        return [*lines, f"if HQ's store still does not open, see {docs}"]
-    if not dolt_health.probe_shared_server().reachable:
-        host, port = dolt_health.server_endpoint()
-        return [
-            f"no Dolt server answers at {host}:{port}. That does not mean HQ's store is broken:",
-            "start the server and run this restore again",
-            f"only if it will not start and its log names HQ's database, see {docs}",
-        ]
-    bh = config.BINARY_ALIAS
-    again = f"{bh} hq restore --from {shlex.quote(str(backup.directory))}"
-    database = store_locator.server_database(hq_dir, registry.HQ_PREFIX) or registry.HQ_PREFIX
+def _failed_snapshot_lines(shot) -> list[str]:
+    """What a person is told when the live store could not be copied. bd's texts do not tell a
+    damaged store from a healthy one it refuses, so nothing is diagnosed here."""
+    lines = [
+        "✗ pre-restore snapshot of the live store failed: " + "; ".join(shot.errors),
+        "nothing was changed",
+    ]
+    if shot.source_moved:
+        return [*lines, "something is writing to HQ: stop it, then run this restore again"]
     return [
         *lines,
-        "the Dolt server answers but HQ's store does not open. To rebuild it from this set",
-        f"({docs}):",
-        "  1. stop the Dolt server; every hive on it is unavailable until step 3. One bd started:",
-        f"     bd -C {shlex.quote(str(hq_dir))} dolt stop (a service: stop it with its manager)",
-        "     run no other bh or bd command before step 3",
-        f"  2. move aside {hq_dir / '.beads'}",
-        f"     and {store_locator.server_store_dir() / database}",
-        "  3. start the server if a service runs it (else the next command does), then run:",
-        f"     {again} --level jsonl --confirm",
-        f"  4. {again} --confirm",
+        "solve that reason, then run this restore again (if something is writing to HQ, stop it)",
+        f"only when HQ's store is really damaged, see {_REBUILD_DOCS}",
     ]
 
 
