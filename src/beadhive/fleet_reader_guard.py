@@ -130,7 +130,12 @@ NAMED_ENTRY_MAPS: tuple[str, ...] = ("work.validation_trust",)
 #: schema against a pinned v0.44.4 copy and fails when one is missing).
 VALUE_MIN_READER: dict[str, dict[str | None, str]] = {
     "hq.admission_policy": {"open": "0.45.0", None: "0.45.0"},
-    # ``finish`` as a member of a trust entry's columns (trust ADR Amendment PE.4).
+}
+
+#: The same for a NEW MEMBER of an existing LIST value, by dotted key then member: the schema
+#: types these as string lists, so only the reader's own validator refuses an unknown member.
+LIST_MEMBER_MIN_READER: dict[str, dict[str, str]] = {
+    # ``finish`` as a column of a trust entry (trust ADR Amendment PE.4).
     "work.validation_trust.*.accept_at": {"finish": "0.54.24"},
     "work.validation_trust.*.shadow_at": {"finish": "0.54.24"},
 }
@@ -221,11 +226,11 @@ def minimum_for(key: str) -> str | None:
 
 
 def value_minimum_for(key: str, value) -> str | None:
-    """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any.
-    A list takes the highest floor among its members."""
+    """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any;
+    for a list, the highest floor of its members (:data:`LIST_MEMBER_MIN_READER`)."""
     if isinstance(value, list):
-        floors = [value_minimum_for(key, item) for item in value if isinstance(item, str)]
-        found = [floor for floor in floors if floor]
+        members = LIST_MEMBER_MIN_READER.get(generic_key(key), {})
+        found = [members[item] for item in value if isinstance(item, str) and item in members]
         return max(found, key=_release_order) if found else None
     if value is not None and not isinstance(value, str):
         return None  # a mapping, number or bool: no recorded floor
@@ -455,11 +460,7 @@ def preflight(
         elif not exists(key):
             # A key with value floors has existed for older readers (``hq.admission_policy``
             # since 0.21.0): only its floored values are new to them.
-            if (
-                floor is not None
-                or not _has_value_floor(_schema_key(key))
-                or minimum_for(_schema_key(key)) is not None
-            ):
+            if floor is not None or not _has_value_floor(_schema_key(key)):
                 new.append((key, leaf, floor))
         elif floor is not None and (current is None or current(key) != leaf):
             new.append((key, leaf, floor))

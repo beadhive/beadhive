@@ -3356,12 +3356,15 @@ integration branch. A host setting may require a local run of the remote keys on
 ### What is built, and by which bead
 
 - **Step 1** (PE.1 to PE.3, and `share` in PE.7): built by `bh-fy971z`.
-- **Not built yet.** `finish` in `accept_at` (PE.4): built by `bh-op1a3u`. Runs sent at `submit`
-  for the predicted merge tree (PE.4): built by `bh-l7z0dv`. The local run of the remote keys at
+- **Step 2a** (`finish` in `accept_at`, PE.4, for the merge of one bead): built by `bh-op1a3u`.
+  No published config names `finish`, and none may before the PE.5 bar is met and the operator
+  says so.
+- **Not built yet.** Runs sent at `submit` for the predicted merge tree (PE.4): built by
+  `bh-l7z0dv`. The local run of the remote keys at
   release (PE.6): built by `bh-wzlj6i`. The readers that ask the local ledger only (the release
   predicate, the pre-push hook, `bh release await`): built by `bh-cm0sa6`. The report of the
-  PE.5 pairs: built by `bh-5la01g`. Until then `finish`, `union`, `postland`, `molecule`,
-  `finish-exact` and `release-exact` read as before.
+  PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact` and
+  `release-exact` read as before, and so does every gate at `finish` but the merge of one bead.
 
 ### Step 1 as built
 
@@ -3386,3 +3389,30 @@ integration branch. A host setting may require a local run of the remote keys on
 - An older `bh` refuses the unknown `share` key, so the fleet reader guard floors it at 0.54.24:
   `bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
   release. It does not see every host's version, so upgrade them all first.
+
+### Step 2a as built
+
+- **One caller.** `finish` is also the column of epic finishes, the `push-main` hook, the release's
+  own runs, unions and any unknown target. So listing it accepts nothing by itself: the merge of
+  one bead onto the integration branch passes an explicit mark to the evaluator, and every gate
+  without it counts, reads and sends nothing at `finish`. A shared land, `work.landing: pr` and
+  `work.validation: loose` count nothing either.
+- `finish` in `accept_at` requires `submit`. A result recorded at `check`, `submit` or a merge
+  into an epic branch is read for the exact merged tree. A result recorded at an exact column, and
+  a carry, need `share: true` as in step 1.
+- **A red runs here.** A key with a retained local red, or a remote run recorded as not passing,
+  for the merged tree and command is run locally and not sent. A GitHub red in the wait gives way
+  to the local run whatever `on_remote_red` says.
+- **The wait.** `work.validation_trust.<entry>.merge_wait_seconds` (900) bounds it, counted from
+  before the dispatch. Past it the run is cancelled and the key runs locally; the entry's
+  circuit breaker is not charged.
+- **The merge slot is held** while the gate waits, so another merge of the hive waits behind it,
+  at worst `merge_wait_seconds` plus the local run. With `release.lane` on, the dispatch also
+  waits for an in-flight release, inside the slot and outside the bound.
+- **Stopping.** Ctrl-C, SIGTERM and SIGHUP unwind the gate, which cancels its runs and releases
+  the slot. A cancel that fails (no network, expired login), and a killed process, are left to
+  the next gate's pass over the route ledger, which cancels the run.
+- The wrapper pushed to the validate ref carries the merge commit of the local integration
+  branch before it is published.
+- An older `bh` refuses `finish` in `accept_at` and `shadow_at`, and the unknown
+  `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24.

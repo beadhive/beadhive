@@ -64,7 +64,7 @@ work:
     gh-actions:
       type: gh-actions
       mode: off                 # off | shadow | accept
-      accept_at: []             # subset of [submit, merge]
+      accept_at: []             # subset of [submit, merge, finish]
       accept_keys: []           # keys whose verdicts may count
       share: false              # a result recorded at any gate counts at submit and merge
       validator_digests: []     # empty refuses accept mode
@@ -86,7 +86,7 @@ locally. A local entry counts at every column.
 1. The routing entry is `gh-actions` with `dispatch: main-with-input`. A `candidate-ref` entry is
    advisory at every column.
 2. The entry has a trust entry of the same name and type with `mode: accept`, the gate's column
-   in `accept_at` (`submit` or `merge`) and the key in `accept_keys`.
+   in `accept_at` (`submit`, `merge` or `finish`) and the key in `accept_keys`.
 3. The hive lands locally (`work.landing: local`) and is not `work.validation: loose`.
 4. The run was signed, and the bundle verifies offline under the pins (certificate identity,
    trusted root, source ref, repository), including a validator digest that is in
@@ -111,7 +111,7 @@ is written.
 A red for the same tree and command wins: any retained local run that ended red (exit 75 is not
 red), or a remote run this host recorded as not passing (trust reports and advisory records), at
 the head, the base or the source. The gate then runs the key and says why. The merge onto the
-integration branch is unchanged.
+integration branch is unchanged unless `accept_at` also names `finish` (below).
 
 History that cannot be read shares nothing, and the line names the file. A broken trust report or
 advisory record affects its own tree and key; delete or repair it to share again. A broken run
@@ -121,6 +121,18 @@ The key needs readers on 0.54.24 or newer, because an older `bh` refuses the unk
 `bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
 release; it cannot see the version of every host, so upgrade them all first (see
 [CONFIGURATION.md](CONFIGURATION.md), live-reader preflight).
+
+### The merge of one bead onto the integration branch (`finish`)
+
+Off by default (Amendment PE, step 2a). With `finish` in an entry's `accept_at`, `bh work merge`
+of one bead takes results for the merged tree, or sends the keys and waits at most
+`merge_wait_seconds` (900) before it runs them locally. The merge slot is held while it waits. A
+red recorded for the tree, a GitHub red, a failed send or a late run all end in a local run,
+which decides. Epic finishes, batch merges, unions, the push hook and the release runs take
+nothing at this column.
+
+Do not add `finish` until the Amendment PE.5 bar is met. To roll back, remove it: the next read
+has the effect. It needs readers on 0.54.24 or newer.
 
 ## `bh doctor`
 

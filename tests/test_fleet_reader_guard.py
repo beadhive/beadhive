@@ -738,3 +738,25 @@ def test_a_trust_entrys_share_key_needs_readers_that_know_it(monkeypatch, value)
     assert "frame f2" not in refusal
     whole, _ = guard.preflight("work.validation_trust", {"gh-actions": {"share": value}})
     assert whole == refusal
+
+
+@pytest.mark.parametrize("field", ["accept_at", "shadow_at"])
+def test_finish_in_a_trust_entrys_columns_needs_readers_that_know_it(monkeypatch, field):
+    """bh-op1a3u: a new member of a list value of an existing key is floored like a new value."""
+    key = f"work.validation_trust.gh-actions.{field}"
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.23"), ("frame f2", "0.54.24")])
+    there = {"exists": lambda _k: True, "current": lambda _k: ["submit"]}
+    refusal, _ = guard.preflight(key, ["submit", "finish"], **there)
+    assert refusal is not None and "0.54.24 or newer" in refusal and "frame f1" in refusal
+    assert guard.preflight(key, ["submit", "merge"], **there) == (None, [])
+    assert guard.preflight(key, ["submit", "finish-exact"], **there) == (None, [])
+    # A new list without ``finish`` keeps the section's own floor.
+    _value_env(monkeypatch, lambda: [("frame f0", "0.48.0")])
+    new, _ = guard.preflight(key, ["submit"])
+    assert new is not None and "0.49.0 or newer" in new
+
+
+def test_merge_wait_seconds_needs_readers_that_know_it(monkeypatch):
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.23")])
+    refusal, _ = guard.preflight("work.validation_trust.gh-actions.merge_wait_seconds", 900)
+    assert refusal is not None and "0.54.24 or newer" in refusal
