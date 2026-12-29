@@ -871,6 +871,8 @@ def _dirty_beads(base: Path, jsonl_is_source: bool) -> dict[str, str]:
         for p in paths
         if os.path.lexists(base / p)
         and p not in rewritten
+        # a server bd started here: bd 1.3.4 does it for a read, during our own preflight
+        and not p.startswith((".beads/dolt/", ".beads/dolt-server"))
         and not userfile.is_temporary(os.path.basename(p))
     ]
     if not jsonl_is_source:

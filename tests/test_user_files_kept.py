@@ -457,7 +457,9 @@ def test_what_holds_nothing_of_the_users_does_not_refuse(world):
     (repo / ".git" / "info" / "exclude").write_text(".beads/local.db\n")
     (repo / ".beads" / "local.db").write_text(MINE)
     (repo / ".beads" / "config.yaml").unlink()
-    for name in (".local_version", "dolt.gate.lock", ".config.yaml.0a1b2c3d4e5f.tmp"):
+    (repo / ".beads" / "dolt").mkdir()
+    server = ("dolt-server.log", "dolt-server-config.yaml", "dolt/LOCK")
+    for name in (".local_version", "dolt.gate.lock", ".config.yaml.0a1b2c3d4e5f.tmp", *server):
         (repo / ".beads" / name).write_text("x")
     assert safety.uncommitted_beads(repo, jsonl_is_source=False) == []
     (repo / ".beads" / "README.md").write_text(MINE)  # a team's to edit
