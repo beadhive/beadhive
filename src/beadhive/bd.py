@@ -634,13 +634,19 @@ _AHEAD: contextvars.ContextVar[list | None] = contextvars.ContextVar(
 )
 
 
+#: How long an ending block waits for its killed read: only a grandchild still holding the pipes
+#: could use it up, and the thread does not keep the process alive.
+_STOP_SECONDS = 1.0
+
+
 @contextlib.contextmanager
 def reading_ahead(args, cwd) -> Iterator[None]:
     """Run ``bd <args> --json`` on a thread while the block does something else (bh-1a2rcn). The
     first :func:`json` of the same ``args`` and ``cwd`` in the block takes its result instead of
     running ``bd`` again, and narrates a failure or raises there, as if it had run it itself. A
     captured run prints nothing, so no message moves. Use it for a read only, one whose answer the
-    block cannot change. The child is always waited for."""
+    block cannot change: a child still running when the block ends, interrupted or raising before
+    the read was taken, is killed (bh-lx768n)."""
     outcome: dict[str, Any] = {}
 
     def read() -> None:
@@ -649,7 +655,10 @@ def reading_ahead(args, cwd) -> Iterator[None]:
         except BaseException as exc:  # noqa: BLE001 - raised again where the read is taken
             outcome["error"] = exc
 
-    thread = threading.Thread(target=contextvars.copy_context().run, args=(read,), daemon=True)
+    stoppable = _runmod.Stoppable()
+    context = contextvars.copy_context()
+    context.run(_runmod.STOPPABLE.set, stoppable)
+    thread = threading.Thread(target=context.run, args=(read,), daemon=True)
 
     def answer():
         thread.join()
@@ -657,13 +666,15 @@ def reading_ahead(args, cwd) -> Iterator[None]:
             raise outcome["error"]
         return outcome["result"]
 
-    thread.start()
     token = _AHEAD.set([(list(args), str(cwd), answer)])
     try:
+        thread.start()
         yield
     finally:
         _AHEAD.reset(token)
-        thread.join()
+        stoppable.stop()
+        if thread.ident is not None:  # started
+            thread.join(_STOP_SECONDS)
 
 
 def _take_ahead(args, cwd):
