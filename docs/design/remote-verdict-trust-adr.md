@@ -3405,21 +3405,35 @@ integration branch. A host setting may require a local run of the remote keys on
   to the local run whatever `on_remote_red` says.
 - **The wait.** `work.validation_trust.<entry>.merge_wait_seconds` (900) bounds it, counted from
   before the dispatch. Past it the run is cancelled and the key runs locally; the entry's
-  circuit breaker is not charged.
-- **The merge slot is held** while the gate waits, so another merge of the hive waits behind it,
-  at worst `merge_wait_seconds` plus the local run. With `release.lane` on, the dispatch also
-  waits for an in-flight release, inside the slot and outside the bound.
+  circuit breaker is not charged. At most 900: another host treats a slot older than 30 minutes
+  as stale, so the wait plus the local run must stay under that. A value under the 300 seconds a
+  dispatched run has to become visible can give up on a run that is not visible yet.
+- **The merge slot is held** while the gate waits. Another merge of the hive does not queue
+  behind it: it exits 1 at once with "could not acquire merge slot", for as long as
+  `merge_wait_seconds` plus the local run. With `release.lane` on, the dispatch also waits for an
+  in-flight release, inside the slot and outside the bound.
+- **A commit that does not take the slot.** If something else commits to the integration branch
+  during the wait, the local fallback tests the new tip, and a red there cannot roll the merge
+  back: the tip holds work this merge did not make.
 - **Fallback runs.** The keys whose remote run ends without an accepted result go together to the
   local side-by-side group (`work.validation_broker.engine: local`), so the slot is held for the
   longest of them, not their sum. Under engine `slots`, and for a key the engine cannot take, they
   run one at a time.
 - **Stopping.** Ctrl-C, SIGTERM and SIGHUP unwind the gate, which cancels its runs and releases
-  the slot. A cancel that fails (no network, expired login), and a killed process, are left to
-  the next gate's pass over the route ledger, which cancels the run.
+  the slot. The merge commit stays on the integration branch, not validated, and the bead stays
+  open, until `bh work merge` is run again. A cancel that fails (no network, expired login), and a
+  killed process, are left to the next gate's pass over the route ledger, which cancels the run.
 - The wrapper pushed to the validate ref carries the merge commit of the local integration
   branch before it is published.
+- **A leaf bead only.** A plain `bh work merge <epic>` (no `--molecule`) is not refused, so the
+  mark also asks that what lands is a bead that is not an epic, on its own bead branch, with no
+  container branch. When that cannot be told, there is no mark.
+- A local red recorded while the gate waits is checked again when the remote green arrives, and
+  the key then runs here.
 - An older `bh` refuses `finish` in `accept_at` and `shadow_at`, and the unknown
-  `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24.
+  `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24. An older `bh` that
+  reads `finish` stops with a `ConfigError` on almost every command, `bh config set` included, so
+  it cannot remove the value: only a hand edit of its config recovers it.
 
 ### Who reads proof (`bh-cm0sa6`)
 

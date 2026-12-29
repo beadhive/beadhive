@@ -2476,6 +2476,17 @@ def _run(
             return "recorded results cannot be read"
         return attested.red(key.name, verdict.command_hash, verdict.tree)
 
+    def red_on_arrival(name: str) -> str:
+        """:func:`red_stands` asked again when a remote green arrives: another gate may have
+        run the key here, and failed, during the wait."""
+        try:
+            if isinstance(reds := getattr(attested, "local_red", None), _LocalReds):
+                reds.refresh()
+            verdict = validation_ledger.key_verdict(entry, head_rev, by_name[name], cfg=cfg)
+            return red_stands(by_name[name], verdict)
+        except Exception as exc:  # noqa: BLE001 -- unreadable: run it here
+            return f"its history cannot be read ({type(exc).__name__})"
+
     def reuse_exact_tree(key) -> bool:
         """Reuse only an already-qualifying verdict for this exact tree and command."""
         try:
@@ -2682,6 +2693,7 @@ def _run(
                 validation_started=validation_started,
                 gate=gate,
                 group_fallback=lands_bead,
+                red_on_arrival=red_on_arrival if lands_bead else None,
             )
         finally:
             if outcomes_out is not None:
@@ -2758,13 +2770,18 @@ def _run_keys(
     validation_started: float,
     gate=None,
     group_fallback: bool = False,
+    red_on_arrival: Callable[[str], str] | None = None,
 ) -> int:
     """Run the local keys (today's loop), then the routed gate's remote results, then the
     policy aggregate.  ``gate`` is ``None`` unless routing is enabled.  ``group_fallback`` (the
     merge of one bead, Amendment PE.4): the keys that fall back from a remote run also go to the
-    local side-by-side group, since the merge slot is held while they run."""
+    local side-by-side group, since the merge slot is held while they run.  ``red_on_arrival``
+    (the same gate) says why a remote green no longer stands; that key then runs here."""
+
+    ran_here: set[str] = set()
 
     def run_key(key) -> tuple[int, float]:
+        ran_here.add(key.name)
         started = time.perf_counter()
         return runner(key.cmd), time.perf_counter() - started
 
@@ -2845,6 +2862,7 @@ def _run_keys(
                 ),
             )
             stopped_after = stopped_after or group.stopped_after
+            ran_here.update(group.outcomes)
             return {outcome.name: outcome.rc for outcome in group.outcomes.values()}
 
         def on_red(name: str, rc: int) -> None:
@@ -2860,6 +2878,10 @@ def _run_keys(
             on_red=on_red,
             **({"run_group": run_group} if group_fallback else {}),
         ).items():
+            if rc == 0 and red_on_arrival is not None and name not in ran_here:
+                if why := red_on_arrival(name):
+                    typer.echo(f"  · {name}: {why}; running it here"[:300])
+                    rc = None if stopped_after else run_local(name)
             outcomes[name] = rc
             if rc is None:
                 typer.echo(

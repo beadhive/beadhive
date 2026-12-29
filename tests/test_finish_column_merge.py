@@ -16,6 +16,9 @@
 | GitHub red: the local run decides, whatever ``on_remote_red`` says |
   ``test_a_github_red_*`` |
 | ``finish`` removed again: the next gate takes no result | ``test_finish_removed_*`` |
+| Only a leaf bead is marked, never an epic's plain merge | ``test_only_a_leaf_*``,
+  ``test_the_merge_run_of_*`` |
+| A local red recorded during the wait | ``test_a_red_recorded_*`` |
 | Keys that fall back run side by side (the merge slot is held) | ``test_fallen_back_keys_*`` |
 | push-main's missing keys, the release's local runs, attest, epic finish: run here as today |
   ``test_another_caller_*``, ``test_the_releases_own_local_runs_*``, ``test_only_the_bead_*`` |
@@ -31,6 +34,7 @@ import re
 import signal
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests import test_shared_proof as _sp
@@ -39,7 +43,7 @@ from tests import test_validation_remote_red_router as _rr
 from tests.test_shared_proof import DOCS, EXACT, REUSED, UNIT
 from tests.test_trust_policy import ENTRY, KEY
 
-from beadhive import release, selective_validation, validation_key_runner
+from beadhive import release, selective_validation, validation_key_runner, work_guards, work_merge
 from beadhive.bootstrap import attested_validation, validation_routing
 from beadhive.modules.config.contracts import AttestConfig
 from beadhive.modules.work.application.attested_store import AttestedStore
@@ -501,3 +505,102 @@ def test_only_the_bead_merge_marks_a_gate():
         if re.search(r"lands_bead=True|\"lands_bead\": True", path.read_text())
     }
     assert marking == {"work_merge.py", "selective_validation.py"}
+
+
+# ---- only a leaf bead is marked --------------------------------------------------------------
+
+
+def _land(*branches: str, data=("task",), unreadable: bool = False):
+    """An api whose hive holds ``branches`` and whose bead is of type ``data``."""
+
+    def show(_bead, _main):
+        if unreadable:
+            raise OSError("no tracker")
+        return {"issue_type": data[0]} if data else None
+
+    return SimpleNamespace(
+        bd=SimpleNamespace(show=show),
+        _is_epic=work_guards.is_epic,
+        worktree=SimpleNamespace(
+            _BEAD_PREFIX="wt/bead/",
+            _branch_exists=lambda _main, branch: branch in branches,
+            _container_at=lambda _main, bead: (
+                f"wt/bead/epic/{bead}" if f"wt/bead/epic/{bead}" in branches else ""
+            ),
+        ),
+    )
+
+
+LEAF = "wt/bead/issue/bh-x"
+CONTAINER = "wt/bead/epic/bh-x"
+
+
+@pytest.mark.parametrize(
+    "api,leaf",
+    [
+        (_land(LEAF), True),
+        (_land(CONTAINER, data=("epic",)), False),
+        (_land(LEAF, data=("epic",)), False),
+        (_land(LEAF, CONTAINER), False),
+        (_land("wt/batch/g"), False),
+        (_land(LEAF, data=()), False),
+        (_land(LEAF, data=("",)), False),
+        (_land(LEAF, unreadable=True), False),
+    ],
+)
+def test_only_a_leaf_bead_can_be_marked(api, leaf):
+    assert work_merge._lands_leaf_bead(api, Path("/main"), "bh-x") is leaf
+
+
+@pytest.mark.parametrize("kind,branch,marked", [("task", LEAF, True), ("epic", CONTAINER, False)])
+def test_the_merge_run_of_a_plain_merge_is_marked_for_a_leaf_only(
+    monkeypatch, kind, branch, marked
+):
+    """``_postland_bead_rc`` is the run of both call sites: the land and a rerun over it."""
+    api = _land(branch, data=(kind,))
+    seen: dict = {}
+    api.config = SimpleNamespace(
+        validate_cmd=lambda *_a, **_k: "just check",
+        validation_bypass_enabled=lambda *_a: False,
+    )
+    api.selective_validation = SimpleNamespace(
+        configured=lambda *_a: True, run=lambda *_a, **k: seen.update(k) or 0
+    )
+    api.worktree.clone_for_branch = lambda *_a: Path("/main")
+    api.otel = SimpleNamespace(count_validation=lambda *_a: None)
+    monkeypatch.setattr(attested_validation, "may_accept_at", lambda *_a: True)
+    monkeypatch.setattr(validation_key_runner, "CheckoutKeyRunner", lambda *_a, **_k: None)
+    args = (api, {}, {}, Path("/main"), "main", "pre", "bh-x", True)
+    assert work_merge._postland_bead_rc(*args, lands_bead=True) == 0
+    assert seen.get("lands_bead", False) is marked
+
+
+# ---- a red recorded during the wait ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("red", ["", "a local red"])
+def test_a_red_recorded_while_waiting_runs_the_key_here(tmp_path, monkeypatch, red):
+    monkeypatch.setattr(selective_validation, "historical_costs", lambda *_a: {})
+    _backend, router, _seen = _sent(tmp_path)
+    routed = router.start([_rr.key("stateful")], _rr.CANDIDATE)
+    keys = AttestConfig.model_validate(
+        {"keys": [{"name": "stateful", "cmd": "just attest-stateful", "policy": "required"}]}
+    ).keys
+    ran: list[str] = []
+    rc = selective_validation._run_keys(
+        {},
+        {},
+        lambda cmd: ran.append(cmd) or 1,
+        by_name={"stateful": keys[0]},
+        names=[],
+        active_keys=keys,
+        outcomes={},
+        unaffected_run={"stateful": False},
+        fail_fast=False,
+        stopped_after="",
+        precheck_red=False,
+        validation_started=0.0,
+        gate=routed,
+        red_on_arrival=lambda _name: red,
+    )
+    assert (rc, ran) == ((1, ["just attest-stateful"]) if red else (0, []))

@@ -126,14 +126,20 @@ release; it cannot see the version of every host, so upgrade them all first (see
 
 Off by default (Amendment PE, step 2a). With `finish` in an entry's `accept_at`, `bh work merge`
 of one bead takes results for the merged tree, or sends the keys and waits at most
-`merge_wait_seconds` (900) before it runs them locally. The merge slot is held while it waits. A
+`merge_wait_seconds` (900, the most allowed) before it runs them locally. The merge slot is held
+while it waits, and another merge of the hive exits 1 at once with "could not acquire merge slot".
+An interrupt during the wait leaves the merge on the integration branch, not validated, until
+`bh work merge` is run again. A commit that does not take the slot during the wait is tested by the
+local fallback and stops a red from rolling the merge back. A
 red recorded for the tree, a GitHub red, a failed send or a late run all end in a local run,
 which decides. Keys that fall back run side by side where the local broker engine is selected
 (`work.validation_broker.engine: local`), and one at a time under `slots`. Epic finishes, batch
 merges, unions, the push hook and the release runs take nothing at this column.
 
 Do not add `finish` until the Amendment PE.5 bar is met. To roll back, remove it: the next read
-has the effect. It needs readers on 0.54.24 or newer.
+has the effect. It needs readers on 0.54.24 or newer: an older `bh` that reads `finish` stops
+with a `ConfigError` on almost every command, `bh config set` included, so only a hand edit of its
+config recovers it.
 
 ## `bh doctor`
 

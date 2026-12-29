@@ -2792,10 +2792,14 @@ class ValidationTrustConfig(_Section):
     merge_wait_seconds: int = Field(
         900,
         ge=1,
+        le=900,
         description=(
             "With finish in accept_at: the longest the merge of one bead waits for this "
             "entry's remote run, counted from the dispatch, before cancelling it and running "
-            "the keys locally. The merge slot is held while it waits. Read nowhere else."
+            "the keys locally. The merge slot is held while it waits. At most 900, so the wait "
+            "plus the local run stays under the 30 minutes after which another host treats the "
+            "slot as stale; under 300 it can give up on a run that is not visible yet. Read "
+            "nowhere else."
         ),
     )
     release_push: bool = Field(
