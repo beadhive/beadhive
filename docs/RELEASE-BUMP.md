@@ -80,11 +80,24 @@ and rollback are in the [release-exact runbook](runbooks/release-exact.md).
 ## When `just bump` fails after it started writing (bh-b7ezr8)
 
 The transaction deletes its tag and resets to the commit it started from. It first looks for work
-it did not make: a local change outside the four release files (also staged, or marked
-assume-unchanged), such a change that `cz` took into the release commit, or a commit that landed
-while it ran. If it finds any, it resets nothing, names them, and prints the git commands that go
-on without losing them. Edits made to a release file itself during the run are not told apart
-from the release's own.
+it did not make: a local change outside the release files (also staged, or marked
+assume-unchanged), an edit to a release file after the release commit, such a change that `cz`
+took into the release commit, a commit that landed while it ran, or a switch to another branch. If
+it finds any, it resets nothing, names them, and prints the git commands that go on without losing
+them.
+
+No printed command rewrites a commit that someone else made. When a commit landed, the release
+commit is undone with `git revert`: every landed id stays, so open containers stay based on them,
+and the next `just bump` computes the same version and changelog again. A rebase would flatten the
+`--no-ff` landing commits, or with `--rebase-merges` still change their ids.
+
+Limits:
+
+- An edit to a release file made before the release commit is not told apart from the release's own.
+- A release commit is recognised by the new version together with its tag or its `bump:` subject. A
+  person's own `bump:` commit that also moves the version would be taken for it.
+- Nothing stops a landing while `just bump` runs, or between reading a printed command and pasting
+  it. The one that moves the branch refuses if the branch has moved.
 
 ## Step 2: the release push reads B's `release-exact` proof (bh-qe5hk5.4)
 

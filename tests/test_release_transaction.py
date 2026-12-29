@@ -580,16 +580,19 @@ def _around_cz(release_repo: ReleaseRepo, tmp_path: Path, *, before: str = "", a
 def _way_on(release_repo: ReleaseRepo, stderr: str) -> None:
     """Run the git commands the refusal printed, as printed."""
     lines = [line.strip().split("    (")[0] for line in stderr.splitlines()]
-    commands = [
-        line for line in lines if line.startswith(("git reset", "git restore", "git rebase"))
-    ]
+    commands = [line for line in lines if line.startswith("git ")]
     assert commands, stderr
-    for command in commands:
-        _must_git(release_repo.root, *shlex.split(command)[1:])
+    for line in commands:
+        for command in line.split(" && "):
+            _must_git(release_repo.root, *shlex.split(command)[1:])
 
 
 _EDIT = "echo mine > change.txt"
-_LANDING = "echo landed > landed.txt; git add landed.txt; git commit -qm 'fix: a landed bead'"
+_LANDING = (
+    "git switch -qc bead && echo landed > landed.txt && git add landed.txt && "
+    "git commit -qm 'fix: a bead' && git switch -q main && "
+    "git merge -q --no-ff bead -m 'chore(merge): bead x'"
+)
 
 
 @pytest.mark.parametrize(
@@ -616,6 +619,20 @@ def test_rollback_refuses_to_reset_over_a_persons_file(tmp_path: Path, after: st
     assert (release_repo.root / name).read_text() == "mine\n"
 
 
+def test_the_printed_reset_refuses_once_something_has_landed(tmp_path: Path) -> None:
+    release_repo = _release_repo(tmp_path)
+    _around_cz(release_repo, tmp_path, after=f"{_EDIT}; exit 1")
+    result = release_repo.transaction("bump", "0.16.2")
+    (printed,) = [ln.strip() for ln in result.stderr.splitlines() if "git update-ref" in ln]
+    subprocess.run(["sh", "-c", _LANDING], cwd=release_repo.root, check=True)
+    landed = _must_git(release_repo.root, "rev-parse", "HEAD")
+
+    pasted = subprocess.run(["sh", "-c", printed], cwd=release_repo.root, check=False)
+
+    assert pasted.returncode != 0
+    assert _must_git(release_repo.root, "rev-parse", "HEAD") == landed
+
+
 def test_rollback_keeps_an_edit_the_release_commit_took(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _around_cz(release_repo, tmp_path, before=_EDIT)
@@ -630,17 +647,79 @@ def test_rollback_keeps_an_edit_the_release_commit_took(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("when", ["before", "after"])
-def test_rollback_keeps_a_commit_landed_during_the_release(tmp_path: Path, when: str) -> None:
+def test_the_way_back_keeps_a_landed_merge_and_the_next_bump_works(
+    tmp_path: Path, when: str
+) -> None:
     release_repo = _release_repo(tmp_path)
-    _around_cz(release_repo, tmp_path, **{when: _LANDING})
+    real = release_repo.environment["CZ_EXEC"]
+    edit = "rm change.txt"  # a deletion the release commit takes: it must come back deleted
+    lines = {"before": f"{_LANDING}\n{edit}", "after": f"{_LANDING}\nexit 1"}
+    _around_cz(release_repo, tmp_path, **{when: lines[when]})
 
     result = release_repo.transaction("bump", "0.16.2")
 
     assert "commit made during the release:" in result.stderr, result.stderr
-    assert "fix: a landed bead" in result.stderr
-    assert "fix: a landed bead" in _must_git(release_repo.root, "log", "--format=%s", "-3")
+    assert "chore(merge): bead x" in result.stderr
+    merge = _must_git(release_repo.root, "log", "--merges", "--format=%H", "-1")
     _way_on(release_repo, result.stderr)
-    subjects = _must_git(release_repo.root, "log", "--format=%s", "-3").splitlines()
-    assert subjects[:2] == ["fix: a landed bead", "fix: prepare patch release"]
-    assert (release_repo.root / "landed.txt").read_text() == "landed\n"
+    assert _must_git(release_repo.root, "log", "--merges", "--format=%H", "-1") == merge
+    assert _must_git(release_repo.root, "show", "HEAD:pyproject.toml").count("0.16.1") == 1
+    if when == "before":
+        assert _must_git(release_repo.root, "status", "--porcelain") == "D change.txt"
+        _must_git(release_repo.root, "commit", "-qam", "chore: the person's own deletion")
+
+    release_repo.environment["CZ_EXEC"] = real
+    again = release_repo.transaction("bump", "0.16.2")
+
+    assert again.returncode == 0, again.stderr
+    changelog = (release_repo.root / "CHANGELOG.md").read_text()
+    assert changelog.count("## v0.16.2") == 1 and "a bead" in changelog
+
+
+def test_an_edit_to_a_release_file_after_the_release_commit_is_named(tmp_path: Path) -> None:
+    release_repo = _release_repo(tmp_path)
+    _around_cz(release_repo, tmp_path, after="echo '# mine' >> CHANGELOG.md; exit 1")
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert "edited after the release commit: CHANGELOG.md" in result.stderr, result.stderr
+    assert "first copy CHANGELOG.md elsewhere" in result.stderr
+    assert "# mine" in (release_repo.root / "CHANGELOG.md").read_text()
+
+
+def test_a_persons_commit_that_took_the_new_version_is_not_taken_for_the_release(
+    tmp_path: Path,
+) -> None:
+    release_repo = _release_repo(tmp_path)
+    wrapper = tmp_path / "cz-taken"
+    real = release_repo.environment["CZ_EXEC"]
+    wrapper.write_text(
+        f'#!/bin/sh\ncase "$*" in *--get-next*) exec {real} "$@";; esac\n'
+        "sed -i s/0.16.1/0.16.2/ pyproject.toml; git commit -qam 'docs: my own'; exit 1\n"
+    )
+    wrapper.chmod(0o755)
+    release_repo.environment["CZ_EXEC"] = str(wrapper)
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert "docs: my own" in result.stderr, result.stderr
+    assert "a commit above holds the new version" in result.stderr
+    assert _must_git(release_repo.root, "log", "-1", "--format=%s") == "docs: my own"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_rollback_refuses_after_a_branch_switch(tmp_path: Path, when: str) -> None:
+    release_repo = _release_repo(tmp_path)
+    _must_git(release_repo.root, "branch", "older", "HEAD~1")
+    older = _must_git(release_repo.root, "rev-parse", "older")
+    lines = {"before": "git switch -q older", "after": "git switch -q older; exit 1"}
+    _around_cz(release_repo, tmp_path, **{when: lines[when]})
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert "started on main, and older is checked out now" in result.stderr, result.stderr
+    _way_on(release_repo, result.stderr)
+    assert _must_git(release_repo.root, "rev-parse", "older") == older
+    assert _must_git(release_repo.root, "symbolic-ref", "--short", "HEAD") == "main"
     assert _must_git(release_repo.root, "status", "--porcelain") == ""
+    assert _must_git(release_repo.root, "show", "HEAD:pyproject.toml").count("0.16.1") == 1
