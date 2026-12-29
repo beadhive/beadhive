@@ -265,7 +265,9 @@ advisory. No condition has a default that passes.
     global-only and cannot see per-hive settings, so this condition is evaluated per hive,
     against that hive's effective config (section 8). Whether it is also a per-hive `problems()`
     refusal is an open operator decision ("Operator decisions").
-    **2026-12-29:** [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) keeps this condition and ends the claim that a local run stands (PE.4).
+    **2026-12-29:** [Amendment
+    PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) keeps this
+    condition and ends the claim that a local run stands (PE.4).
 
 **Green only.** A remote red, `error` or `vacuous` verdict is never an attestation, and it
 never blocks. The boundary treats K as having no remote verdict and runs it locally, so a
@@ -302,7 +304,9 @@ cell, such as a `candidate-ref` dispatch shape (section 6, "The trust seam").
 | `hyperqueue` / `k8s-kueue`, worker on this host, run recorded by this host's `bh` | attestation | attestation | attestation | attestation | attestation | attestation |
 | `hyperqueue` / `k8s-kueue`, worker on another host | advisory | advisory | advisory | advisory | advisory | advisory |
 
-**2026-12-29:** [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes the `gh-actions` `finish` cell in step 2 (PE.4); until that is built the table holds as written.
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes the
+`gh-actions` `finish` cell in step 2 (PE.4); until that is built the table holds as written.
 
 Why the columns fall where they do:
 
@@ -340,7 +344,9 @@ Why the columns fall where they do:
   that reuse find a remote `submit` attestation, and offloads a key run only where the reuse
   misses (an expired verdict, a changed command). So stage 1 gains at `submit`, and little more;
   a per-bead merge into a container gains only in a hive that runs `conservative`.
-- **Changed 2026-12-29 by [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate):** the two bullets here and "`finish` is never remote" below (PE.3, PE.4).
+- **Changed 2026-12-29 by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate):** the two
+  bullets here and "`finish` is never remote" below (PE.3, PE.4).
 - **Phase-sharing does not leak acceptance.** A `--no-ff` land onto an unmoved base reuses an
   exact-tree verdict (Attested Green Decision 4), and `bh work finish` reuses the last member
   merge's verdict for the same container tree (`work_merge.py:279-290`). A remote attestation
@@ -355,7 +361,9 @@ Why the columns fall where they do:
   before: the union driver's result, or the tip after a land whose base moved. No remote run
   has seen it, and both run while the merge slot is held. A remote round trip of minutes under
   that slot is the wrong trade, whatever the trust.
-- **`finish` is never remote under this ADR** (until [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), PE.4, is built). It is the local run that the argument above
+- **`finish` is never remote under this ADR** (until [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate), PE.4, is built).
+  It is the local run that the argument above
   rests on, so opening it would need a different argument, not more evidence for this one. In
   this fleet's profiles `push-main` and `release` select every key (`all`), and the operator
   owns `main`. Opening `molecule` needs its own amendment, with the stage 2 evidence of
@@ -549,7 +557,10 @@ never to `carried/` (d); it keeps `source.producer`, and the same column filter 
 it, so neither exact-tree reuse nor carry can move a remote verdict to a stricter boundary.
 Carries never chain (Amendment 1).
 
-**2026-12-29:** [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes this for a trust entry with `share: true`: a `submit` or `merge` read takes a record of any column, and derives a carry at each read without writing it (PE.2, PE.3).
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes this for a
+trust entry with `share: true`: a `submit` or `merge` read takes a record of any column, and derives
+a carry at each read without writing it (PE.2, PE.3).
 
 **The trust seam.** This ADR owns the seam the router calls (`bh-c93ba` D10) and its real
 implementation. An entry is `{name, type, dispatch_shape}`, built from the routing entry, and
@@ -859,7 +870,9 @@ work:
         runner_versions: []
 ```
 
-**2026-12-29:** [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) adds `share` (PE.3) and, in step 2, `finish` to `accept_at` (PE.4).
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) adds `share` (PE.3)
+and, in step 2, `finish` to `accept_at` (PE.4).
 
 **Note 2026-12-22:**
 [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red),
@@ -1031,7 +1044,9 @@ trust it is **superseded** by the per-type roots of section 3.
   to today's behavior byte for byte. Attested records stay on disk, ignored.
 - **The advisory lane keeps working unchanged.** v1 verdicts still ingest as advisory records.
 
-**2026-12-29:** [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes where a local run is sure to exist (PE.4, PE.6).
+**2026-12-29:** [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) changes where a
+local run is sure to exist (PE.4, PE.6).
 
 ## Operator decisions (decided 2026-12-13)
 
@@ -1192,7 +1207,8 @@ remote run has seen (union and `postland` on `main`), a standalone bead's merge 
 after its land (`_postland_bead_rc`), and `push-main` and `release`, the gates before `main`
 leaves the factory. Opening them removes the last local run before publication.
 
-**2026-12-29:** reopened and accepted with a bar by [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.4, PE.5).
+**2026-12-29:** reopened and accepted with a bar by [Amendment
+PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.4, PE.5).
 
 **C. Accept an attestation of the container tip C at finish.** *Rejected.* C is not what lands.
 When `main` moved after the container's last refresh, the land writes T_M, a tree no run has
@@ -1255,7 +1271,9 @@ column `finish-exact`**, unchanged, and these hold as well:
   never counts at `finish-exact`, even for an equal tree. A `finish-exact` attestation never
   counts at any other column. Neither exact-tree reuse nor a carry moves a verdict into or out
   of `finish-exact`. Each finish dispatches its own run for its own M.
-  **2026-12-29:** F2 is struck by [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1 only a sharing `submit` or `merge` read crosses it.
+  **2026-12-29:** F2 is struck by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1
+  only a sharing `submit` or `merge` read crosses it.
 - **F3. The same entry, the same pins, the same validator allow-list.** No new trust material
   is introduced. The entry is the one stage 1 uses; its pins (section 5: trusted root,
   repository id, exact identity, issuer, source ref, trigger) are unchanged; the validator
@@ -1836,7 +1854,9 @@ rule.
   await`, the pre-push hook, the bump-parent check and exact-tree reuse at every land never see
   it. Neither exact-tree reuse nor a carry moves a verdict into or out of `release-exact`, and
   that includes the bump tree (RX.7). Each proof is a run dispatched for that exact commit.
-  **2026-12-29:** R2 is struck by [Amendment PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1 only a sharing `submit` or `merge` read crosses it.
+  **2026-12-29:** R2 is struck by [Amendment
+  PE](#amendment-pe-accepted-2026-12-29--a-verified-result-is-proof-at-every-gate) (PE.2); in step 1
+  only a sharing `submit` or `merge` read crosses it.
 - **R3. The same entry, the same pins, the same allow-lists.** No new trust material is
   introduced. The entry is the one stage 1 and stage 1b use. Its pins (section 5) are
   unchanged. The validator digest must be in the same `validator_digests` allow-list, with its
