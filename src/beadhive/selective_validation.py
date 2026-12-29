@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import fnmatch
 import hashlib
@@ -10,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -981,6 +983,7 @@ def run(
     release_commit: str | None = None,
     routed: bool = True,
     only_keys: Collection[str] | None = None,
+    lands_bead: bool = False,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -1031,6 +1034,11 @@ def run(
     half has already been dispatched.  ``only_keys`` narrows the phase's keys to those named
     (the release push's local-only keys, run while B's remote run is still going, RX.6); every
     other key is reported and neither run nor reused.  The defaults change nothing.
+
+    ``lands_bead`` (trust ADR Amendment PE.4) marks the merge of one bead onto the integration
+    branch.  Only such a gate counts or sends anything at ``finish``; a key with a recorded red,
+    local or remote, then runs locally and is not sent, and SIGTERM or SIGHUP while a remote
+    run is out unwinds the gate so that the run is cancelled.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
@@ -1057,6 +1065,7 @@ def run(
             release_commit=release_commit,
             routed=routed,
             only_keys=only_keys,
+            lands_bead=lands_bead,
         )
 
 
@@ -1167,7 +1176,7 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
             _shared_land(cfg, entry)
             if any(
                 may_accept_at(cfg, column) or may_shadow_at(cfg, column)
-                for column in ("finish-exact", "release-exact")
+                for column in ("finish", "finish-exact", "release-exact")
             )
             else None
         ),
@@ -1195,6 +1204,7 @@ def _attested_reuse(
     candidate=None,
     *,
     release_commit: str | None = None,
+    lands_bead: bool = False,
 ):
     """The boundary read filter for this gate, or ``None`` (fails closed to ``None``).
 
@@ -1216,6 +1226,7 @@ def _attested_reuse(
             local_red=_LocalReds(entry, cfg),
             **({"finish": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
+            **({"lands_bead": True} if lands_bead else {}),
         )
     except Exception as exc:  # an unreadable trust input never makes a remote verdict count
         typer.echo(f"  · attested reuse unavailable: {type(exc).__name__}: {exc}"[:300], err=True)
@@ -1745,6 +1756,7 @@ def _gate_router(
     head_rev: str | None = None,
     release_commit: str | None = None,
     pacing=None,
+    lands_bead: bool = False,
 ):
     """The routing executor for this gate (routing ADR item 5), ``None`` when routing is off,
     or ``2`` when an enabled routing configuration is refused (printed; no key runs).
@@ -1795,6 +1807,7 @@ def _gate_router(
             **({"candidate": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
             **({"pacing": pacing} if pacing is not None else {}),
+            **({"lands_bead": True} if lands_bead else {}),
             recipe_shardability=(
                 routing.recipe_shardability(repo, head_rev) if repo and head_rev else None
             ),
@@ -2292,6 +2305,7 @@ def _run(
     release_commit: str | None = None,
     routed: bool = True,
     only_keys: Collection[str] | None = None,
+    lands_bead: bool = False,
 ) -> int:
     if release_commit is not None:
         from . import registry
@@ -2446,7 +2460,17 @@ def _run(
     outcomes: dict[str, int | None] = {}
     validation_started = time.perf_counter()
 
-    attested = _attested_reuse(entry, cfg, phase, target_ref, candidate, **release)
+    landing = {"lands_bead": True} if lands_bead else {}
+    attested = _attested_reuse(entry, cfg, phase, target_ref, candidate, **release, **landing)
+
+    def red_stands(key, verdict) -> str:
+        """Why the merge of one bead must run ``key`` itself (PE.4), or ``""``.  A filter
+        that cannot be built cannot answer, and counts as a red."""
+        if not lands_bead:
+            return ""
+        if attested is None:
+            return "recorded results cannot be read"
+        return attested.red(key.name, verdict.command_hash, verdict.tree)
 
     def reuse_exact_tree(key) -> bool:
         """Reuse only an already-qualifying verdict for this exact tree and command."""
@@ -2462,6 +2486,9 @@ def _run(
             outcomes[key.name] = 0
             return True
         if attested is not None and verdict.state == validation_ledger.KeyVerdictState.ABSENT:
+            if why := red_stands(key, verdict):
+                _not_shared(key.name, verdict.tree, (why,))
+                return False
             return _reuse_attested(attested, key, verdict, outcomes)
         if attested is not None and verdict.state == validation_ledger.KeyVerdictState.CURRENT:
             _shared_red(attested, key, verdict)
@@ -2549,7 +2576,8 @@ def _run(
     def dispatch(pending: list[tuple[str, bool]]) -> int:
         """Route, precheck and run the pending keys (the gate's routing snapshot); a wait for
         the release lane is stamped on the run manifests it begins (bh-7yqvzp)."""
-        with validation_records.release_lane_scope():
+        stop = _unwind_on_signal() if lands_bead else contextlib.nullcontext()
+        with validation_records.release_lane_scope(), stop:
             return _dispatch(pending)
 
     def _dispatch(pending: list[tuple[str, bool]]) -> int:
@@ -2557,6 +2585,16 @@ def _run(
         # does the stateful probe.
         local_only = {name for name, decision in subset_local.items() if decision.subset}
         local_only.add(stateful_probe.PROBE_KEY)
+        if lands_bead:
+            for name, _ in pending:
+                try:
+                    verdict = validation_ledger.key_verdict(entry, head_rev, by_name[name], cfg=cfg)
+                    why = red_stands(by_name[name], verdict)
+                except Exception as exc:  # noqa: BLE001 -- unreadable: run it here
+                    why = f"its history cannot be read ({type(exc).__name__})"
+                if why:
+                    typer.echo(f"  · {name}: not sent: {why}; running it here"[:300])
+                    local_only.add(name)
         routable = [name for name, _ in pending if name not in local_only]
         router = (
             _gate_router(
@@ -2570,6 +2608,7 @@ def _run(
                 repo=repo,
                 head_rev=head_rev,
                 **release,
+                **landing,
             )
             if routable and routed
             else None
@@ -2668,6 +2707,34 @@ def _run(
             )
             pending = [(name, why) for name, why in pending if not reuse_exact_tree(by_name[name])]
         return dispatch(pending)
+
+
+@contextlib.contextmanager
+def _unwind_on_signal():
+    """While the merge of one bead may be waiting on a remote run (trust ADR Amendment PE.4),
+    turn SIGTERM and SIGHUP into ``SystemExit`` so that the gate unwinds: its remote runs are
+    cancelled and the merge slot is released on the way out, where the slot's own handler would
+    end the process at once and leave a run going.  A second signal ends it at once.  An ignored
+    signal stays ignored; off the main thread nothing is installed."""
+    previous: dict[int, object] = {}
+
+    def stop(signum, _frame):
+        for sig in previous:
+            signal.signal(sig, signal.SIG_DFL)
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            if signal.getsignal(sig) is signal.SIG_IGN:
+                continue
+            previous[sig] = signal.signal(sig, stop)
+        except (ValueError, OSError):
+            break  # not the main thread
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
 
 
 def _run_keys(

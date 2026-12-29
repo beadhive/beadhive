@@ -1932,8 +1932,15 @@ LANDING_COLUMNS: tuple[str, ...] = (
 )
 #: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
 #: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``;
-#: Amendment RX adds ``release-exact``).
-TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact", "release-exact")
+#: Amendment RX adds ``release-exact``; Amendment PE.4 adds ``finish``, which counts only for the
+#: merge of one bead onto the integration branch).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = (
+    "submit",
+    "merge",
+    "finish",
+    "finish-exact",
+    "release-exact",
+)
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
 #: Trust ADR Amendment RR: what a gate does with a decided remote red; ``reproduce`` is reserved
@@ -2751,18 +2758,19 @@ class ValidationTrustConfig(_Section):
     accept_at: list[str] = Field(
         default_factory=list,
         description=(
-            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, "
-            "release-exact]; finish-exact and release-exact require submit; any other column "
-            "is refused."
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish, "
+            "finish-exact, release-exact]; finish, finish-exact and release-exact require "
+            "submit; any other column is refused. finish counts only for the merge of one bead "
+            "onto the integration branch (trust ADR Amendment PE.4)."
         ),
     )
     shadow_at: list[str] = Field(
         default_factory=list,
         description=(
             "Columns at which verdicts are verified and recorded but never count, under mode "
-            "shadow or accept: a subset of [submit, merge, finish-exact, release-exact], "
-            "disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the "
-            "default) changes nothing."
+            "shadow or accept: a subset of [submit, merge, finish, finish-exact, "
+            "release-exact], disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty "
+            "(the default) changes nothing."
         ),
     )
     accept_keys: list[str] = Field(
@@ -2779,6 +2787,15 @@ class ValidationTrustConfig(_Section):
             "wins. finish and release are unchanged. False (the default) or removed is the "
             "rollback. An older bh refuses this key: set it only once every host runs a "
             "release that knows it."
+        ),
+    )
+    merge_wait_seconds: int = Field(
+        900,
+        ge=1,
+        description=(
+            "With finish in accept_at: the longest the merge of one bead waits for this "
+            "entry's remote run, counted from the dispatch, before cancelling it and running "
+            "the keys locally. The merge slot is held while it waits. Read nowhere else."
         ),
     )
     release_push: bool = Field(
@@ -2861,9 +2878,9 @@ class ValidationTrustConfig(_Section):
         if outside:
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
-                f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
-                "finish never accept a remote verdict; finish-exact and release-exact are the only "
-                "main-bound columns)"
+                f"refused at index {outside} (trust ADR section 8: molecule, union and "
+                "postland never accept a remote verdict; finish, finish-exact and release-exact "
+                "are the only main-bound columns)"
             )
         if len(set(v)) != len(v):
             raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
@@ -2945,6 +2962,11 @@ class ValidationTrustConfig(_Section):
                 f"{where}.pins.seed_identity equals pins.identity: a cache seed manifest must be "
                 "signed under its own workflow identity, never the verdict signer's (trust ADR "
                 "section 1, condition 9)"
+            )
+        if "finish" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists finish without submit: the last gate before main is "
+                "the last to trust a remote verdict (trust ADR Amendment PE.4)"
             )
         if "finish-exact" in self.accept_at and "submit" not in self.accept_at:
             found.append(

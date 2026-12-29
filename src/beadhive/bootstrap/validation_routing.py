@@ -314,11 +314,12 @@ def _ledger_parts(
     table: ValidationRoutingConfig,
     *,
     now: Callable[[], float] | None = None,
+    lands_bead: bool = False,
 ):
     root = settings.validation_root
     assert root is not None
     ledger = RouteLedger(root / ROUTES_DIR, **({"now": now} if now is not None else {}))
-    policy = trust_policy_for_hive(cfg, entry, settings)
+    policy = trust_policy_for_hive(cfg, entry, settings, lands_bead=lands_bead)
     backends, health = _backends(table, settings, root)
     return ledger, policy, backends, health
 
@@ -376,6 +377,7 @@ def gate_router(
     recipe_shardability: Callable[[Collection[str]], frozenset[str]] | None = None,
     release_commit: str | None = None,
     admit_release: Callable[[str | None], object] | None = None,
+    lands_bead: bool = False,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
@@ -391,7 +393,9 @@ def gate_router(
     candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
     shardable, so a ``shards`` entry above 1 is refused (fail closed).
     ``admit_release(commit)`` is this frame's release-lane admission (bh-7yqvzp), passed by
-    ``selective_validation``; ``None`` admits every dispatch at once."""
+    ``selective_validation``; ``None`` admits every dispatch at once.
+    ``lands_bead`` marks the merge of one bead (trust ADR Amendment PE.4), the only gate whose
+    keys may go remote at ``finish``."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -417,7 +421,9 @@ def gate_router(
     if hive.validation_root is None:
         warn("  ! validation routing: this hive has no git-private directory; running unrouted")
         return None
-    ledger, policy, backends, health = _ledger_parts(cfg, entry, hive, table, now=ledger_now)
+    ledger, policy, backends, health = _ledger_parts(
+        cfg, entry, hive, table, now=ledger_now, lands_bead=lands_bead
+    )
     io = RouterIO(
         backends=backends,
         clock=clock or monotonic_clock,

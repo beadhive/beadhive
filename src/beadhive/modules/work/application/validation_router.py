@@ -143,6 +143,7 @@ __all__ = [
 #: Exit 75: UNKNOWN (blocks a required key, tolerated for an optional one).
 UNKNOWN = 75
 MAIN_WITH_INPUT = "main-with-input"
+_FINISH: Column = "finish"
 _FINISH_EXACT: Column = "finish-exact"
 _RELEASE_EXACT: Column = "release-exact"
 
@@ -285,6 +286,9 @@ class _Remote:
     running_since: float | None = None
     #: Whether the gate said once that the run waits in the queue.
     announced: bool = False
+    #: Amendment PE.4, a ``finish`` gate only: when the gate stops waiting, on the router's
+    #: clock, counted from before the dispatch.  ``None``: no such bound.
+    wait_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -766,6 +770,7 @@ class RoutedGate:
         pre-execution 75 routes them again (``retry_unknown``); an accepted but unobserved
         dispatch is a post-execution 75: every remote excluded.  ``evidence`` keys ride in the
         request but are never part of the returned (re-routable) gate keys."""
+        wait_until = self._wait_until(backend)
         try:
             entry, why = self._submit(backend, names, "gate", evidence)
         except RemoteRunUnobserved as exc:
@@ -785,12 +790,30 @@ class RoutedGate:
         shards = {name: backend.shard_count(name) for name in names}  # type: ignore[union-attr]
         extra = {name: backend.shard_count(name) for name in evidence}  # type: ignore[union-attr]
         self.evidence_keys.update(evidence)
-        self.remote.append(_Remote(backend, entry, shards, self.io.clock(), evidence=extra))
+        self.remote.append(
+            _Remote(
+                backend,
+                entry,
+                shards,
+                self.io.clock(),
+                evidence=extra,
+                wait_until=wait_until,
+            )
+        )
         self.io.echo(
             f"  → {', '.join(names)}: routed to {backend.name} ({entry.ref.ref} @ "
             f"{entry.ref.head_sha[:12]}); the gate waits for its result"
         )
         return [], False
+
+    def _wait_until(self, backend: RoutingEntry) -> float | None:
+        """At ``finish`` (the merge of one bead, which waits holding the merge slot): the
+        entry's ``merge_wait_seconds`` from now (Amendment PE.4); ``None`` elsewhere."""
+        if self.router.boundary != _FINISH:
+            return None
+        ask = getattr(self.router.trust, "merge_wait_seconds", None)
+        seconds = ask(backend.name) if callable(ask) else None
+        return None if seconds is None else self.io.clock() + seconds
 
     # ---- shadows (step 4) ----------------------------------------------------------------
 
@@ -898,7 +921,9 @@ class RoutedGate:
                         out[name] = rc
             self.remote = still
             if self.remote and not stopped():  # a red decided under fail stops at once
-                self.io.sleep(delay)
+                bounds = [r.wait_until for r in self.remote if r.wait_until is not None]
+                left = min(bounds) - self.io.clock() if bounds else delay
+                self.io.sleep(max(0.0, min(delay, left)))
                 delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
         for name in self.rerouted:
             if stopped():
@@ -941,6 +966,10 @@ class RoutedGate:
         remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
         if status.completed:
             return self._completed(remote, port)
+        if remote.wait_until is not None and now >= remote.wait_until:
+            # Not the remote's failure: the breaker is left alone.
+            why = "the merge stopped waiting (merge_wait_seconds)"
+            return self._give_up(remote, why, None)
         if status.run.run_id is None:
             if elapsed >= self.io.pacing.find_within:
                 return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
@@ -992,14 +1021,15 @@ class RoutedGate:
         return self._give_up(remote, f"run refused: {why}"[:300], "unknown", cancel="none")
 
     def _give_up(
-        self, remote: _Remote, why: str, outcome: str, *, cancel: CancelState | None = None
+        self, remote: _Remote, why: str, outcome: str | None, *, cancel: CancelState | None = None
     ) -> dict[str, int | None]:
         """A post-execution 75: cancel where possible (``cancel`` given: that record instead,
-        no cancel sent), keep the ref for a later ingest."""
+        no cancel sent), keep the ref for a later ingest.  ``outcome`` ``None`` records none."""
         if cancel is None:
             cancel = self._cancel_one(remote)
         self.router.ledger.release(remote.entry, why, cancel)
-        self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
+        if outcome is not None:
+            self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
         names = ", ".join(remote.keys)
         self.io.warn(
             f"  ? {names}: post-execution exit 75 on {remote.backend.name} ({why}); running locally"
@@ -1082,8 +1112,9 @@ class RoutedGate:
 
     def _red_policy(self, remote: _Remote, name: str) -> str:
         """The resolved remote-red policy for (entry, key); ``local`` at ``release-exact``
-        (RR.4: never consulted there) and for a seam that cannot say."""
-        if self.router.boundary == _RELEASE_EXACT:
+        (RR.4: never consulted there), at ``finish`` (PE.4: the local run decides) and for a
+        seam that cannot say."""
+        if self.router.boundary in (_RELEASE_EXACT, _FINISH):
             return "local"
         policy = getattr(self.router.trust, "remote_red_policy", None)
         if not callable(policy):

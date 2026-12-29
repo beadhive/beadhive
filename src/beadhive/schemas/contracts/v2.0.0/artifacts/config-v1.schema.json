@@ -6719,7 +6719,7 @@
       "description": "One `work.validation_trust.<entry-name>` entry (trust ADR section 8; routing ADR D3).\n\nKeyed by a routing entry's NAME; global layer only (a per-hive or host-layer value is\nrefused, never dropped). Every field left out takes its off value, and ``mode: off`` is\ntoday's behaviour byte for byte. Only remote types take a trust entry: ``local`` is refused\n(a local entry counts at every column with no trust entry). v1 implements ``gh-actions``;\n``gitea-act`` is deferred with its backend.",
       "properties": {
         "accept_at": {
-          "description": "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, release-exact]; finish-exact and release-exact require submit; any other column is refused.",
+          "description": "Columns an attestation may satisfy: a subset of [submit, merge, finish, finish-exact, release-exact]; finish, finish-exact and release-exact require submit; any other column is refused. finish counts only for the merge of one bead onto the integration branch (trust ADR Amendment PE.4).",
           "items": {
             "type": "string"
           },
@@ -6762,6 +6762,13 @@
           "default": null,
           "description": "ISO-8601 duration; absent uses the global verdict TTL. It may only shorten that TTL.",
           "title": "Max Age"
+        },
+        "merge_wait_seconds": {
+          "default": 900,
+          "description": "With finish in accept_at: the longest the merge of one bead waits for this entry's remote run, counted from the dispatch, before cancelling it and running the keys locally. The merge slot is held while it waits. Read nowhere else.",
+          "minimum": 1,
+          "title": "Merge Wait Seconds",
+          "type": "integer"
         },
         "mode": {
           "default": "off",
@@ -6807,7 +6814,7 @@
           "type": "boolean"
         },
         "shadow_at": {
-          "description": "Columns at which verdicts are verified and recorded but never count, under mode shadow or accept: a subset of [submit, merge, finish-exact, release-exact], disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the default) changes nothing.",
+          "description": "Columns at which verdicts are verified and recorded but never count, under mode shadow or accept: a subset of [submit, merge, finish, finish-exact, release-exact], disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the default) changes nothing.",
           "items": {
             "type": "string"
           },

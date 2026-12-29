@@ -169,6 +169,8 @@ __all__ = [
     "retained_junit_path",
 ]
 
+#: The integration-branch column (Amendment PE.4: the merge of one bead only).
+FINISH: Column = "finish"
 #: The exact-tree finish column (Amendment S1B, 1b.1).
 FINISH_EXACT: Column = "finish-exact"
 #: The release-exact column (Amendment RX, RX.1): the bump preflight's read of R.
@@ -255,7 +257,8 @@ _NOT_LOOSE = frozenset({"relaxed", "conservative"})
 _FINISH_EXACT_VALIDATION = frozenset({"relaxed"})
 _TIMEDELTA = TypeAdapter(dt.timedelta)
 #: The reader columns a shared result may count at (Amendment PE.3, step 1): the two before the
-#: integration branch.  ``finish``, ``finish-exact`` and ``release-exact`` are never here.
+#: integration branch.  ``finish-exact`` and ``release-exact`` are never here, and ``finish``
+#: only for the merge of one bead (PE.4, :meth:`ConfiguredTrustPolicy.shares`).
 SHARE_COLUMNS: tuple[str, ...] = ("submit", "merge")
 
 
@@ -533,6 +536,7 @@ class ConfiguredTrustPolicy:
         clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
         recorder: AttestationRecorder | None = None,
         shared_land: bool | None = None,
+        lands_one_bead: bool = False,
     ) -> None:
         self.trust = dict(trust)
         self.routed = dict(routed)
@@ -547,6 +551,15 @@ class ConfiguredTrustPolicy:
         #: F5: whether this hive's land onto the integration branch is a shared land; ``None``
         #: (unknown) refuses ``finish-exact`` and touches no other column.
         self.shared_land = shared_land
+        #: Amendment PE.4: whether this policy serves the merge of one bead onto the
+        #: integration branch, the only gate that counts anything at ``finish``.
+        self.lands_one_bead = lands_one_bead
+
+    def merge_wait_seconds(self, name: str) -> int | None:
+        """``merge_wait_seconds`` of entry ``name`` (Amendment PE.4), or ``None`` without a
+        trust entry."""
+        rule = self.trust.get(name)
+        return None if rule is None else rule.merge_wait_seconds
 
     def finish_exact_configured(self, name: str) -> bool:
         """Whether entry ``name``'s trust entry lists ``finish-exact`` in ``shadow_at`` or
@@ -606,6 +619,14 @@ class ConfiguredTrustPolicy:
             checks.append(
                 _no("accept-at", f"{boundary} is in shadow_at: verified and recorded, never counts")
             )
+        elif boundary == FINISH and not (self.lands_one_bead and self.shared_land is False):
+            checks.append(
+                _no(
+                    "accept-at",
+                    "finish counts only for the merge of one bead onto the integration "
+                    "branch, landing locally and not shared",
+                )
+            )
         else:
             checks.append(
                 _ok("accept-at")
@@ -652,11 +673,12 @@ class ConfiguredTrustPolicy:
 
     def shares(self, entry: BackendEntry, boundary: str) -> bool:
         """Amendment PE.3: may a reader at ``boundary`` take ``entry``'s results whatever gate
-        recorded them, and carry them?  Only ``share: true`` under ``mode: accept``, and only
-        before the integration branch.  It widens no other check."""
+        recorded them, and carry them?  Only ``share: true`` under ``mode: accept``, before the
+        integration branch or at the merge of one bead onto it (PE.4, where ``accept_at`` must
+        also list ``finish``).  It widens no other check."""
         rule = self.trust.get(entry.name)
         return (
-            boundary in SHARE_COLUMNS
+            (boundary in SHARE_COLUMNS or (boundary == FINISH and self.lands_one_bead))
             and not entry.is_local
             and self._mode(entry) == "accept"
             and rule is not None

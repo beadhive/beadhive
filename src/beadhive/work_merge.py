@@ -1690,7 +1690,9 @@ def _settle_landed_bead(api, cfg, entry, main, bead, bead_data, branch, base, sl
         union_rc = _union_rc(api, cfg, entry, parent, base) if union else 0
         if union_rc != 0 or not revalidates:
             return union_rc
-        return _postland_bead_rc(api, cfg, entry, main, base, parent, bead, on_main)
+        return _postland_bead_rc(
+            api, cfg, entry, main, base, parent, bead, on_main, lands_bead=True
+        )
 
     return work_land_proof.settle(
         api,
@@ -1890,12 +1892,27 @@ def _bounce_tail(api, bead, bounced):
 
 
 def _postland_bead_rc(
-    api, cfg, entry, main, base, pre, bead, on_main, override_reason="", override_actor=""
+    api,
+    cfg,
+    entry,
+    main,
+    base,
+    pre,
+    bead,
+    on_main,
+    override_reason="",
+    override_actor="",
+    *,
+    lands_bead=False,
 ):
     """The post-merge validation exit code for a bead land onto `base` (0 = green), recorded
     and counted; the red handling is the caller's. Shared by the local land
     (:func:`impl__postland_revalidate_bead`) and the shared land (``work_shared_land``), so both
-    validate the combined tip exactly alike under ``work.validation``."""
+    validate the combined tip exactly alike under ``work.validation``.
+
+    ``lands_bead`` is the local merge of one bead (trust ADR Amendment PE.4): onto the
+    integration branch, with ``finish`` in some ``accept_at``, its keys may count and go to a
+    remote runtime. A shared land never passes it."""
     command = api.config.validate_cmd(cfg, entry, "merge", main_gate=on_main)
     if override_reason:
         sha = api.worktree._branch_sha(entry, base)
@@ -1938,8 +1955,10 @@ def _postland_bead_rc(
             target_ref=base,
         )
     elif api.selective_validation.configured(cfg, entry):
+        from .bootstrap.attested_validation import may_accept_at
         from .validation_key_runner import CheckoutKeyRunner
 
+        landing = lands_bead and on_main and may_accept_at(cfg, "finish")
         vrc = api.selective_validation.run(
             entry,
             cfg,
@@ -1950,6 +1969,7 @@ def _postland_bead_rc(
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
             target_ref=base,
+            **({"lands_bead": True} if landing else {}),
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,
@@ -2013,7 +2033,17 @@ def impl__postland_revalidate_bead(
     merged = api.worktree.merged_tip(main, base, pre)
     try:
         vrc = _postland_bead_rc(
-            api, cfg, entry, main, base, pre, bead, on_main, override_reason, override_actor
+            api,
+            cfg,
+            entry,
+            main,
+            base,
+            pre,
+            bead,
+            on_main,
+            override_reason,
+            override_actor,
+            lands_bead=True,
         )
     except BaseException as exc:
         work_land_proof.no_verdict(
