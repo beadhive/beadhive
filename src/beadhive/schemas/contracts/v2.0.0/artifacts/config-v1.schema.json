@@ -6773,7 +6773,7 @@
         },
         "merge_wait_seconds": {
           "default": 900,
-          "description": "With finish in accept_at: the longest the merge of one bead waits for this entry's remote run, counted from the dispatch, before cancelling it and running the keys locally. The merge slot is held while it waits. At most 900, so the wait plus the local run stays under the 30 minutes after which another host treats the slot as stale; under 300 it can give up on a run that is not visible yet. Read nowhere else.",
+          "description": "With finish in accept_at: the longest the merge of one bead waits for this entry's remote run, counted from the dispatch, before cancelling it and running the keys locally. The merge slot is held while it waits. At most 900, to leave room under the 30 minutes after which another host treats the slot as stale; the local run and a release-lane wait have no bound, so it does not guarantee that. Under 300 it can give up on a run that is not visible yet. Read nowhere else.",
           "maximum": 900,
           "minimum": 1,
           "title": "Merge Wait Seconds",
@@ -6815,6 +6815,12 @@
         "pins": {
           "$ref": "#/$defs/GhActionsTrustPins",
           "description": "The verifier's identity pins for this entry (trust ADR section 5)."
+        },
+        "predispatch": {
+          "default": false,
+          "description": "Step 2b of trust ADR Amendment PE: after bh work submit passes, send the remote keys of the predicted merge tree without waiting; the merge waits for a run still going, before its slot. Needs finish in accept_at.",
+          "title": "Predispatch",
+          "type": "boolean"
         },
         "release_push": {
           "default": false,

@@ -3363,9 +3363,8 @@ integration branch. A host setting may require a local run of the remote keys on
   `release.local_confirm_keys` (default empty). It proves the release commit, not its parent, by
   runs that execute on this host; see `docs/RELEASE-BUMP.md`, "The local confirm before the
   push".
-- **Not built yet.** Runs sent at `submit` for the predicted merge tree (PE.4): built by
-  `bh-l7z0dv`.
-  The report of the PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`,
+- **Step 2b** (`predispatch`, runs sent at `submit`): built by `bh-l7z0dv`, off by default.
+- **The report of the PE.5 pairs**: built by `bh-5la01g`. `union`, `postland`, `molecule`,
   `finish-exact` and `release-exact` read as before, and so does every gate at `finish` but the
   merge of one bead.
 - **The other readers** (`bh-cm0sa6`) are listed below. None was changed.
@@ -3409,8 +3408,9 @@ integration branch. A host setting may require a local run of the remote keys on
   to the local run whatever `on_remote_red` says.
 - **The wait.** `work.validation_trust.<entry>.merge_wait_seconds` (900) bounds it, counted from
   before the dispatch. Past it the run is cancelled and the key runs locally; the entry's
-  circuit breaker is not charged. At most 900: another host treats a slot older than 30 minutes
-  as stale, so the wait plus the local run must stay under that. A value under the 300 seconds a
+  circuit breaker is not charged. At most 900, to leave room under the 30 minutes after which
+  another host treats a slot as stale; the local run and the release-lane wait have no bound, so
+  the cap does not guarantee it. A value under the 300 seconds a
   dispatched run has to become visible can give up on a run that is not visible yet.
 - **The merge slot is held** while the gate waits. Another merge of the hive does not queue
   behind it: it exits 1 at once with "could not acquire merge slot", for as long as
@@ -3437,7 +3437,38 @@ integration branch. A host setting may require a local run of the remote keys on
 - An older `bh` refuses `finish` in `accept_at` and `shadow_at`, and the unknown
   `merge_wait_seconds`. The fleet reader guard floors all three at 0.54.24. An older `bh` that
   reads `finish` stops with a `ConfigError` on almost every command, `bh config set` included, so
-  it cannot remove the value: only a hand edit of its config recovers it.
+  it cannot remove the value: one in a host config takes a hand edit, a fleet value an upgraded
+  publisher or host.
+
+### Step 2b as built
+
+`work.validation_trust.<entry>.predispatch`, off by default, beside `finish` in `accept_at`
+(`modules/work/application/predispatch.py`).
+
+- **Which bead.** Only one whose merge would carry the one-bead mark: a leaf bead, landing onto
+  the integration branch, `work.landing: local`, not shared, validated per key. Not an epic, a
+  batch or a child of an epic.
+- **The tree.** After submit's gate and review gate, the merge of the bead tip onto the
+  integration branch is built in a scratch checkout with the land's own merge command. Its commit
+  is kept at `refs/bh/predict/<bead>`. A conflict sends nothing.
+- **What is sent.** The keys the merge's own gate would find pending for that commit, carried and
+  proven keys left out, as `gate` jobs at `finish` on a `main-with-input` entry. No identity lock,
+  no release-lane wait (a held lane sends nothing), no shadow. A key routing would place locally
+  (the job limit, an unhealthy or refusing entry) is not sent. The workflow is unchanged.
+- **The ledger.** The request is kept `released`, `abandoned` and `predicted`: no orphan pass
+  cancels it, and the pass that finds it finished puts each key through the seam at `finish`. An
+  accepted result is kept in the attested store under the predicted tree, a red one as a report,
+  and the validate ref is deleted.
+- **Proof.** Only by tree. The merge's gate reads a record when the tree it wrote is that tree.
+- **The wait.** Before the merge slot, `bh work merge` waits for a run of the tree
+  `git merge-tree` says it will write, at most `merge_wait_seconds`. What it spent counts against
+  the same bound for anything the gate then sends; a wait that used all of it sends nothing and
+  runs the keys locally. A run of another tree is cancelled. An interrupt of the wait merges
+  nothing and leaves the run to the next `bh work merge`.
+- **Cancelling.** A resubmit with another tree, a bounce and an abandon cancel the run and delete
+  its refs. A cancel that fails leaves an ordinary released request, which the next orphan pass
+  cancels. Turning `predispatch` off stops nothing already sent: a finished run is still attested.
+- **Submit** neither waits for a run nor fails because of a send.
 
 ### Who reads proof (`bh-cm0sa6`)
 

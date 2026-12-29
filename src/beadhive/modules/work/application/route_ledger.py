@@ -240,6 +240,10 @@ class LedgerEntry:
     merge: str | None = None
     parent: str | None = None
     container: str | None = None
+    #: A request sent at submit for a predicted merge tree (trust ADR Amendment PE.4): released
+    #: and ``abandoned`` at once, and attested when an orphan pass ingests it.  Serialised only
+    #: when set.
+    predicted: bool = False
 
     def __post_init__(self) -> None:
         parts = (self.merge, self.parent, self.container)
@@ -289,6 +293,8 @@ class LedgerEntry:
                 "parent": self.parent,
                 "container": self.container,
             }
+        if self.predicted:
+            data["predicted"] = True
         return data
 
     def _base_json(self) -> dict:
@@ -345,6 +351,7 @@ class LedgerEntry:
             merge=merge,
             parent=parent,
             container=container,
+            predicted=data.get("predicted") is True,
         )
 
 
@@ -575,6 +582,60 @@ class RouteLedger:
             )
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
+
+    def hand_off(self, entry: LedgerEntry) -> LedgerEntry:
+        """Release a request sent ahead of its gate (Amendment PE.4): nobody waits on it, no
+        orphan pass cancels it, and the pass that sees it terminal attests it."""
+        with self._locked():
+            fresh = self._fresh(entry) or entry
+            updated = replace(
+                fresh,
+                state="released",
+                reason="sent ahead for a predicted merge tree",
+                cancel="abandoned",
+                predicted=True,
+            )
+            self._write(self._path(entry.name, entry.job), updated.to_json())
+        return updated
+
+    def predicted(self, bead: str) -> list[LedgerEntry]:
+        """The requests sent ahead for ``bead`` still in the ledger."""
+        return [e for e in self.entries() if e.predicted and e.ref.bead == bead]
+
+    def drop_predicted(
+        self, bead: str, backends: Mapping[str, RemoteBackend], *, keep_tree: str = ""
+    ) -> int:
+        """Cancel ``bead``'s requests sent ahead, but those of ``keep_tree``, delete their
+        validate refs and forget them; how many were stopped.  One whose cancel fails stays as
+        an ordinary released gate request, which the next orphan pass cancels."""
+        stopped = 0
+        for found in self.predicted(bead):
+            if keep_tree and found.ref.tree == keep_tree:
+                continue
+            path = self._path(found.name, found.job)
+            with self._entry_lock(path) as mine:
+                if not mine:
+                    continue  # being ingested now
+                backend = backends.get(found.name)
+                try:
+                    if backend is None:
+                        raise RemoteBackendError("no backend for this entry")
+                    with contextlib.suppress(RemoteCancelUnsupported):
+                        backend.cancel(found.ref)
+                except RemoteBackendError:
+                    with self._locked():
+                        fresh = self._fresh(found)
+                        if fresh is not None:
+                            kept = replace(fresh, predicted=False, cancel="none")
+                            self._write(path, kept.to_json())
+                    continue
+                delete = getattr(backend, "delete", None)
+                if callable(delete):
+                    with contextlib.suppress(RemoteBackendError):
+                        delete(found.ref)
+                self.close(found)
+                stopped += 1
+        return stopped
 
     def restore(self, entry: LedgerEntry) -> LedgerEntry:
         """Write ``entry`` back as this process's ``open`` request (bh-1ny163): a run an earlier

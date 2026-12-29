@@ -34,6 +34,8 @@ hive's trust settings, the advisory store, the catalog, the duration history).
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import os
 import shutil
 import subprocess
@@ -55,6 +57,7 @@ from ..modules.work.application.route_ledger import (
     LedgerEntry,
     Reclaimed,
     RouteLedger,
+    attest_checked,
     producer_problem,
 )
 from ..modules.work.application.trust_policy import EXACT_COLUMNS, ConfiguredTrustPolicy
@@ -74,7 +77,12 @@ from ..modules.work.application.validation_routing import (
     sharded_keys,
 )
 from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
-from ..modules.work.contracts.trust_seam import COLUMNS, FinishCandidate, RemoteResult
+from ..modules.work.contracts.trust_seam import (
+    COLUMNS,
+    Accepted,
+    FinishCandidate,
+    RemoteResult,
+)
 from ..modules.work.domain.landing_boundary import landing_boundary
 from ..modules.work.domain.remote_attestation import command_hash
 from .attested_validation import HiveTrustSettings, trust_policy_for_hive
@@ -85,10 +93,12 @@ __all__ = [
     "GateKey",
     "RoutingRefused",
     "backend_for",
+    "cancel_predicted",
     "configured_shard_problems",
     "finish_in_flight",
     "gate_router",
     "nested_request",
+    "predicted_runs",
     "recipe_shardability",
     "reclaim_routes",
     "routing_table",
@@ -215,8 +225,10 @@ def _ingest(
     catalog: Mapping[str, str],
     backends: Mapping[str, RemoteBackend],
     echo: Callable[[str], None],
+    ledger: RouteLedger,
 ) -> Callable[[LedgerEntry, list[RemoteVerdict]], None]:
-    """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports."""
+    """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports, or the
+    acceptance of a request sent ahead (Amendment PE.4)."""
 
     def ingest(entry: LedgerEntry, verdicts: list[RemoteVerdict]) -> None:
         stored = 0
@@ -227,6 +239,8 @@ def _ingest(
             except Exception as exc:  # noqa: BLE001 -- one bad verdict never hides the rest
                 echo(f"  · {entry.name}: advisory verdict not stored: {type(exc).__name__}")
         reports = _shadow_reports(policy, store, catalog, backends, entry, verdicts, echo)
+        if entry.predicted:
+            _attest_ahead(policy, ledger, catalog, backends, entry, verdicts, echo)
         echo(
             f"  · {entry.purpose} results of {', '.join(entry.keys)} from {entry.name} "
             f"(run {entry.ref.run_id}) ingested: {stored} advisory record(s), "
@@ -234,6 +248,60 @@ def _ingest(
         )
 
     return ingest
+
+
+def _attest_ahead(
+    policy: ConfiguredTrustPolicy,
+    ledger: RouteLedger,
+    catalog: Mapping[str, str],
+    backends: Mapping[str, RemoteBackend],
+    entry: LedgerEntry,
+    verdicts: list[RemoteVerdict],
+    echo: Callable[[str], None],
+) -> None:
+    """A run nobody waited for, sent for a predicted merge tree: each key goes through the seam
+    at ``finish`` as the merge's own gate would take it, so an accepted one is kept in the
+    attested store under the run's tree, and a red one as a report that bars it.  The run's
+    validate ref is deleted."""
+    routed = policy.routed.get(entry.name)
+    port = backends.get(entry.name)
+    if routed is None or port is None or entry.boundary != "finish":
+        return
+    lands = copy.copy(policy)
+    lands.lands_one_bead = True
+    fetch = getattr(port, "signed_material", None)
+    for key in entry.keys:
+        command = catalog.get(key)
+        if command is None:
+            continue
+        try:
+            attestation, bundle = fetch(entry.ref, key) if callable(fetch) else (None, None)
+            result = RemoteResult(
+                ref=entry.ref,
+                verdicts=tuple(verdicts),
+                attestation=attestation,
+                bundle=bundle if attestation is not None else None,
+                corr=entry.corr,
+            )
+            decision = attest_checked(
+                ledger,
+                lands,
+                routed,
+                key,
+                "finish",
+                entry.ref.tree,
+                command_hash(command),
+                result,
+            )
+        except Exception as exc:  # noqa: BLE001 -- unattested is the safe answer
+            echo(f"  · {key} of a run sent ahead: not attested ({type(exc).__name__})"[:300])
+            continue
+        verdict = "accepted" if isinstance(decision, Accepted) else "not accepted"
+        echo(f"  · {key} of a run sent ahead on {entry.name}: {verdict}")
+    delete = getattr(port, "delete", None)
+    if callable(delete):
+        with contextlib.suppress(Exception):  # the entry's prune removes it later
+            delete(entry.ref)
 
 
 def _store_shards(
@@ -350,8 +418,31 @@ def reclaim_routes(
 def _reclaim(ledger, policy, settings, table, backends, store_advisory, catalog, echo):
     assert settings.validation_root is not None
     store = AttestedStore(settings.validation_root)
-    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo)
+    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo, ledger)
     return ledger.reclaim(backends, ingest, max_age_s=_max_age(table))
+
+
+def predicted_runs(cfg, entry, settings: HiveTrustSettings, bead: str, *, host_work=None) -> list:
+    """The requests sent ahead for ``bead`` still in the hive's route ledger."""
+    root = settings.validation_root
+    return [] if root is None else RouteLedger(root / ROUTES_DIR).predicted(bead)
+
+
+def cancel_predicted(
+    cfg,
+    entry,
+    settings: HiveTrustSettings,
+    bead: str,
+    *,
+    keep_tree: str = "",
+    host_work: Mapping | None = None,
+) -> int:
+    """Cancel ``bead``'s requests sent ahead (but those of ``keep_tree``); how many stopped."""
+    if not predicted_runs(cfg, entry, settings, bead):
+        return 0
+    table = routing_table(cfg, entry, host_work=host_work)
+    ledger, _policy, backends, _health = _ledger_parts(cfg, entry, settings, table)
+    return ledger.drop_predicted(bead, backends, keep_tree=keep_tree)
 
 
 def gate_router(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import dataclasses
 import fnmatch
 import hashlib
@@ -984,6 +985,7 @@ def run(
     routed: bool = True,
     only_keys: Collection[str] | None = None,
     lands_bead: bool = False,
+    send_ahead_to: Callable[..., None] | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -1066,7 +1068,152 @@ def run(
             routed=routed,
             only_keys=only_keys,
             lands_bead=lands_bead,
+            send_ahead_to=send_ahead_to,
         )
+
+
+#: What the merge of one bead waited for a run sent ahead before its slot (trust ADR Amendment
+#: PE.4): the seconds, and whether that was all of ``merge_wait_seconds``.
+_MERGE_WAITED: contextvars.ContextVar[tuple[float, bool]] = contextvars.ContextVar(
+    "bh_merge_waited", default=(0.0, False)
+)
+
+
+@contextlib.contextmanager
+def merge_waited(seconds: float, exhausted: bool):
+    """The gates inside share one ``merge_wait_seconds`` with what was already waited."""
+    token = _MERGE_WAITED.set((seconds, exhausted))
+    try:
+        yield
+    finally:
+        _MERGE_WAITED.reset(token)
+
+
+def predicted_runs(entry, cfg, bead: str, *, collect: bool = False) -> list:
+    """The requests sent ahead for ``bead`` still in the route ledger (Amendment PE.4);
+    ``collect`` first runs one orphan pass, which attests and drops those that are done."""
+    from .bootstrap import validation_routing as routing
+
+    if collect:
+        _reclaim_ahead(entry, cfg)
+    settings = hive_trust_settings(cfg, entry)
+    return routing.predicted_runs(cfg, entry, settings, bead)
+
+
+def _reclaim_ahead(entry, cfg) -> None:
+    from . import registry
+    from .bootstrap import validation_routing as routing
+
+    hive = registry.hive_dir(entry)
+
+    def store_advisory(verdict, junit_paths, backend_name):
+        return validation_records.ingest_advisory(
+            hive, verdict, junit_paths, backend_name=backend_name
+        )
+
+    routing.reclaim_routes(
+        cfg,
+        entry,
+        hive_trust_settings(cfg, entry, create=True),
+        store_advisory=store_advisory,
+        catalog={key.name: key.cmd for key in attest_keys(config.attest_config(cfg, entry))},
+        echo=typer.echo,
+        host_work=_host_work(),
+    )
+
+
+def cancel_predicted(entry, cfg, bead: str, *, keep_tree: str = "") -> int:
+    """Cancel ``bead``'s requests sent ahead, but those of ``keep_tree``; how many stopped."""
+    from .bootstrap import validation_routing as routing
+
+    return routing.cancel_predicted(
+        cfg,
+        entry,
+        hive_trust_settings(cfg, entry),
+        bead,
+        keep_tree=keep_tree,
+        host_work=_host_work(),
+    )
+
+
+class _WouldRun(Exception):
+    """A send-ahead reached a command of no key (catalog drift, no catalog): nothing to send."""
+
+
+def send_ahead(
+    entry,
+    cfg,
+    *,
+    base_rev: str,
+    head_rev: str,
+    legacy_cmd: str,
+    repo_path: str,
+    target_ref: str,
+    bead: str,
+    in_flight: Collection[str] = frozenset(),
+) -> list[str]:
+    """Send the remote keys ``head_rev``, the predicted merge of ``bead``, has no proof of, and
+    wait for nothing (trust ADR Amendment PE.4, step 2b); the keys sent.
+
+    The keys are those the merge's own gate would find pending: :func:`run` with its arguments,
+    which carries and reuses as any gate does, stopped before anything runs.  They go at
+    ``finish`` with the one-bead mark, as gate jobs, on a ``main-with-input`` entry; no identity
+    lock, no release-lane wait and no shadow.  Nothing is sent while the release lane is held,
+    nor where routing places a key locally (the entry at its job limit, unhealthy, refused)."""
+    sent: list[str] = []
+    lane = release_lane_for()
+    if lane is not None and lane.held() is not None:
+        typer.echo("  · predispatch: a release holds the lane; nothing sent", err=True)
+        return sent
+
+    def send(*, keys, pending, repo) -> None:
+        pending = [key for key in pending if key.name not in in_flight]
+        if not pending:
+            return
+        router = _gate_router(
+            entry,
+            cfg,
+            keys=keys,
+            pending=pending,
+            phase="merge",
+            target_ref=target_ref,
+            repo=repo,
+            head_rev=head_rev,
+            lands_bead=True,
+        )
+        if router is None or isinstance(router, int) or router.boundary != "finish":
+            return
+        router.io = dataclasses.replace(
+            router.io,
+            hold_identity=lambda _tree, _hash: contextlib.nullcontext(),
+            admit_release=lambda _commit: None,
+        )
+        gate = _start_gate(router, entry, repo, head_rev, bead, None, pending, shadows=False)
+        try:
+            sent.extend(gate.hand_off())
+        finally:
+            gate.close()
+
+    def nothing(cmd: str) -> int:
+        raise _WouldRun(cmd)
+
+    with contextlib.suppress(_WouldRun):
+        run(
+            entry,
+            cfg,
+            base_rev=base_rev,
+            head_rev=head_rev,
+            phase="merge",
+            main_gate=True,
+            legacy_cmd=legacy_cmd,
+            repo_path=repo_path,
+            target_ref=target_ref,
+            bead=bead,
+            lands_bead=True,
+            runner=nothing,
+            send_ahead_to=send,
+        )
+    return sent
 
 
 class _NeedsRun(Exception):
@@ -1901,6 +2048,8 @@ def _start_gate(
     keys: Sequence,
     candidate=None,
     release_commit: str | None = None,
+    *,
+    shadows: bool = True,
 ):
     """Route and dispatch the gate's pending keys (remote first, then shadows).
     ``release_commit`` is a release gate's R (Amendment RX): the request then carries R."""
@@ -1922,7 +2071,11 @@ def _start_gate(
     candidate = Candidate(
         tree=tree or "", commit=commit, bead=str(name), finish=candidate, release=release
     )
-    return router.start([_gate_key(key) for key in keys], candidate)
+    return router.start(
+        [_gate_key(key) for key in keys],
+        candidate,
+        **({} if shadows else {"shadows": False}),
+    )
 
 
 def dispatch_finish_shadow(
@@ -2306,6 +2459,7 @@ def _run(
     routed: bool = True,
     only_keys: Collection[str] | None = None,
     lands_bead: bool = False,
+    send_ahead_to: Callable[..., None] | None = None,
 ) -> int:
     if release_commit is not None:
         from . import registry
@@ -2588,6 +2742,18 @@ def _run(
     if subset_local:
         by_name = check_subset.apply(by_name, subset_local)
 
+    if send_ahead_to is not None:  # nothing runs: the pending keys are only sent (PE.4)
+        absent = []
+        for name, _ in pending:
+            if name == stateful_probe.PROBE_KEY:
+                continue
+            verdict = validation_ledger.key_verdict(entry, head_rev, by_name[name], cfg=cfg)
+            if not red_stands(by_name[name], verdict):
+                absent.append(by_name[name])
+        if absent:
+            send_ahead_to(keys=keys, pending=absent, repo=repo)
+        return 0
+
     def dispatch(pending: list[tuple[str, bool]]) -> int:
         """Route, precheck and run the pending keys (the gate's routing snapshot); a wait for
         the release lane is stamped on the run manifests it begins (bh-7yqvzp)."""
@@ -2600,6 +2766,9 @@ def _run(
         # does the stateful probe.
         local_only = {name for name, decision in subset_local.items() if decision.subset}
         local_only.add(stateful_probe.PROBE_KEY)
+        if lands_bead and _MERGE_WAITED.get()[1]:
+            typer.echo("  · not sent: the merge has waited merge_wait_seconds; running here")
+            local_only.update(name for name, _ in pending)
         if lands_bead:
             for name, _ in pending:
                 try:
@@ -2630,6 +2799,8 @@ def _run(
         )
         if isinstance(router, int):
             return router  # routing refused before any key ran (exit 2)
+        if router is not None and lands_bead:
+            router.waited = _MERGE_WAITED.get()[0]
 
         fail_fast = fail_fast_enabled(cfg, entry)
         stopped_after = ""

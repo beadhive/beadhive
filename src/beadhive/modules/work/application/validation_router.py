@@ -367,6 +367,8 @@ class ValidationRouter:
         self.io = io
         self.boundary = boundary
         self.durations = durations or Durations()
+        #: Seconds of ``merge_wait_seconds`` already spent before the merge slot (PE.4).
+        self.waited = 0.0
         #: The catalog fact (bh-ep351k): the keys whose ``attest-<key>`` recipe the shard runner
         #: can shard (:func:`~.validation_routing.shardable_keys`), answered for every key an
         #: entry shards, not only this gate's.  ``None`` (no recipe source) falls back to each
@@ -398,7 +400,9 @@ class ValidationRouter:
         health = {name: reason for name, reason in self.io.health.items() if reason is not None}
         return self.ledger.observation(self.table, health=health, local_queued=self.io.local_queued)
 
-    def start(self, keys: Sequence[GateKey], candidate: Candidate) -> RoutedGate:
+    def start(
+        self, keys: Sequence[GateKey], candidate: Candidate, *, shadows: bool = True
+    ) -> RoutedGate:
         """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`.
 
         Anything raised part-way (a backend bug, ``KeyboardInterrupt``) closes the gate before
@@ -407,7 +411,8 @@ class ValidationRouter:
         gate = RoutedGate(self, keys, candidate)
         try:
             gate._place_all()
-            gate._send_shadows()
+            if shadows:
+                gate._send_shadows()
         except BaseException:
             with contextlib.suppress(Exception):  # the original error is the one to report
                 gate.close()
@@ -813,7 +818,20 @@ class RoutedGate:
             return None
         ask = getattr(self.router.trust, "merge_wait_seconds", None)
         seconds = ask(backend.name) if callable(ask) else None
-        return None if seconds is None else self.io.clock() + seconds
+        if seconds is None:
+            return None
+        # What the merge already waited before its slot (PE.4) counts against the same bound.
+        return self.io.clock() + max(0.0, seconds - self.router.waited)
+
+    def hand_off(self) -> list[str]:
+        """Leave every remote gate request running for a later orphan pass to attest (Amendment
+        PE.4, sent ahead at submit); the keys they carry.  :meth:`close` then cancels none."""
+        sent: list[str] = []
+        for remote in list(self.remote):
+            self.router.ledger.hand_off(remote.entry)
+            self.remote.remove(remote)
+            sent.extend(remote.keys)
+        return sent
 
     # ---- shadows (step 4) ----------------------------------------------------------------
 
