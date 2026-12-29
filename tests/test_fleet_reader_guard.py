@@ -760,3 +760,9 @@ def test_merge_wait_seconds_needs_readers_that_know_it(monkeypatch):
     _value_env(monkeypatch, lambda: [("frame f1", "0.54.23")])
     refusal, _ = guard.preflight("work.validation_trust.gh-actions.merge_wait_seconds", 900)
     assert refusal is not None and "0.54.24 or newer" in refusal
+
+
+def test_predispatch_needs_readers_that_know_it(monkeypatch):
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.23")])
+    refusal, _ = guard.preflight("work.validation_trust.gh-actions.predispatch", True)
+    assert refusal is not None and "0.54.24 or newer" in refusal

@@ -604,3 +604,16 @@ def test_a_red_recorded_while_waiting_runs_the_key_here(tmp_path, monkeypatch, r
         red_on_arrival=lambda _name: red,
     )
     assert (rc, ran) == ((1, ["just attest-stateful"]) if red else (0, []))
+
+
+@pytest.mark.parametrize("waited,left", [(0.0, 9), (7.0, 2), (30.0, 0)])
+def test_what_was_waited_before_the_slot_counts_against_the_same_bound(tmp_path, waited, left):
+    """PE.4 step 2b (bh-l7z0dv): ``merge_wait_seconds`` is spent once, not once per wait."""
+    trust = _Trust({"*": "local"})
+    trust.wait = 9
+    _backend, router, _seen = _sent(tmp_path, trust)
+    router.waited = waited
+    gate = router.start([_rr.key("stateful")], _rr.CANDIDATE)
+    (remote,) = gate.remote
+    assert remote.wait_until - router.io.clock() == left
+    gate.close()
