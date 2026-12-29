@@ -397,6 +397,7 @@ def test_accept_at_and_the_seam_table_are_one_definition():
     assert accepting_columns("gh-actions", "main-with-input") == (
         "submit",
         "merge",
+        "finish",
         "finish-exact",
         "release-exact",
     )
@@ -410,20 +411,20 @@ def test_accept_at_and_the_seam_table_are_one_definition():
 
 
 def test_opening_a_column_is_one_change_to_trust_accept_columns(world, monkeypatch):
-    # Today finish is refused by the config and never counts in the seam.
+    # Today molecule is refused by the config and never counts in the seam.
     with pytest.raises(ValueError, match="accept_at may list only"):
-        world.rule(accept_at=["finish"])
-    forced = world.rule().model_copy(update={"accept_at": ["submit", "merge", "finish"]})
-    assert not world.policy(forced).counts(ENTRY, KEY, "finish")
+        world.rule(accept_at=["molecule"])
+    forced = world.rule().model_copy(update={"accept_at": ["submit", "merge", "molecule"]})
+    assert not world.policy(forced).counts(ENTRY, KEY, "molecule")
     # A later amendment changes the ONE constant; config and seam follow it together.
-    monkeypatch.setattr(config_contracts, "TRUST_ACCEPT_COLUMNS", ("submit", "merge", "finish"))
-    opened = world.rule(accept_at=["finish"])
-    assert world.policy(opened).counts(ENTRY, KEY, "finish")
+    monkeypatch.setattr(config_contracts, "TRUST_ACCEPT_COLUMNS", ("submit", "merge", "molecule"))
+    opened = world.rule(accept_at=["molecule"])
+    assert world.policy(opened).counts(ENTRY, KEY, "molecule")
 
 
 @pytest.mark.parametrize(
     "column",
-    [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact", "release-exact")],
+    [c for c in COLUMNS if c not in ("submit", "merge", "finish", "finish-exact", "release-exact")],
 )
 def test_nothing_outside_the_accept_columns_ever_counts(world, column):
     forced = world.rule().model_copy(update={"accept_at": list(COLUMNS)})
