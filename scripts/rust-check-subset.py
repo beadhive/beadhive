@@ -37,6 +37,9 @@ asks:
   that produces no test binary fails; a base that cannot be diffed runs every parity binary.
 
 A new payload-spawning test not named here simply always runs.
+
+The same inputs decide whether the ``rust`` key runs at all: :data:`KEY_SELECTORS` is derived from
+them (bh-ob7h48), and the key's published selectors must equal it.
 """
 
 from __future__ import annotations
@@ -91,18 +94,40 @@ _BD_OPS = (f"{_OPS}bd.rs", f"{_OPS}bd/*", f"{_OPS}beads_api.rs", f"{_OPS}work_re
 #: The replay's Python side: ``native_replay.rs`` runs ``tests/harness/oracle_runner.py`` with
 #: ``PYTHONPATH=tests``, which imports the ``harness`` package (its ``__init__``), the
 #: ``oracle_*`` modules and ``isolation_port`` (which loads ``scripts/isolation.py``). The
-#: guard test checks the runner's import closure stays inside this list.
+#: ``oracle_*`` modules import ``beads``, which loads the bd and dolt helpers; the fence reads
+#: its profiles. The guard test checks the runner's import closure stays inside this list.
 _REPLAY_HARNESS = (
     "tests/harness/__init__.py",
     "tests/harness/isolation_port.py",
     "tests/harness/oracle_*",
+    "tests/harness/beads.py",
+    "tests/harness/bd_binary.py",
+    "tests/harness/dolt_root.py",
     "scripts/isolation.py",
+    "scripts/isolation-profiles.toml",
+    "scripts/isolate",
     "scripts/hermetic.sh",
 )
 #: The payload-side helper the config and bd parity binaries run in their worlds.
 _PARITY_FIXTURE = f"{_TESTS}fixtures/config_parity.py"
 #: The payload's config code, the other side of the config and bd parity binaries.
 _PAYLOAD_CONFIG = ("src/beadhive/config*", "src/beadhive/modules/config/*")
+#: How every payload command starts and is dispatched: all four binaries go through it.
+_PAYLOAD_ENTRY = (
+    "src/beadhive/cli_entrypoint.py",
+    "src/beadhive/cli_fastpath.py",
+    "src/beadhive/cli_root.py",
+    "src/beadhive/adapters/cli/*",
+)
+#: The payload's bd passthrough: the command, its engine, and how it routes and forwards.
+_PAYLOAD_BD = (
+    "src/beadhive/bd_passthrough*",
+    "src/beadhive/bd.py",
+    "src/beadhive/route.py",
+    "src/beadhive/hive_forward.py",
+)
+# These are not the payload's whole import or call closure, which is about half of
+# ``src/beadhive``; docs/ATTEST-KEYS.md says what is left to the full key on GitHub.
 
 
 @dataclass(frozen=True)
@@ -127,6 +152,9 @@ PARITY: Mapping[str, ParityBinary] = {
             "tests/oracle/corpus-*/*",
             "tests/oracle/templates/*",
             *_REPLAY_HARNESS,
+            *_PAYLOAD_ENTRY,
+            *_PAYLOAD_BD,
+            *_PAYLOAD_CONFIG,
         ),
     ),
     "native_config_write": ParityBinary(
@@ -136,6 +164,7 @@ PARITY: Mapping[str, ParityBinary] = {
             *_CONFIG_WRITE_OPS,
             f"{_TESTS}native_config_write.rs",
             _PARITY_FIXTURE,
+            *_PAYLOAD_ENTRY,
             *_PAYLOAD_CONFIG,
         ),
     ),
@@ -146,6 +175,7 @@ PARITY: Mapping[str, ParityBinary] = {
             *_CONFIG_GET_OPS,
             f"{_TESTS}native_config_parity.rs",
             _PARITY_FIXTURE,
+            *_PAYLOAD_ENTRY,
             *_PAYLOAD_CONFIG,
         ),
     ),
@@ -157,7 +187,8 @@ PARITY: Mapping[str, ParityBinary] = {
             f"{_TESTS}native_bd.rs",
             f"{_TESTS}support/*",
             _PARITY_FIXTURE,
-            "src/beadhive/bd_passthrough*",
+            *_PAYLOAD_ENTRY,
+            *_PAYLOAD_BD,
             *_PAYLOAD_CONFIG,
         ),
     ),
@@ -209,6 +240,44 @@ INERT: Mapping[str, str] = {
     "tests/harness/test_durations.json": "pytest scheduling data",
     "tests/harness/collection_index.json": "pytest collection data",
 }
+#: What the ``rust`` key owns besides the parity inputs: the workspace and its tools.
+_KEY_WORKSPACE = (
+    "crates/*",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rustfmt*.toml",
+    "deny.toml",
+    ".cargo/*",
+    ".mise.toml",
+    "scripts/rust-*",
+    "docs/schemas/wire/*",
+)
+#: The oracle tree whole (the ownership table and the anticheat baseline with the recordings),
+#: and the environment every parity binary spawns the payload in.
+_KEY_PAYLOAD = ("tests/oracle/*", "pyproject.toml", "uv.lock", ".python-version")
+
+
+def _key_selectors() -> tuple[str, ...]:
+    patterns = dict.fromkeys(
+        (
+            *_KEY_WORKSPACE,
+            *(pattern for binary in PARITY.values() for pattern in binary.inputs),
+            *_KEY_PAYLOAD,
+        )
+    )
+    return tuple(
+        pattern
+        for pattern in patterns
+        if not any(other != pattern and matches_path(pattern, other) for other in patterns)
+    )
+
+
+#: The ``rust`` key's selectors (``work.attest.keys``, the operator's to publish): every parity
+#: input. Payload code outside it can still move a parity answer (`config set` and `config unset`
+#: in cli.py, bh-g7m2no); docs/ATTEST-KEYS.md says what is left out.
+KEY_SELECTORS = _key_selectors()
+
 #: Left to the full key (`just rust-test`), always.
 DEFERRED = (
     "the uv-download feature build of beadhive (its clippy pass and its tests)",
