@@ -1,12 +1,15 @@
-"""``bh hive list`` runs on its own one-command tree (bh-d7nh7b): what it loads, the startup
-config read it keeps, and that both trees bind the command the same way.
+"""``bh hive list``, ``hive status`` and ``config get`` run on their own one-command trees
+(bh-d7nh7b, bh-jll5jw): what each command may load, the startup config read they keep, and that
+both trees bind them the same way. ``bh work show`` is pinned to its own ``work`` tree.
 
-The import pin runs the real entry point in a subprocess on a disposable hive.
+The import pins run the real entry point in a subprocess on a disposable hive. Output parity
+across kinds of host is in ``test_cli_fastpath_leaves.py``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +30,7 @@ __all__ = ["hive"]  # the shared fixture, re-exported for pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-#: What ``hive list`` does not use: the rest of the command tree and these.
+#: What none of these commands uses: the rest of the command tree and these.
 UNUSED = (
     "beadhive.cli",
     "beadhive.host_cli",
@@ -50,16 +53,38 @@ try:
 except SystemExit as exc:
     code = exc.code
 loaded = sorted(m for m in {modules!r} if m in sys.modules)
-print(json.dumps({{"code": code or 0, "loaded": loaded}}))
+ours = sorted(m for m in sys.modules if m.startswith("beadhive"))
+print(json.dumps({{"code": code or 0, "loaded": loaded, "ours": ours}}))
 """
 
 
-def test_hive_list_loads_nothing_it_does_not_use(hive, monkeypatch):
+#: The one-command trees, which need not even the ``work`` group.
+LEAVES = [["hive", "list"], ["hive", "status"], ["config", "get", "providers"]]
+
+#: The most ``beadhive*`` modules each may load on the fixture hive, about 5 % above the count
+#: when set: :data:`UNUSED` names a few, this holds back everything else. Raise a ceiling only for
+#: a module the command really needs.
+CEILINGS = {"hive list": 236, "hive status": 236, "config get": 110}
+
+
+@pytest.mark.parametrize(
+    "argv, unused",
+    [(argv, UNUSED) for argv in LEAVES]
+    # `work show` needs its group, intake included; never the rest of the command tree
+    + [(["work", "show", "mr-1"], UNUSED[:4])],
+    ids=lambda value: " ".join(value[:2]),
+)
+def test_a_command_loads_nothing_it_does_not_use(hive, tmp_path, monkeypatch, argv, unused):
+    bin_dir = tmp_path / "read-bin"
+    bin_dir.mkdir()
+    (bin_dir / "bd").write_text('#!/bin/sh\necho "[]"\n')
+    (bin_dir / "bd").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
     monkeypatch.setenv("BH_SKIP_SETUP_CHECK", "1")
 
     result = subprocess.run(
-        [sys.executable, "-c", _RAN.format(argv=["hive", "list"], modules=list(UNUSED))],
+        [sys.executable, "-c", _RAN.format(argv=argv, modules=list(unused))],
         cwd=hive.main,
         capture_output=True,
         text=True,
@@ -68,7 +93,17 @@ def test_hive_list_loads_nothing_it_does_not_use(hive, monkeypatch):
 
     lines = result.stdout.strip().splitlines()
     assert lines, result.stderr
-    assert json.loads(lines[-1]) == {"code": 0, "loaded": []}, result.stderr
+    outcome = json.loads(lines[-1])
+    ours = outcome.pop("ours")
+    assert outcome == {"code": 0, "loaded": []}, result.stderr
+    name = " ".join(argv[:2])
+    if name in CEILINGS:
+        assert len(ours) <= CEILINGS[name], (
+            f"`bh {name}` loaded {len(ours)} beadhive modules, over its ceiling of "
+            f"{CEILINGS[name]}. Find the new import with "
+            f"`python -X importtime -c 'from beadhive.cli_entrypoint import main; main()' "
+            f"{' '.join(argv)}`. Loaded now: {' '.join(ours)}"
+        )
 
 
 class _Memo:
@@ -82,7 +117,8 @@ class _Memo:
         return None
 
 
-def test_hive_list_runs_after_the_startup_config_reads(monkeypatch):
+@pytest.mark.parametrize("argv", LEAVES, ids=lambda argv: " ".join(argv[:2]))
+def test_a_leaf_runs_after_the_startup_config_reads(monkeypatch, argv):
     """A host whose config the full tree refuses is refused here too: logging, then the strict
     snapshot, both inside the process memo and before the command."""
     events: list[str] = []
@@ -95,24 +131,26 @@ def test_hive_list_runs_after_the_startup_config_reads(monkeypatch):
         "run",
         lambda app: events.append("+".join(group.name for group in app.registered_groups)),
     )
-    monkeypatch.setattr(cli_entrypoint.sys, "argv", ["bh", "hive", "list"])
+    monkeypatch.setattr(cli_entrypoint.sys, "argv", ["bh", *argv])
 
     cli_entrypoint.main()
 
-    assert events == ["memo", "logging", "snapshot", "hive"]
+    assert events == ["memo", "logging", "snapshot", argv[0]]
 
 
-def test_hive_list_is_bound_the_same_on_its_own_tree(tmp_path):
+@pytest.mark.parametrize("argv", LEAVES, ids=lambda argv: " ".join(argv[:2]))
+def test_a_leaf_is_bound_the_same_on_its_own_tree(argv):
+    group, name = argv[:2]
+
     def bound(app):
-        hive_group = get_command(app).commands["hive"]
-        command = hive_group.commands["list"]
-        ctx = Context(command, info_name="list")
+        command = get_command(app).commands[group].commands[name]
+        ctx = Context(command, info_name=name)
         return (
             [(p.name, tuple(p.opts), str(p.type), p.default, p.help) for p in command.params],
             command.get_help(ctx),
         )
 
-    assert bound(cli_fastpath.build_hive_list_app()) == bound(cli.app)
+    assert bound(cli_fastpath.app_for(argv)) == bound(cli.app)
 
 
 @pytest.mark.parametrize(
@@ -120,10 +158,18 @@ def test_hive_list_is_bound_the_same_on_its_own_tree(tmp_path):
     [
         (["hive", "list"], True),
         (["hive", "list", "--json", "--limit", "3"], True),
+        (["hive", "status", "--json"], True),
+        (["config", "get", "providers", "--scope", "fleet"], True),
         (["hive", "list", "--help"], False),
+        (["hive", "status", "-h"], False),
+        (["config", "get", "--help"], False),
         (["hive", "ready"], False),
+        (["hive"], False),
+        (["config", "set", "a", "b"], False),
+        (["config"], False),
         (["--hive", "x", "hive", "list"], False),
+        (["--hive", "x", "config", "get", "providers"], False),
     ],
 )
-def test_only_hive_list_itself_takes_its_own_tree(argv, fast):
-    assert cli_fastpath.selects_hive_list(argv) is fast
+def test_only_the_leaf_itself_takes_its_own_tree(argv, fast):
+    assert (cli_fastpath.app_for(argv) is not None) is fast

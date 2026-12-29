@@ -25,9 +25,11 @@ then the strict snapshot), so a host whose config the full tree refuses is refus
 Group help (``bh work --help``, ``bh work triage --help``), a root option in front, and shell
 completion still compose the full tree.
 
-``bh hive list`` (bh-d7nh7b, :func:`selects_hive_list`) mounts its one command
-(:mod:`beadhive.hive_list_cli`, registered on the full tree too) under the same root callback, after
-the same :func:`prepare` reads. Its ``--help`` and every other ``hive`` verb compose the full tree.
+``bh hive list`` (bh-d7nh7b), ``bh hive status`` and ``bh config get`` (bh-jll5jw) each mount their
+one command (:mod:`beadhive.hive_list_cli`, :mod:`beadhive.hive_status_cli`,
+:mod:`beadhive.config_get_cli`, registered on the full tree too) under the same root callback, after
+the same :func:`prepare` reads. Their ``--help`` and every other verb of those groups compose the
+full tree.
 """
 
 from __future__ import annotations
@@ -177,8 +179,14 @@ def prepare(argv: Sequence[str]) -> None:
     effective config cannot be loaded. A write therefore needs every config read the full tree
     would need before bd can run: the startup read here and the guard's own read later, since the
     hive-local reads inside the command do not reuse this one (bh-zlsng review). A bd read skips
-    this; a ``work`` leaf never does, read or write (bh-bpi6ws), nor does ``hive list``."""
-    reads_config = selects_work(argv) or selects_hive_list(argv)
+    this; a ``work`` leaf never does, read or write (bh-bpi6ws), nor does ``hive list``,
+    ``hive status`` or ``config get``."""
+    reads_config = (
+        selects_work(argv)
+        or selects_hive_list(argv)
+        or selects_hive_status(argv)
+        or selects_config_get(argv)
+    )
     if not reads_config and (not selects_bd(argv) or bd_is_read(argv)):
         return
     from . import cli_root, log
@@ -199,32 +207,63 @@ def build_bd_app() -> typer.Typer:
     return app
 
 
-# ---- bh hive list ----------------------------------------------------------------------------
+# ---- one command of a group: bh hive list / hive status / config get -----------------------------
 
 HIVE = "hive"
+CONFIG = "config"
+
+
+def _selects_leaf(argv: Sequence[str], group: str, name: str) -> bool:
+    """Whether *argv* (without the program name) is ``<group> <name> ...``, with no root option in
+    front. Help keeps the full tree."""
+    return tuple(argv[:2]) == (group, name) and not {"--help", "-h"} & set(argv)
 
 
 def selects_hive_list(argv: Sequence[str]) -> bool:
-    """Whether *argv* (without the program name) is ``hive list ...``, with no root option in
-    front. Help keeps the full tree."""
-    return tuple(argv[:2]) == (HIVE, "list") and not {"--help", "-h"} & set(argv)
+    return _selects_leaf(argv, HIVE, "list")
 
 
-def build_hive_list_app() -> typer.Typer:
-    """The root Typer app holding only ``hive list``, bound as the full tree binds it."""
-    from . import cli_root, hive_list_cli
+def selects_hive_status(argv: Sequence[str]) -> bool:
+    return _selects_leaf(argv, HIVE, "status")
+
+
+def selects_config_get(argv: Sequence[str]) -> bool:
+    return _selects_leaf(argv, CONFIG, "get")
+
+
+def _leaf_app(group: str, group_help: str, command) -> typer.Typer:
+    """The root Typer app holding only *group* with the one command of *command* (a ``*_cli``
+    module with ``NAME`` and ``register``), bound as the full tree binds it."""
+    from . import cli_root
     from .adapters.cli.tree import project_cli_leaf
 
     app = typer.Typer(no_args_is_help=True, help="Workspace CLI.")
     app.callback()(cli_root._root)
     # no completion options: on its own the one-command group reads as a root command
-    hive_app = typer.Typer(
-        add_completion=False, no_args_is_help=True, help="Onboard repos as beads hives."
-    )
-    hive_list_cli.register(hive_app)
-    project_cli_leaf(hive_app, f"{HIVE} {hive_list_cli.NAME}")
-    app.add_typer(hive_app, name=HIVE)
+    group_app = typer.Typer(add_completion=False, no_args_is_help=True, help=group_help)
+    command.register(group_app)
+    project_cli_leaf(group_app, f"{group} {command.NAME}")
+    app.add_typer(group_app, name=group)
     return app
+
+
+def build_hive_list_app() -> typer.Typer:
+    from . import hive_list_cli
+
+    return _leaf_app(HIVE, "Onboard repos as beads hives.", hive_list_cli)
+
+
+def build_hive_status_app() -> typer.Typer:
+    from . import hive_status_cli
+
+    return _leaf_app(HIVE, "Onboard repos as beads hives.", hive_status_cli)
+
+
+def build_config_get_app() -> typer.Typer:
+    from . import config_get_cli
+    from .config_consumer_ports import config_read_settings as config
+
+    return _leaf_app(CONFIG, f"{config.BINARY_ALIAS} config.", config_get_cli)
 
 
 # ---- bh work <verb> ---------------------------------------------------------------------------
@@ -285,4 +324,8 @@ def app_for(argv: Sequence[str]) -> typer.Typer | None:
         return build_work_app()
     if selects_hive_list(argv):
         return build_hive_list_app()
+    if selects_hive_status(argv):
+        return build_hive_status_app()
+    if selects_config_get(argv):
+        return build_config_get_app()
     return None

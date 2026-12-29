@@ -27,9 +27,11 @@ from . import (
     cli_root,
     complexity_backfill,
     config,
+    config_get_cli,
     dep_cli,
     dolt,
     hive_list_cli,
+    hive_status_cli,
     host_cli,
     hq_authority_cli,
     hq_placement_cli,
@@ -68,6 +70,7 @@ from .cli_root import (  # re-exported: the historical cli._root surface (bh-lwz
     _root,
     _version,  # noqa: F401
 )
+from .config_get_cli import _SCOPE_HELP, _echo_problems, _resolve_scope
 from .modules.config import contracts as config_schema
 from .plugin_runtime_catalog import PLUGIN_RUNTIME_CATALOG
 from .run import run
@@ -2747,46 +2750,7 @@ def _onboard_payload(
 hive_list = hive_list_cli.register(hive_app)
 
 
-@hive_app.command(
-    "status",
-    help="fleet health: prefix collisions, required-org violations, unregistered candidates, "
-    "and the registered-hive table (--hive narrows to one hive).",
-)
-def hive_status(
-    hive_id: str = typer.Option(
-        "", "--hive", help="narrow the hive table to one hive (default: all)"
-    ),
-    as_json: bool = typer.Option(False, "--json", help="emit the status payload as JSON"),
-):
-    from . import hive_services
-    from .modules.hives import HiveStatusRequest
-
-    result = hive_services.hive_lifecycle_service().status(HiveStatusRequest(hive_id))
-    payload = {
-        "candidates": list(result.candidates),
-        "collisions": list(result.collisions),
-        "violations": list(result.violations),
-        "hives": list(result.hives),
-    }
-    if as_json:
-        typer.echo(json.dumps(payload, indent=2, default=str))
-        return
-    hives = payload["hives"]
-    typer.echo(f"# Registered hives ({len(hives)})")
-    for row in hives:
-        extra = row["kind"]
-        if row.get("upstream"):
-            extra += f", fork of {row['upstream']}"
-        typer.echo(f"  {row['prefix']:<12} {row['provider']}/{row['org']}/{row['repo']} ({extra})")
-    typer.echo(f"\n# Prefix collisions ({len(payload['collisions'])})")
-    for collision in payload["collisions"]:
-        typer.echo(f"  {collision['prefix']}: {', '.join(collision['hives'])}")
-    typer.echo(f"\n# Required-org prefix violations ({len(payload['violations'])})")
-    for violation in payload["violations"]:
-        typer.echo(f"  {violation}")
-    typer.echo(f"\n# Unregistered candidates ({len(payload['candidates'])})")
-    for candidate in payload["candidates"]:
-        typer.echo(f"  {candidate}")
+hive_status = hive_status_cli.register(hive_app)
 
 
 @hive_app.command(
@@ -4360,83 +4324,7 @@ def _run_config_validate(fix: bool) -> None:
     _report_validation_problems(cv, cfg, problems)
 
 
-def _echo_value(value) -> None:
-    """Print a config value for `config get`: bools as true/false, scalars verbatim, lists/maps
-    as compact JSON so the output round-trips back through `config set --json`."""
-    if isinstance(value, bool):
-        typer.echo("true" if value else "false")
-    elif isinstance(value, (str, int, float)):
-        typer.echo(str(value))
-    else:
-        import json
-
-        typer.echo(json.dumps(value, default=str))
-
-
-def _echo_problems(problems) -> None:
-    """Surface validation problems on stderr — `error` (rejects) and `warning` (proceeds)."""
-    for p in problems:
-        mark = "✗" if p["level"] == "error" else "⚠"
-        typer.echo(f"{mark} {p['message']}", err=True)
-
-
-#: --scope values `config get/set/unset` accept — mirrors `config.SCOPE_FLEET`/`SCOPE_HOST`.
-_SCOPE_HELP = "fleet|host — read/write the named layer instead of the merged/default view"
-
-
-def _resolve_scope(scope: str) -> str | None:
-    """Validate a `--scope` option: "" (unset) passes through as None; anything other than
-    `fleet`/`host` exits 1 with a clear message instead of silently misrouting the read/write."""
-    if not scope:
-        return None
-    if scope not in (config.SCOPE_FLEET, config.SCOPE_HOST):
-        typer.echo(
-            f"✗ --scope must be '{config.SCOPE_FLEET}' or '{config.SCOPE_HOST}', got {scope!r}",
-            err=True,
-        )
-        raise typer.Exit(1)
-    return scope
-
-
-@config_app.command(
-    "get",
-    help=f"read a dotted config key (e.g. `{config.BINARY_ALIAS} config get otel.enabled`).",
-)
-def config_get(
-    key: str = typer.Argument(..., help="dotted.key path into the config"),
-    scope: str = typer.Option("", "--scope", help=_SCOPE_HELP + " (default: merged view)"),
-    hive: str = typer.Option(
-        "",
-        "--hive",
-        help="read the value as this hive (id or registered prefix) sees it, with its "
-        "per-hive overlay applied; the layer it came from is named on stderr",
-    ),
-):
-    if hive:
-        if scope:
-            typer.echo("✗ --hive and --scope cannot be combined", err=True)
-            raise typer.Exit(1)
-        from . import backfill_effective
-
-        try:
-            view, layer = backfill_effective.effective_view(
-                config.load(), hive, config._split_key(key)
-            )
-        except backfill_effective.BackfillHiveError as exc:
-            typer.echo(f"✗ {exc}", err=True)
-            raise typer.Exit(1) from None
-        res = config.get_value(key, cfg=view)
-        if not res["ok"]:
-            _echo_problems(res["problems"])
-            raise typer.Exit(1)
-        _echo_value(res["value"])
-        typer.echo(f"layer: {layer}", err=True)
-        return
-    res = config.get_value(key, scope=_resolve_scope(scope))
-    if not res["ok"]:
-        _echo_problems(res["problems"])
-        raise typer.Exit(1)
-    _echo_value(res["value"])
+config_get = config_get_cli.register(config_app)
 
 
 def _fleet_key_exists(key: str) -> bool:
