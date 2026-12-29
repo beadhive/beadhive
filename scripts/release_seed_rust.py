@@ -2,9 +2,12 @@
 """After a release push, run the ``rust`` attest key once on the release tree, in the background,
 so later changes that do not touch rust carry from it (bh-mv65ha).
 
-Usage:
-  scripts/release_seed_rust.py start TAG [--hive HIVE]   (``just release``'s last step)
-  scripts/release_seed_rust.py run SHA [--hive HIVE]     (the background process ``start`` starts)
+Usage, from the main checkout (the file imports this tree's ``beadhive``, so plain ``python3``
+cannot run it):
+  uv run --locked python scripts/release_seed_rust.py start TAG    (``just release``'s last step)
+  uv run --locked python scripts/release_seed_rust.py status TAG   (did it work?)
+  uv run --locked python scripts/release_seed_rust.py run TAG      (run it here, or retry a RED)
+Each takes ``[--hive HIVE]``; ``start`` runs ``run`` on the release commit in the background.
 
 A release tree is proven on GitHub, so this host holds no ``rust`` run of its own for it, and
 carries read local runs only.  A carried verdict on the release tree is no substitute: it names
@@ -13,6 +16,8 @@ an older tree as its source, and the version bump in ``Cargo.*`` lies between th
 ``start`` returns at once and always exits 0: the release is already published.  It starts
 nothing when this host is not Linux, is quiet (``bh host quiesce``), has the validation bypass
 on, does not run attest keys, or already holds a run of ``rust`` for the tree, green or red.
+``run`` skips only a green one, so it retries a red.  ``status`` reads the ledger and exits 0 only
+when the tree holds a green run.
 
 ``run`` is one ordinary clean-checkout validation run of the key's own command
 (:func:`beadhive.worktree.clean_checkout`): it takes a host validation slot, records the run and
@@ -33,6 +38,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import typer
+
 from beadhive import (
     config,
     config_work_settings,
@@ -49,6 +56,8 @@ from beadhive.modules.work.application import host_quiesce
 from beadhive.modules.work.domain.landing_boundary import release_label
 
 KEY = "rust"
+#: How an operator (and ``just release``) runs this script, from the main checkout.
+COMMAND = "uv run --locked python scripts/release_seed_rust.py"
 _PREFIX = "· release rust run:"
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
@@ -64,9 +73,9 @@ class Target:
     cmd: str
 
 
-def target(rev: str, hive: str) -> tuple[Target | None, str]:
-    """``(target, "")``, or ``(None, why nothing is to be run)``; ``why`` is empty on a hive
-    that has no ``rust`` key to carry."""
+def subject(rev: str, hive: str) -> tuple[Target | None, str]:
+    """The ``rust`` run of ``rev``: ``(target, "")``, or ``(None, why there is none)``; ``why`` is
+    empty on a hive that has no ``rust`` key to carry."""
     entry, _gate, refusal = release._resolve(hive, "")
     if refusal:
         return None, refusal
@@ -79,23 +88,43 @@ def target(rev: str, hive: str) -> tuple[Target | None, str]:
     key = next((k for k in keys if k.name == KEY and not k.is_disabled()), None)
     if key is None:
         return None, ""
+    main = registry.hive_dir(entry)
+    sha = release._commit_of(main, rev)
+    if not sha:
+        return None, f"skipped: {rev!r} does not name a commit in {main}"
+    return Target(entry, cfg, main, sha, key.cmd), ""
+
+
+def held(found: Target) -> str:
+    """``"green"``, ``"RED"``, or ``""``: the local result the ledger holds for the run.
+    Interrupted, exit 75 and a run still going are no result."""
+    verdict = validation_ledger.verdict(found.entry, found.sha, found.cmd, cfg=found.cfg)
+    return {"green": "green", "red": "RED"}.get((verdict or {}).get("verdict", ""), "")
+
+
+def target(rev: str, hive: str, *, retry_red: bool = False) -> tuple[Target | None, str]:
+    """:func:`subject`, or why nothing is to be run here.  ``retry_red`` runs over a red."""
+    found, why = subject(rev, hive)
+    if found is None:
+        return None, why
     if not sys.platform.startswith("linux"):
         return None, (
             f"skipped on {sys.platform}: a result counts only on the host that ran it, and "
             "landings run on the Linux host"
         )
-    if validation_bypass.enabled(cfg, entry):
+    if validation_bypass.enabled(found.cfg, found.entry):
         return None, "skipped: the validation bypass is on"
-    main = registry.hive_dir(entry)
-    sha = release._commit_of(main, rev)
-    if not sha:
-        return None, f"skipped: {rev!r} does not name a commit in {main}"
-    held = validation_ledger.verdict(entry, sha, key.cmd, cfg=cfg)
-    # "none" (interrupted, exit 75, a run still going) is no result: run.
-    colour = {"green": "green", "red": "RED"}.get((held or {}).get("verdict", ""))
-    if colour:
-        return None, f"nothing to run: this tree already has a {colour} local `{key.cmd}`"
-    return Target(entry, cfg, main, sha, key.cmd), ""
+    colour = held(found)
+    if colour == "green" or (colour and not retry_red):
+        again = f"\n  retry: {COMMAND} run {rev}" if colour == "RED" else ""
+        return None, f"nothing to run: this tree already has a {colour} local `{found.cmd}`{again}"
+    return found, ""
+
+
+def _log_path(found: Target) -> Path | None:
+    return private_paths.repo_private_path(
+        found.main, "release", "seed-rust", f"{release_label(found.sha)}.log"
+    )
 
 
 def _outside_venv(environ) -> dict[str, str]:
@@ -121,9 +150,7 @@ def start(tag: str, hive: str) -> None:
     if quiet:
         print(f"{_PREFIX} not started\n{quiet}")
         return
-    log = private_paths.repo_private_path(
-        found.main, "release", "seed-rust", f"{release_label(found.sha)}.log"
-    )
+    log = _log_path(found)
     if log is None or private_paths.ensure_repo_private_root(found.main) is None:
         print(f"{_PREFIX} not started: {found.main} has no private release root for its log")
         return
@@ -144,6 +171,7 @@ def start(tag: str, hive: str) -> None:
         f"→ {_PREFIX[2:]} `{found.cmd}` on {found.sha[:12]} in the background (pid {proc.pid}), "
         "so later changes that do not touch rust carry from it\n"
         f"  log: {log}\n"
+        f"  did it work? {COMMAND} status {tag}\n"
         f"  stop: kill -TERM -{proc.pid}"
     )
 
@@ -158,10 +186,10 @@ def _stop(signum, _frame) -> None:
     raise KeyboardInterrupt(f"signal {signum}")
 
 
-def run(sha: str, hive: str) -> int:
+def run(rev: str, hive: str) -> int:
     for stop in _STOP_SIGNALS:
         signal.signal(stop, _stop)
-    found, why = target(sha, hive)
+    found, why = target(rev, hive, retry_red=True)
     if found is None:
         if why:
             print(f"{_PREFIX} {why}")
@@ -175,6 +203,9 @@ def run(sha: str, hive: str) -> int:
             reuse=True,
             bead=release_label(found.sha),  # how `bh host quiesce status` names it
         )
+    except typer.Exit as exc:  # refused before it ran: the memory or disk floor
+        print(f"✗ {_PREFIX[2:]} not run (exit {exc.exit_code}): nothing was recorded")
+        return exc.exit_code
     except KeyboardInterrupt as exc:
         print(f"{_PREFIX} interrupted ({exc}): nothing was recorded")
         return 130
@@ -188,17 +219,34 @@ def run(sha: str, hive: str) -> int:
     return rc
 
 
+def status(tag: str, hive: str) -> int:
+    """Say whether the run of ``tag``'s tree worked: exit 0 only for a green one."""
+    found, why = subject(tag, hive)
+    if found is None:
+        print(f"{_PREFIX} {why or 'this hive has no rust attest key'}")
+        return 1
+    colour = held(found)
+    said = colour or "no result: still running, or it did not finish"
+    print(f"{_PREFIX} `{found.cmd}` on {found.sha[:12]}: {said}\n  log: {_log_path(found)}")
+    if colour == "RED":
+        print(f"  retry: {COMMAND} run {tag}")
+    return 0 if colour == "green" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="release_seed_rust.py")
     verbs = parser.add_subparsers(dest="verb", required=True)
-    for verb, arg in (("start", "tag"), ("run", "sha")):
+    for verb, arg in (("start", "tag"), ("status", "tag"), ("run", "rev")):
         sub = verbs.add_parser(verb)
         sub.add_argument(arg)
         sub.add_argument("--hive", default="")
     args = parser.parse_args(argv)
     if args.verb == "run":
         with config.process_load_memo():
-            return run(args.sha, args.hive)
+            return run(args.rev, args.hive)
+    if args.verb == "status":
+        with config.process_load_memo():
+            return status(args.tag, args.hive)
     try:
         with config.process_load_memo():
             start(args.tag, args.hive)

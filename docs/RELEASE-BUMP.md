@@ -244,11 +244,17 @@ of the `rust` key's own command on the release commit. Later changes that do not
 carry from it at `check`, `submit` and `merge`; a change that does runs it as before. A refused or
 failed push starts nothing, and nothing here can fail the release.
 
-- **Output.** The step prints the process id and the log, under
-  `<main checkout>/.bh/release/seed-rust/`.
+- **Output.** The step prints the process id, the log (under
+  `<main checkout>/.bh/release/seed-rust/`) and the command below.
+- **Did it work?** From the main checkout,
+  `uv run --locked python scripts/release_seed_rust.py status <tag>` says green (exit 0), red, or
+  no result yet (still running, refused, or died: read the log).
 - **Nothing to do.** It starts no run when the tree already has a local `rust` run (green or
   red), the host is not Linux (a result counts only on the host that ran it), the host is quiet,
   the validation bypass is on, or the hive runs no `rust` attest key.
+- **Already bounded.** Like every validation run it has low priority and a memory limit
+  (`work.validation_priority`, `work.validation_memory`, both on by default), and its result
+  counts for one day (**Age**, below).
 - **Limits.** The run takes one host validation slot (`work.validation_slots`), cargo's default of
   four build jobs, and no release or landing lock. A landing that starts meanwhile is not told to
   wait: if it needs `rust` proof it runs `rust` itself, as before this step, beside this run. It
@@ -258,9 +264,12 @@ failed push starts nothing, and nothing here can fail the release.
 - **Host runtime switch.** The run shows in `bh host quiesce status`. `bh host runtime switch`
   neither waits for it nor interrupts it. If you wait for the host to be idle first, you wait up
   to the length of one full `rust` run, plus any time it queued for a slot.
-- **Red.** Recorded as red and kept in the log; the release stays published.
+- **Red.** Recorded as red and kept in the log; the release stays published. The automatic start
+  never reruns a red; to retry one, run `uv run --locked python scripts/release_seed_rust.py run
+  <tag>` from the main checkout, in the foreground.
 - **Stopping and starting again.** `kill -TERM -<pid>` stops it with no result recorded, as a
-  reboot does. Start it again with `scripts/release_seed_rust.py start <tag>`.
+  reboot does. Start it again from the main checkout with
+  `uv run --locked python scripts/release_seed_rust.py start <tag>`.
 - **Age.** A carried result keeps the run's time, so it counts for `work.ledger_ttl` (default one
   day) from this run.
 

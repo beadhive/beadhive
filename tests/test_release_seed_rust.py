@@ -12,9 +12,11 @@ import importlib.util
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 
 from beadhive import (
@@ -23,6 +25,7 @@ from beadhive import (
     selective_validation,
     validation_bypass,
     validation_ledger,
+    worktree,
 )
 from beadhive.adapters.impact_git import GitTreeDiff
 from beadhive.modules.work.application import host_quiesce
@@ -46,8 +49,6 @@ def _load_script():
     spec = importlib.util.spec_from_file_location("release_seed_rust_script", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    import sys
-
     sys.modules[spec.name] = module  # dataclasses resolves its module by name
     spec.loader.exec_module(module)
     return module
@@ -276,6 +277,7 @@ def test_start_returns_at_once_with_a_detached_process_and_its_log(
     assert log.parent == hive.repo / ".bh" / "release" / "seed-rust"
     out = capsys.readouterr().out
     assert str(log) in out and "kill -TERM -4242" in out
+    assert f"did it work? {script.COMMAND} status {TAG}" in out
     assert hive.rust_runs() == 0
 
 
@@ -285,10 +287,12 @@ def test_a_local_result_for_the_tree_means_nothing_runs(hive, spawned, capsys, c
     validation_ledger.record(hive.entry, hive.release, RUST["cmd"], code, cfg=hive.cfg)
 
     assert script.main(["start", TAG, "--hive", "rp"]) == 0
-    assert script.main(["run", hive.release, "--hive", "rp"]) == 0
+    assert script.main(["run", TAG, "--hive", "rp"]) == 0
 
-    assert spawned == [] and hive.rust_runs() == 0
+    assert spawned == []
     assert f"already has a {colour} local" in capsys.readouterr().out
+    # ``run`` by hand retries a red, never a green.
+    assert hive.rust_runs() == (1 if code else 0)
 
 
 @pytest.mark.reads_repo(paths=["scripts/release_seed_rust.py"])
@@ -381,6 +385,59 @@ def test_a_stop_takes_the_whole_process_group_down(monkeypatch):
 
     assert killed == [(os.getpid(), signal.SIGTERM)]
     assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+
+
+@pytest.mark.reads_repo(paths=["scripts/release_seed_rust.py"])
+def test_status_answers_did_it_work_and_a_red_can_be_retried(hive, spawned, capsys, monkeypatch):
+    status = ["status", TAG, "--hive", "rp"]
+    assert script.main(status) == 1
+    assert "no result" in capsys.readouterr().out
+
+    monkeypatch.setenv("SEED_RC", "3")
+    assert _release_step(hive, spawned) == 3
+    capsys.readouterr()
+    assert script.main(status) == 1
+    out = capsys.readouterr().out
+    assert ": RED" in out and f"retry: {script.COMMAND} run {TAG}" in out
+
+    monkeypatch.delenv("SEED_RC")
+    assert script.main(["run", TAG, "--hive", "rp"]) == 0
+    capsys.readouterr()
+    assert script.main(status) == 0
+    assert ": green" in capsys.readouterr().out
+    head = hive.commit({"tests/t.py": "1"}, "a Python change")
+    assert RUST["cmd"] not in hive.gate(hive.release, head, "check")
+
+
+@pytest.mark.reads_repo(paths=["scripts/release_seed_rust.py"])
+def test_a_refused_start_says_so_in_the_log(hive, capsys, monkeypatch):
+    def refuse(*_a, **_k):
+        raise typer.Exit(75)
+
+    monkeypatch.setattr(worktree, "clean_checkout", refuse)
+
+    assert script.main(["run", TAG, "--hive", "rp"]) == 75
+    assert "not run (exit 75): nothing was recorded" in capsys.readouterr().out
+
+
+# ---- the documented command ----------------------------------------------------------------
+
+
+@pytest.mark.reads_repo(paths=["justfile", "docs/RELEASE-BUMP.md", "scripts/release_seed_rust.py"])
+def test_the_printed_and_documented_command_is_the_one_that_runs():
+    docs = (ROOT / "docs" / "RELEASE-BUMP.md").read_text(encoding="utf-8")
+    text = " ".join(docs.split())  # a code span may wrap
+    for verb in ("start", "status", "run"):
+        assert f"`{script.COMMAND} {verb} <tag>`" in text
+    # Every mention of the script in the docs is either the file's name or that command.
+    assert text.count("release_seed_rust.py") == text.count(script.COMMAND) + 1
+    assert f"@{script.COMMAND} start " in (ROOT / "justfile").read_text(encoding="utf-8")
+    assert f"{script.COMMAND} start TAG" in (script.__doc__ or "")
+    # The file is not executable and imports ``beadhive``: it runs under the locked environment's
+    # interpreter, and it is the file the command names.
+    *launcher, path = script.COMMAND.split()
+    assert launcher == ["uv", "run", "--locked", "python"]
+    assert ROOT / path == SCRIPT
 
 
 # ---- the recipe ----------------------------------------------------------------------------
