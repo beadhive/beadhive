@@ -189,14 +189,28 @@ def move_aside(path: Path | str, *, into: Path | None = None) -> Path:
     """Rename ``path`` to a dated name nothing holds yet, beside it or in the folder ``into``,
     and return that name.
 
-    Nothing is deleted or overwritten. A failed rename raises with ``path`` as it was."""
+    Nothing is deleted or overwritten: the name is taken before the rename, so another run
+    cannot choose it too. A failed rename raises with ``path`` as it was."""
     path = Path(path)
     stem = f"{path.name}.bak-{_now():%Y%m%d-%H%M%S}"
     folder = path.parent if into is None else into
+    directory = path.is_dir() and not path.is_symlink()
     aside = folder / stem
     count = 1
-    while os.path.lexists(aside):
-        count += 1
-        aside = folder / f"{stem}-{count}"
-    os.rename(path, aside)
+    while True:
+        try:
+            if directory:  # a folder renames onto an empty one, a file onto a file
+                os.mkdir(aside)
+            else:
+                os.close(os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            break
+        except FileExistsError:
+            count += 1
+            aside = folder / f"{stem}-{count}"
+    try:
+        os.rename(path, aside)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.rmdir(aside) if directory else os.unlink(aside)
+        raise
     return aside

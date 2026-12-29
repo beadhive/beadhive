@@ -1053,25 +1053,38 @@ def _uncommitted_beads(ctx: Ctx) -> list[str]:
     return safety.uncommitted_beads(ctx.base, jsonl_is_source=_jsonl_is_source(ctx))
 
 
+# Credentials bd keeps there: never to be committed, ignored or not.
+_BEADS_SECRETS = (".beads/.env", ".beads/.beads-credential-key")
+
+
 def _chk_beads_committed(ctx: Ctx) -> tuple[bool, str]:
     paths = _uncommitted_beads(ctx)
     if not paths:
         return True, "clean"
     ours = [p for p in paths if p in safety.SETUP_REWRITES]
-    theirs = [p for p in paths if p not in ours]
-    tracked = safety.git_paths(ctx.base, "ls-files", "-z", "--", *ours) if ours else []
-    untracked = [p for p in ours if p not in tracked]
+    head = (
+        safety.git_paths(ctx.base, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *ours)
+        if ours
+        else []
+    )
+    restorable = [p for p in ours if p in head]
+    # moved out rather than committed or restored: secrets, and ours with nothing to go back to
+    away = [p for p in paths if p in _BEADS_SECRETS or (p in ours and p not in head)]
+    theirs = [p for p in paths if p not in ours and p not in away]
     advice = []
     if theirs:
         advice.append(f"commit {', '.join(theirs)}, or move them out of .beads")
-    if tracked:
+    if away:
         advice.append(
-            f"do not commit {', '.join(tracked)} (a run cut short can leave your internal "
-            "remote's address there): copy out any edit of your own, then restore with "
-            f"`git checkout -- {' '.join(tracked)}`"
+            f"do not commit {', '.join(away)}; move out of .beads (if staged, unstage first "
+            f"with `git rm --cached -f --ignore-unmatch -- {' '.join(away)}`)"
         )
-    if untracked:
-        advice.append(f"do not commit {', '.join(untracked)}: move them out of .beads")
+    if restorable:
+        advice.append(
+            f"do not commit {', '.join(restorable)} (a run cut short can leave your internal "
+            "remote's address there): copy out any edit of your own, then restore with "
+            f"`git checkout HEAD -- {' '.join(restorable)}`"
+        )
     return False, (
         f"uncommitted changes under .beads ({', '.join(paths)}) that onboarding could revert "
         f"or delete — nothing was touched. To go on: {'; '.join(advice)}; then re-run"

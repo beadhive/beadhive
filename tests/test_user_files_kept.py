@@ -9,6 +9,8 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -405,7 +407,7 @@ def test_cli_refuses_uncommitted_beads_before_touching_anything(world, verb):
     for text in (
         "commit .beads/notes.txt, or move them",
         "do not commit .beads/config.yaml",
-        "`git checkout -- .beads/config.yaml`",
+        "`git checkout HEAD -- .beads/config.yaml`",
     ):
         assert text in result.output
     assert (repo / ".beads" / "config.yaml").read_text() == MINE
@@ -803,3 +805,113 @@ def test_bds_runtime_state_does_not_refuse_but_secrets_do(world):
         ".beads/.beads-credential-key",
         ".beads/.env",
     ]
+
+
+# ---- the refusal's advice ------------------------------------------------------
+
+
+@pytest.mark.parametrize("ordinary", [False, True])
+@pytest.mark.parametrize("secret", [".env", ".beads-credential-key"])
+def test_the_refusal_never_says_to_commit_credentials(world, secret, ordinary):
+    repo = _hive(world, beads=("config.yaml",))
+    (repo / ".beads" / secret).write_text(MINE)
+    if ordinary:
+        (repo / ".beads" / "notes.txt").write_text(MINE)
+    output = CliRunner().invoke(app, ["hive", "init"]).output
+    assert f"do not commit .beads/{secret}; move out of .beads" in output
+    assert ("commit .beads/notes.txt, or move them" in output) is ordinary
+    assert f"commit .beads/{secret}, or" not in output
+    assert output.count("commit .beads/") == 1 + ordinary
+
+
+def _follow(repo, output):
+    """Run the commands a refusal gives, as a person would."""
+    for command in re.findall(r"`(git [^`]+)`", output):
+        git(*command.split()[1:], cwd=repo)
+
+
+def _status(repo):
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--", ".beads/config.yaml"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_following_the_restore_advice_restores(world, staged):
+    repo = _hive(world, beads=("config.yaml",))
+    (repo / ".beads" / "config.yaml").write_text('sync.remote: "internal"\n')
+    if staged:
+        git("add", "-A", cwd=repo)
+    _follow(repo, CliRunner().invoke(app, ["hive", "init"]).output)
+    assert (repo / ".beads" / "config.yaml").read_text() == "committed\n"
+    assert _status(repo) == ""
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_file_that_is_not_in_head_is_unstaged_and_moved_not_restored(world, staged):
+    repo = _hive(world, beads=("notes.txt",))
+    (repo / ".beads" / "config.yaml").write_text('sync.remote: "internal"\n')
+    if staged:
+        git("add", "-A", cwd=repo)
+    output = CliRunner().invoke(app, ["hive", "init"]).output
+    assert "do not commit .beads/config.yaml; move out of .beads" in output
+    assert "git checkout" not in output
+    _follow(repo, output)
+    (repo / ".beads" / "config.yaml").rename(repo.parent / "moved.yaml")
+    assert _status(repo) == ""
+
+
+# ---- the new copy goes in by rename, and nothing of theirs is removed ----------
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_failed_install_never_removes_what_is_at_the_target(tmp_path, monkeypatch, back):
+    """``back``: another run has moved the person's copy there again by then."""
+    _bundle(tmp_path, monkeypatch)
+    hive._install_skills(False, tmp_path)
+    target = tmp_path / "skills" / "one"
+    (target / "SKILL.md").write_text(MINE)
+    real_rename, real_copytree = os.rename, shutil.copytree
+
+    def fail():
+        if back:  # that run's rollback: the only copy moves from the holder to the target
+            (aside,) = (tmp_path / "skills.bak").glob("one.bak-*")
+            real_rename(aside, target)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def rename(source, destination):
+        if Path(destination) == target and ".new-" in str(source):
+            fail()
+        real_rename(source, destination)
+
+    def copytree(source, destination, **kwargs):
+        if Path(destination) == target:  # copying straight onto the target fails the same way
+            fail()
+        return real_copytree(source, destination, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(shutil, "copytree", copytree)
+    with pytest.raises(OSError, match="No space"):
+        hive._install_skills(True, tmp_path)
+    assert (target / "SKILL.md").read_text() == MINE
+    held = [p.name for p in (tmp_path / "skills.bak").iterdir()]
+    assert not [name for name in held if name.startswith(".new-")]
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_name_another_run_takes_after_the_look_is_not_overwritten(tmp_path, monkeypatch, folder):
+    other, mine = tmp_path / f"s.{STAMP}", tmp_path / "s"
+    for path, text in ((other, "other"), (mine, MINE)):
+        if folder:
+            path.mkdir()
+            (path / "f").write_text(text)
+        else:
+            path.write_text(text)
+    monkeypatch.setattr(os.path, "lexists", lambda path: False)  # looked just before it came
+    aside = userfile.move_aside(mine)
+    assert aside != other
+    read = (lambda p: (p / "f").read_text()) if folder else Path.read_text
+    assert read(other) == "other" and read(aside) == MINE

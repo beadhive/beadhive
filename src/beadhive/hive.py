@@ -145,7 +145,7 @@ def _holder(folder: Path) -> Path:
         holder = folder.with_name(f"{folder.name}.bak" + (f"-{count}" if count > 1 else ""))
         rules = holder / ".gitignore"
         if not os.path.lexists(holder):
-            holder.mkdir(parents=True)
+            holder.mkdir(parents=True, exist_ok=True)
         elif not holder.is_dir() or not (
             rules.read_bytes() == b"*\n" if rules.is_file() else not any(holder.iterdir())
         ):
@@ -156,21 +156,35 @@ def _holder(folder: Path) -> Path:
         return holder
 
 
+def _put_aside_back(aside: Path, target: Path) -> None:
+    """Undo a move aside, unless something (another run's copy) has taken the name since."""
+    if not os.path.lexists(target):
+        os.rename(aside, target)
+
+
 def _replace_skill(skill: Path, target: Path) -> Path | None:
     """Put the bundled ``skill`` at ``target``. A copy there that differs from it is moved into
-    :func:`_holder` (outside the folder agents load skills from), and returned."""
+    :func:`_holder` (outside the folder agents load skills from), and returned.
+
+    The new copy is made in the holder first and renamed in, and ``target`` is never removed:
+    with two runs at once it may be the person's copy again."""
     if not os.path.lexists(target):
         shutil.copytree(skill, target)
         return None
     if _same_tree(skill, target):
         return None
-    aside = userfile.move_aside(target, into=_holder(target.parent))
+    holder = _holder(target.parent)
+    staging = Path(tempfile.mkdtemp(prefix=".new-", dir=holder))
     try:
-        shutil.copytree(skill, target)
-    except BaseException:
-        shutil.rmtree(target, ignore_errors=True)
-        os.rename(aside, target)
-        raise
+        new = shutil.copytree(skill, staging / target.name)
+        aside = userfile.move_aside(target, into=holder)
+        try:
+            os.rename(new, target)
+        except BaseException:
+            _put_aside_back(aside, target)
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)  # only ever our own new copy
     return aside
 
 
@@ -185,7 +199,7 @@ def _replace_file(content: bytes, target: Path) -> Path | None:
     try:
         userfile.write_bytes(target, content)
     except BaseException:
-        os.rename(aside, target)
+        _put_aside_back(aside, target)
         raise
     return aside
 
@@ -246,7 +260,7 @@ def _replace_skills_with_link(base: Path, link: Path, want: Path) -> None:
     try:
         link.symlink_to(want)
     except OSError:
-        os.rename(aside, link)
+        _put_aside_back(aside, link)
         raise
     typer.echo(f"• --skills+--claude: your .claude/skills moved to {aside} (nothing deleted)")
     typer.echo("✓ --skills+--claude: .claude/skills -> ../skills")
