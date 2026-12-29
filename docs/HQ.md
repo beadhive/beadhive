@@ -406,13 +406,15 @@ else `~/.beads/shared-server`).
   rebuild only if it reports HQ's database as damaged (`corrupt manifest`, or other corrupt,
   missing or unreadable files), not as locked.
 - **Wrong port or another server.** The reason says `database "hq" not found on Dolt server at`
-  an address. A damaged store gives the same words, so compare that port with your Dolt server's.
-  If they differ, point `bd` at your server.
+  an address, or (bd 1.3.4) only hints at `bd init`. Run `bd dolt status` in the HQ directory and
+  compare its host and port with your Dolt server's. If they differ, point `bd` at your server. A
+  damaged store gives the same words, so if they match, this item does not explain it.
 - **A hint to run `bd init`** (bd 1.3.4 can print `Use bd init only when creating a brand-new
   project`). Do not run `bd init` for this. Go through the items above.
 
-Rebuild only when none of these explains it: your own server answers and HQ still does not open,
-or it will not start and its log reports HQ's database as damaged.
+Rebuild only after you have ruled out every item above, and then only if one of these is also
+true: your own server (the same host and port) answers and HQ still does not open, or it will not
+start and its log reports HQ's database as damaged.
 
 **What a rebuild loses:** HQ goes back to the backup. Beads and edits made after it stay only in
 the folders you move aside in step 2.
