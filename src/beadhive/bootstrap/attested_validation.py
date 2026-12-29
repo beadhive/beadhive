@@ -259,8 +259,6 @@ class AttestedReuse:
         that shares at this column (Amendment PE.3).  A ``source`` of a carry is read from a
         sharing entry only.  ``why``, under sharing only, receives what refused a record."""
         sharing = self.sharing
-        if source and not sharing:
-            return None
         side = None if sharing else self.boundary
         refusals: list[str] = []
         read = False
