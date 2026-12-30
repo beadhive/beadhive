@@ -367,6 +367,11 @@ class ValidationRouter:
         self.io = io
         self.boundary = boundary
         self.durations = durations or Durations()
+        #: Seconds of ``merge_wait_seconds`` already spent before the merge slot (PE.4).
+        self.waited = 0.0
+        #: The remote entries a send-ahead may dispatch to (PE.4); ``None``: any.  A key routed
+        #: elsewhere is placed local, so it is not sent.
+        self.send_only_to: Collection[str] | None = None
         #: The catalog fact (bh-ep351k): the keys whose ``attest-<key>`` recipe the shard runner
         #: can shard (:func:`~.validation_routing.shardable_keys`), answered for every key an
         #: entry shards, not only this gate's.  ``None`` (no recipe source) falls back to each
@@ -398,7 +403,9 @@ class ValidationRouter:
         health = {name: reason for name, reason in self.io.health.items() if reason is not None}
         return self.ledger.observation(self.table, health=health, local_queued=self.io.local_queued)
 
-    def start(self, keys: Sequence[GateKey], candidate: Candidate) -> RoutedGate:
+    def start(
+        self, keys: Sequence[GateKey], candidate: Candidate, *, shadows: bool = True
+    ) -> RoutedGate:
         """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`.
 
         Anything raised part-way (a backend bug, ``KeyboardInterrupt``) closes the gate before
@@ -407,7 +414,8 @@ class ValidationRouter:
         gate = RoutedGate(self, keys, candidate)
         try:
             gate._place_all()
-            gate._send_shadows()
+            if shadows:
+                gate._send_shadows()
         except BaseException:
             with contextlib.suppress(Exception):  # the original error is the one to report
                 gate.close()
@@ -601,7 +609,10 @@ class RoutedGate:
                 if decision.shadow is not None and name not in self.shadow_routes:
                     self.shadow_routes[name] = decision.shadow
                     self._charge(decision.shadow, name)
-                if not decision.backend.is_remote:
+                only = self.router.send_only_to
+                if not decision.backend.is_remote or (
+                    only is not None and decision.backend.name not in only
+                ):
                     self.local.append(name)
                     continue
                 by_backend.setdefault(decision.backend.name, []).append(name)
@@ -702,6 +713,8 @@ class RoutedGate:
             )
             if corr is not None:
                 dispatch = getattr(port, "dispatch", None)
+                if self.router.send_only_to is not None:  # a send-ahead looks for no run
+                    dispatch = getattr(port, "dispatch_only", dispatch)
                 if not callable(dispatch):
                     raise RemoteBackendError(
                         f"{backend.name} cannot dispatch a main-with-input run"
@@ -763,6 +776,13 @@ class RoutedGate:
         why = f"the gate stopped while sending this request ({type(exc).__name__})"
         self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
 
+    def _charge_failure(self, name: str) -> None:
+        """Count a request that did not get out against ``name``'s breaker -- but not one of a
+        send-ahead (PE.4): it runs on a short time budget at submit, and its failures must not
+        close the entry to the gates that wait."""
+        if self.router.send_only_to is None:
+            self.router.ledger.record_outcome(name, "unknown", self.table)
+
     def _dispatch_gate(
         self, backend: RoutingEntry, names: list[str], evidence: Sequence[str] = ()
     ) -> tuple[list[str], bool]:
@@ -774,14 +794,14 @@ class RoutedGate:
         try:
             entry, why = self._submit(backend, names, "gate", evidence)
         except RemoteRunUnobserved as exc:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: post-execution exit 75 on {backend.name} ({exc}); "
                 "running locally"
             )
             return names, True
         if entry is None:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: pre-execution exit 75 on {backend.name} ({why}); "
                 "routing again"
@@ -813,7 +833,20 @@ class RoutedGate:
             return None
         ask = getattr(self.router.trust, "merge_wait_seconds", None)
         seconds = ask(backend.name) if callable(ask) else None
-        return None if seconds is None else self.io.clock() + seconds
+        if seconds is None:
+            return None
+        # What the merge already waited before its slot (PE.4) counts against the same bound.
+        return self.io.clock() + max(0.0, seconds - self.router.waited)
+
+    def hand_off(self) -> list[str]:
+        """Leave every remote gate request running for a later orphan pass to attest (Amendment
+        PE.4, sent ahead at submit); the keys they carry.  :meth:`close` then cancels none."""
+        sent: list[str] = []
+        for remote in list(self.remote):
+            self.router.ledger.hand_off(remote.entry, remote.keys)
+            self.remote.remove(remote)
+            sent.extend(remote.keys)
+        return sent
 
     # ---- shadows (step 4) ----------------------------------------------------------------
 

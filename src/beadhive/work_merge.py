@@ -7,6 +7,7 @@ policy modules.
 
 from __future__ import annotations
 
+import contextlib
 import re
 
 from . import (
@@ -18,6 +19,7 @@ from . import (
 from .modules.work.application import container_probe as work_container_probe
 from .modules.work.application import finish_exact as work_finish_exact
 from .modules.work.application import land_proof as work_land_proof
+from .modules.work.application import predispatch as work_predispatch
 
 
 def impl__delete_branch(api, main, branch):
@@ -1293,7 +1295,15 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
                 err=True,
             )
             raise api.typer.Exit(1)
-        api.work_group.merge_group(cfg, group, hive, rm)
+        api.work_group.merge_group(
+            cfg,
+            group,
+            hive,
+            rm,
+            lambda landing: work_predispatch.cancel_members(
+                api, cfg, hive, landing, why="the bead merges in a group"
+            ),
+        )
         return
     if not bead:
         api.typer.echo("✗ pass a bead <id> (or --group <ids> / --molecule <epic>)", err=True)
@@ -1891,6 +1901,28 @@ def _bounce_tail(api, bead, bounced):
     )
 
 
+def predispatch_eligible(api, cfg, entry, main, bead, base, integration) -> bool:
+    """Whether ``bead``'s merge would carry the one-bead mark, so its predicted tree may be sent
+    at submit (trust ADR Amendment PE.4): a leaf bead whose merge lands locally onto the
+    integration branch, not shared, and is validated there, per key."""
+    return (
+        base == integration
+        and api.config.work_landing(cfg, entry) == "local"
+        and _bead_revalidates(api.config.validation_mode(cfg, entry), True)
+        and not work_shared_land.active(api, cfg, entry, base, integration)
+        and api.selective_validation.per_key(cfg, entry)
+        and _lands_leaf_bead(api, main, bead)
+    )
+
+
+def _waited_scope(api, cfg, waited):
+    """The merge's gates share ``merge_wait_seconds`` with what :func:`work_predispatch.wait`
+    spent; with nothing sent ahead, nothing at all."""
+    if waited is None:
+        return contextlib.nullcontext()
+    return api.selective_validation.merge_waited(waited.seconds, waited.exhausted)
+
+
 def _lands_leaf_bead(api, main, bead) -> bool:
     """Whether what a plain ``work merge <bead>`` lands is one leaf bead. Without ``--molecule``
     an epic is not refused, so its container lands the same way; only a bead known not to be an
@@ -2356,7 +2388,31 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             err=True,
         )
         raise api.typer.Exit(1)
-    with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
+    # A run sent at submit for this tree is waited for before the slot, never inside it.
+    waited = None
+    if override_reason:  # an override lands without it (the runs are of no use any more)
+        work_predispatch.cancel(api, cfg, entry, main, bead, why="the merge overrides validation")
+    if (
+        work_predispatch.configured(cfg)
+        and on_main
+        and revalidate
+        and not shared
+        and not override_reason
+    ):
+        waited = work_predispatch.wait(api, cfg, entry, main, bead=bead, branch=branch, base=base)
+        if waited.slept:  # minutes may have passed: the bead may have been bounced meanwhile
+            api._guard_open(api.bd.show(bead, main), bead)
+            gates = api.work_logic.gate_listing(main, bead)
+            if gates is None:
+                api.work_logic.refuse_unread_gates(bead)
+            api._guard_bead_merge_gates(bead, main, landing_pr, gates)
+            tip = _guard_approved_head(
+                api, cfg, entry, main, bead, bead_data, branch, base, target, gates
+            )
+    with (
+        _waited_scope(api, cfg, waited),
+        api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry),
+    ):
         if shared:
             # The push is confirmed before any linkage or close below (condition 18 ordering).
             landed = _land_shared_bead(

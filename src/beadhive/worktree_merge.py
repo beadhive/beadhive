@@ -392,7 +392,16 @@ class ScratchMerge:
 
 
 def scratch_merge_no_ff(
-    entry, branch, parent, *, name="", email="", signing_key="", sign=False, message=""
+    entry,
+    branch,
+    parent,
+    *,
+    name="",
+    email="",
+    signing_key="",
+    sign=False,
+    message="",
+    quiet=False,
 ) -> ScratchMerge:
     """Build the ``--no-ff`` merge of ``branch`` onto the commit ``parent`` WITHOUT moving any
     branch: in a scratch worktree detached at ``parent`` (a marked ``verify-*`` checkout, removed
@@ -403,7 +412,8 @@ def scratch_merge_no_ff(
     A content conflict is aborted and returned (``returncode`` non-zero, no commit); a scratch
     checkout that cannot be made, or a merge failure with no unmerged path, raises
     :class:`MergePreconditionError` (reviewed work is never bounced for it).  A merge that makes
-    no commit (``branch`` already in ``parent``) also raises it: there is no candidate."""
+    no commit (``branch`` already in ``parent``) also raises it: there is no candidate.
+    ``quiet`` (a prediction that is never landed) runs no merge hook and signs nothing."""
     main = registry.hive_dir(entry)
     tmp, rc = worktree._prepare_verify_worktree(main, entry, parent, "finish-exact")
     if tmp is None:
@@ -418,6 +428,9 @@ def scratch_merge_no_ff(
             sign=sign,
             message=message,
         )
+        if quiet:
+            at = cmd.index("merge")
+            cmd[at:at] = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
         res = worktree._run_git(cmd, check=False, capture=True)
         output = (res.stdout or "") + (res.stderr or "")
         if res.returncode != 0:

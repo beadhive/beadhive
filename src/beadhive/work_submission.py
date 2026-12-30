@@ -9,7 +9,8 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from . import host_beads, post_fix_check, validation_bypass, work_backup
+from . import host_beads, post_fix_check, validation_bypass, work_backup, work_merge
+from .modules.work.application import predispatch as work_predispatch
 from .validation_admission_port import hold_host_slot
 
 
@@ -416,6 +417,22 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     # The advisory remote lane (bh-8uqmq8): only after the local keys passed and the gate opened,
     # without waiting for the run. Off by default; a failure is a warning, never a refusal.
     api.work_show.start_advisory_lane(cfg, entry, main, bead, branch, actor)
+    # The predicted merge tree's remote runs (trust ADR Amendment PE.4; `predispatch`, off by
+    # default): without waiting; a failure is a note, never a refusal.
+    if work_predispatch.configured(cfg) and override is None:
+        _send_ahead(api, cfg, entry, main, bead, branch, data)
+
+
+def _send_ahead(api, cfg, entry, main, bead, branch, data) -> None:
+    integration = api.config.integration_branch(cfg, entry)
+
+    def eligible() -> bool:
+        base = api.worktree.integration_base(entry, bead, integration, data)
+        return work_merge.predispatch_eligible(api, cfg, entry, main, bead, base, integration)
+
+    work_predispatch.send(
+        api, cfg, entry, main, bead=bead, branch=branch, base=integration, eligible=eligible
+    )
 
 
 def pair_before_state(api, cfg, entry, main, beads, sha, worktree, verb):

@@ -2795,11 +2795,21 @@ class ValidationTrustConfig(_Section):
         le=900,
         description=(
             "With finish in accept_at: the longest the merge of one bead waits for this "
-            "entry's remote run, counted from the dispatch, before cancelling it and running "
-            "the keys locally. The merge slot is held while it waits. At most 900, so the wait "
-            "plus the local run stays under the 30 minutes after which another host treats the "
-            "slot as stale; under 300 it can give up on a run that is not visible yet. Read "
+            "entry's remote run, counted from the dispatch (for a run sent ahead by "
+            "predispatch, from when the merge starts waiting), before cancelling it and running "
+            "the keys locally. The merge slot is held while it waits. At most 900, to leave room "
+            "under the 30 minutes after which another host treats the slot as stale; the local "
+            "run and a release-lane wait have no bound, so it does not guarantee that. "
+            "Under 300 it can give up on a run that is not visible yet. Read "
             "nowhere else."
+        ),
+    )
+    predispatch: bool = Field(
+        False,
+        description=(
+            "Step 2b of trust ADR Amendment PE: after bh work submit passes, send the remote "
+            "keys of the predicted merge tree without waiting; the merge waits for a run still "
+            "going, before its slot. Needs finish in accept_at."
         ),
     )
     release_push: bool = Field(
@@ -2966,6 +2976,11 @@ class ValidationTrustConfig(_Section):
                 f"{where}.pins.seed_identity equals pins.identity: a cache seed manifest must be "
                 "signed under its own workflow identity, never the verdict signer's (trust ADR "
                 "section 1, condition 9)"
+            )
+        if self.predispatch and "finish" not in self.accept_at:
+            found.append(
+                f"{where}.predispatch needs finish in accept_at: it sends the runs the merge "
+                "onto the integration branch reads (trust ADR Amendment PE.4)"
             )
         if "finish" in self.accept_at and "submit" not in self.accept_at:
             found.append(

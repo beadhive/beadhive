@@ -1078,3 +1078,25 @@ def test_accept_at_finish_without_submit_names_submit():
     (message,) = _problems(accept_at=["finish"])
     assert "finish without submit" in message
     assert _problems(accept_at=["submit", "finish"]) == []
+
+
+@pytest.mark.parametrize("seconds,ok", [(1, True), (900, True), (901, False), (0, False)])
+def test_merge_wait_seconds_is_bounded(seconds, ok):
+    if ok:
+        assert (
+            ValidationTrustConfig.model_validate(
+                _trust(merge_wait_seconds=seconds)
+            ).merge_wait_seconds
+            == seconds
+        )
+    else:
+        assert "merge_wait_seconds" in _refused(
+            ValidationTrustConfig, _trust(merge_wait_seconds=seconds)
+        )
+
+
+def test_predispatch_needs_finish_in_accept_at():
+    assert ValidationTrustConfig.model_validate(_trust()).predispatch is False
+    (message,) = _problems(predispatch=True, accept_at=["submit"])
+    assert "predispatch needs finish" in message
+    assert _problems(predispatch=True, accept_at=["submit", "finish"]) == []

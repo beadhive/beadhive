@@ -105,6 +105,7 @@ KEY_MIN_READER: dict[str, str] = {
     "work.validation_trust.*.share": "0.54.24",
     # The wait bound of the merge of one bead (Amendment PE.4; bh-op1a3u).
     "work.validation_trust.*.merge_wait_seconds": "0.54.24",
+    "work.validation_trust.*.predispatch": "0.54.24",
     # Keys of the 0.54.7 cycle (absent from the v0.54.6 config schema).
     # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
     "work.agent_admission": "0.54.7",

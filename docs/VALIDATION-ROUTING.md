@@ -138,8 +138,23 @@ merges, unions, the push hook and the release runs take nothing at this column.
 
 Do not add `finish` until the Amendment PE.5 bar is met. To roll back, remove it: the next read
 has the effect. It needs readers on 0.54.24 or newer: an older `bh` that reads `finish` stops
-with a `ConfigError` on almost every command, `bh config set` included, so only a hand edit of its
-config recovers it.
+with a `ConfigError` on almost every command, `bh config set` included: a value in a host config
+takes a hand edit to remove, a fleet value an upgraded publisher or host.
+
+### Sending the merged tree's runs at submit (`predispatch`)
+
+Off by default (step 2b). With `predispatch: true` beside `finish` in `accept_at` (per entry: only
+keys routed to an entry that has it are sent), a passing
+`bh work submit` of a leaf bead builds the merge of its tip onto the integration branch and sends
+the keys that tree has no proof of, without waiting. A conflict, no network or an entry at its job
+limit sends nothing, and submit still succeeds. `bh work merge` waits for a run of the tree it
+will write before it takes the merge slot, at most `merge_wait_seconds` in all. A run of another
+tree, a bounce, an abandon and a resubmit cancel the run. The prediction is never proof: only a
+verified result for the tree that lands counts. The network calls of a send share 30 seconds of
+the submit. A red a cancelled run had already finished is
+still recorded by the next ledger pass, and a finished run that cannot be downloaded is kept for a
+later one. To roll back, remove `predispatch`, or `predispatch` and
+`finish` together: `predispatch` without `finish` makes the whole trust section refuse.
 
 ## `bh doctor`
 
