@@ -92,6 +92,9 @@ def _completing() -> bool:
 
 LOCAL_RECLAIM_VERB = "local-reclaim"
 
+#: The hidden root token of :func:`beadhive.config_refresh.run_refresh`.
+_CONFIG_REFRESH_VERB = "_config-refresh"
+
 
 def _local_reclaim_argv(argv: list[str]) -> list[str] | None:
     """The verb's own argv when *argv* selects ``worktree local-reclaim`` (bh-o01m6).
@@ -134,6 +137,12 @@ def main() -> None:
 
         startup_gc.cancel()
         raise SystemExit(run_service(sys.argv[2:]))
+    if sys.argv[1:] == [_CONFIG_REFRESH_VERB]:
+        # The host daemon's refresh of the cross-process config entry (bh-73lptm): like
+        # `_service`, selected from raw argv, so it is not a `bh` leaf and no help names it.
+        from .config_refresh import run_refresh
+
+        raise SystemExit(run_refresh(main))
     local_reclaim = _local_reclaim_argv(sys.argv[1:])
     if local_reclaim is not None:
         from .worktree_local_reclaim import main as local_reclaim_main

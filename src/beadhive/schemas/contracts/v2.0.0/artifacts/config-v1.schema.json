@@ -1487,6 +1487,20 @@
       "title": "DaemonAuthConfig",
       "type": "object"
     },
+    "DaemonConfigRefreshConfig": {
+      "additionalProperties": false,
+      "description": "Keeping the cross-process effective-config entry young (bh-73lptm). Off by default.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Start a short `bh` child shortly before this host's cached effective HQ config runs out, so the next command does not wait for the read. No command uses an older config than without it (`hq.sql.cache_ttl` still bounds it). SQL-route HQ in trusted authority mode only; elsewhere the child does nothing.",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "DaemonConfigRefreshConfig",
+      "type": "object"
+    },
     "DaemonCorsConfig": {
       "additionalProperties": false,
       "properties": {
@@ -3302,6 +3316,9 @@
           "default": "127.0.0.1",
           "title": "Bind",
           "type": "string"
+        },
+        "config_refresh": {
+          "$ref": "#/$defs/DaemonConfigRefreshConfig"
         },
         "cors": {
           "$ref": "#/$defs/DaemonCorsConfig"
