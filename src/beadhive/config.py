@@ -353,6 +353,11 @@ def hive_local_config_reads():
     return _config_store.hive_local_reads()
 
 
+def refreshing() -> bool:
+    """Whether this process is the daemon's config refresh child (``config_store.refreshing``)."""
+    return _config_store.refreshing()
+
+
 def note_startup_nudges() -> None:
     """Startup's config diagnostics have run: record their count on the cross-process
     effective-config entry this process used (``config_store.note_startup_nudges``)."""

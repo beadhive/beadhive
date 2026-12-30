@@ -31,6 +31,7 @@ owner = "bh-ym56t"
 rationale = "Existing package-root process composition debt scheduled for bootstrap consolidation."
 paths = [
   "src/beadhive/cli_entrypoint.py",
+  "src/beadhive/config_refresh.py",
   "src/beadhive/host_daemon_entrypoint.py",
   "src/beadhive/remote_behind.py",
 ]

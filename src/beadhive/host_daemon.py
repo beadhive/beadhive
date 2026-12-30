@@ -1416,6 +1416,11 @@ def build_product_application(
         # The elected-tenure cache refresher (bh-ofszz): only on a SQL-HQ host with the cache
         # on, built in `serve`. Commands read what it writes and never refresh it themselves.
         product_components.append(tenure_loop.component())
+    if settings is not None and settings.config_refresh.enabled:
+        # Refresh the effective-config entry before it runs out (bh-73lptm): opt-in per host.
+        from .config_refresh import build_loop
+
+        product_components.append(build_loop().component())
     if sync_loop is not None:
         # The hive.sync loop (bh-midl0): only when some hive has auto-push or auto-pull on,
         # built in `serve`. Verbs never wait on it unless they pass --await-sync.
