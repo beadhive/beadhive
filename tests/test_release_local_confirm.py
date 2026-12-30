@@ -23,6 +23,7 @@ from beadhive import (
     host,
     release,
     selective_validation,
+    validation_broker_engine,
     validation_bypass,
     validation_ledger,
 )
@@ -82,7 +83,15 @@ class Hive:
         keys = [_key(name) for name in [*CONFIRM, "unit"]]
         self.cfg = {
             "managed_repos": [self.entry],
-            "work": {"attest": {"keys": keys}, "gate": {"model": "keys"}},
+            "work": {
+                "attest": {"keys": keys},
+                "gate": {"model": "keys"},
+                # The runs are real: the outcome must not hang on the host's free disk or
+                # memory, or on who holds a host validation slot.
+                "validation_disk": {"enabled": False},
+                "validation_memory": {"admission_floor": "0"},
+                "validation_slots": 0,
+            },
         }
         self.home = tmp_path / "bh-home"
         self.home.mkdir()
@@ -381,18 +390,38 @@ def test_interrupting_the_real_script_stops_the_key_and_records_no_green(
     assert "verify-" not in hive.git("worktree", "list")
 
 
+def _plant_host(tmp_path: Path, monkeypatch, cpus: int, memory_gib: int) -> None:
+    """The local engine reads this host instead of the real one (its ``MeminfoAvailability``)."""
+    meminfo = tmp_path / "meminfo"
+    kib = memory_gib * 1024 * 1024
+    meminfo.write_text(f"MemTotal: {kib} kB\nMemAvailable: {kib} kB\n")
+    real = validation_broker_engine.MeminfoAvailability
+    monkeypatch.setattr(
+        validation_broker_engine,
+        "MeminfoAvailability",
+        lambda: real(meminfo, cpu_count=lambda: cpus),
+    )
+
+
 @pytest.mark.reads_repo(paths=["scripts/isolation-profiles.toml"])
-def test_the_real_local_engine_runs_the_group(hive, capfd):
+@pytest.mark.parametrize(("cpus", "memory_gib"), [(4, 16), (32, 47)], ids=["runner", "factory"])
+def test_the_real_local_engine_runs_the_group(hive, tmp_path, monkeypatch, capfd, cpus, memory_gib):
+    _plant_host(tmp_path, monkeypatch, cpus, memory_gib)
     (hive.repo / "scripts").mkdir()
     profiles = (ROOT / "scripts" / "isolation-profiles.toml").read_text()
     hive.release = hive.commit({"scripts/isolation-profiles.toml": profiles}, "profiles")
     hive.git("tag", "-f", "-a", TAG, "-m", TAG)
+    # Keys this small fit any host.  The real keys' reservations (``stateful``: 8 CPUs) do not
+    # fit a small runner, where the engine rightly leaves them to the sequential path.
+    small = {"cpu_min": 1, "cpu_max": 1, "memory_mb": 64}
+    for key in hive.cfg["work"]["attest"]["keys"]:
+        key["resources"] = small
     hive.cfg["work"]["validation_broker"] = {"engine": "local", "setup": []}
     hive.write_config()
     assert _confirm() == 0
     assert hive.ran() == sorted((name, hive.release) for name in CONFIRM)
     said = capfd.readouterr()
-    assert "side by side" in said.out
+    assert f"running {len(CONFIRM)} key(s) side by side" in said.out
     assert "fall back" not in said.err  # it did run as one group
 
 
