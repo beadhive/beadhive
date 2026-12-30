@@ -2187,6 +2187,18 @@ when it loads the host config. The step-2 `just bump` then `just release` path, 
 recover path, and why trust rules R1 and R2 still hold are in
 [RELEASE-BUMP.md](RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua).
 
+### `release.local_confirm_keys` — the local confirm before the release push (host) {#release-local-confirm-keys}
+
+| Key | Default | Meaning |
+|---|---|---|
+| `release.local_confirm_keys` | `[]` | HOST-only (bh-wzlj6i). Attest keys `just release` runs on this host, on the bump commit B, before the push. A local green for B's tree and command is reused; every other key executes here, never carried and never from a remote result. A red, an unfinished run or a name that is not an enabled attest key refuses the release with nothing pushed. Empty runs nothing and prints nothing. See [RELEASE-BUMP.md](RELEASE-BUMP.md#local-confirm). |
+
+Set it in this host's own config document: `bh config set release.local_confirm_keys
+'["stateful", "root-composition", "rust"]' --json --scope host`. `--scope fleet` is refused.
+
+An older `bh` does not know the key and may reject the host document. Set it only when every
+installed `bh` on this host and every open worktree knows it, and remove it before a rollback.
+
 ### `release.lane` — the release lane (host) {#release-lane}
 
 | Key | Default | Effect |

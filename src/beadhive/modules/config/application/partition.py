@@ -112,6 +112,9 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         # This frame's release lane (bh-7yqvzp): a frame-local hold of its own remote dispatches
         # while its release is in flight, so each frame opts out (or bounds it) on its own.
         "release.lane",
+        # The attest keys this frame's `just release` runs itself before the push (bh-wzlj6i):
+        # host-local CPU, chosen per frame.
+        "release.local_confirm_keys",
         "release.lane_max_hold_seconds",
     }
 )
