@@ -244,6 +244,9 @@ class LedgerEntry:
     #: and ``abandoned`` at once, and attested when an orphan pass ingests it.  Serialised only
     #: when set.
     predicted: bool = False
+    #: The shard count each key was asked for, as ``(key, count)``: what the ingest of a
+    #: predicted request checks the fetched shards against.  Serialised with ``predicted``.
+    shards: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         parts = (self.merge, self.parent, self.container)
@@ -295,6 +298,7 @@ class LedgerEntry:
             }
         if self.predicted:
             data["predicted"] = True
+            data["shards"] = dict(self.shards)
         return data
 
     def _base_json(self) -> dict:
@@ -352,6 +356,11 @@ class LedgerEntry:
             parent=parent,
             container=container,
             predicted=data.get("predicted") is True,
+            shards=tuple(
+                (key, count)
+                for key, count in (data.get("shards") or {}).items()
+                if isinstance(count, int) and not isinstance(count, bool)
+            ),
         )
 
 
@@ -583,7 +592,7 @@ class RouteLedger:
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
 
-    def hand_off(self, entry: LedgerEntry) -> LedgerEntry:
+    def hand_off(self, entry: LedgerEntry, shards: Mapping[str, int]) -> LedgerEntry:
         """Release a request sent ahead of its gate (Amendment PE.4): nobody waits on it, no
         orphan pass cancels it, and the pass that sees it terminal attests it."""
         with self._locked():
@@ -594,6 +603,7 @@ class RouteLedger:
                 reason="sent ahead for a predicted merge tree",
                 cancel="abandoned",
                 predicted=True,
+                shards=tuple(sorted(shards.items())),
             )
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
@@ -605,35 +615,39 @@ class RouteLedger:
     def drop_predicted(
         self, bead: str, backends: Mapping[str, RemoteBackend], *, keep_tree: str = ""
     ) -> int:
-        """Cancel ``bead``'s requests sent ahead, but those of ``keep_tree``, delete their
-        validate refs and forget them; how many were stopped.  One whose cancel fails stays as
-        an ordinary released gate request, which the next orphan pass cancels."""
+        """Cancel ``bead``'s requests sent ahead, but those of ``keep_tree``, and delete their
+        validate refs; how many were stopped.  **No request is forgotten here and nothing is
+        fetched:** a run may already have finished red, so each stays for the orphan pass,
+        which ingests what it ran and then removes it.  A cancel that fails leaves ``cancel``
+        ``none``, and that pass cancels it."""
         stopped = 0
         for found in self.predicted(bead):
-            if keep_tree and found.ref.tree == keep_tree:
+            if found.cancel == "cancelled" or (keep_tree and found.ref.tree == keep_tree):
                 continue
             path = self._path(found.name, found.job)
             with self._entry_lock(path) as mine:
                 if not mine:
                     continue  # being ingested now
                 backend = backends.get(found.name)
-                try:
-                    if backend is None:
-                        raise RemoteBackendError("no backend for this entry")
-                    with contextlib.suppress(RemoteCancelUnsupported):
-                        backend.cancel(found.ref)
-                except RemoteBackendError:
-                    with self._locked():
-                        fresh = self._fresh(found)
-                        if fresh is not None:
-                            kept = replace(fresh, predicted=False, cancel="none")
-                            self._write(path, kept.to_json())
+                state: CancelState = "none"
+                if backend is not None:
+                    try:
+                        with contextlib.suppress(RemoteCancelUnsupported):
+                            backend.cancel(found.ref)
+                        state = "cancelled"
+                    except RemoteBackendError:
+                        state = "none"
+                with self._locked():
+                    fresh = self._fresh(found)
+                    if fresh is None:
+                        continue
+                    self._write(path, replace(fresh, cancel=state).to_json())
+                if state != "cancelled":
                     continue
                 delete = getattr(backend, "delete", None)
                 if callable(delete):
                     with contextlib.suppress(RemoteBackendError):
                         delete(found.ref)
-                self.close(found)
                 stopped += 1
         return stopped
 
@@ -866,7 +880,7 @@ class RouteLedger:
             return Reclaimed(
                 entry.job, entry.name, "pending", entry.cancel, note or type(exc).__name__
             )
-        if verdicts:
+        if verdicts or entry.predicted:  # a run sent ahead that returned nothing counts too
             ingest(entry, verdicts)
         self.close(entry)
         return Reclaimed(entry.job, entry.name, "ingested" if verdicts else "closed", entry.cancel)

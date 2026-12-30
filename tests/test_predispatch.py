@@ -28,12 +28,13 @@ import pytest
 from tests import test_shared_proof as _sp
 from tests import test_trust_policy as _tp
 from tests.test_shared_proof import REUSED, UNIT
-from tests.test_trust_policy import BACKEND, JUNIT, KEY
+from tests.test_trust_policy import BACKEND, CMD_HASH, JUNIT, KEY
 
 from beadhive import selective_validation, work
 from beadhive.bootstrap import validation_routing
 from beadhive.bootstrap.attested_validation import trust_policy_for_hive
 from beadhive.modules.work.application import predispatch
+from beadhive.modules.work.application.attested_store import AttestedStore
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.application.route_ledger import RouteLedger
 from beadhive.modules.work.application.trust_policy import keyless_factory
@@ -62,6 +63,8 @@ class Signing(FakeRemoteBackend):
     broken: bool = False
     #: Complete a run as it is dispatched, and call ``on_arrival`` as its signature is read.
     at_once: bool = False
+    #: Sign a failed outcome (with ``failing`` naming the shard).
+    red: bool = False
     on_arrival: object = None
     submitted: list = field(default_factory=list)
     corrs: dict = field(default_factory=dict)
@@ -87,7 +90,8 @@ class Signing(FakeRemoteBackend):
             self.on_arrival()
         world = self.world
         world.tree, world.commit = ref.tree, ref.commit
-        document = world.attestation(ref, shards=1, request__corr=self.corrs[ref.ref])
+        changes = {"outcome": "fail", "exit_code": 1} if self.red else {}
+        document = world.attestation(ref, shards=1, request__corr=self.corrs[ref.ref], **changes)
         data = signed.attestation_text(document).encode()
         artifact = self.workdir / f"signed-{ref.tree[:12]}-{ref.run_id}"
         artifact.mkdir(parents=True, exist_ok=True)
@@ -161,6 +165,16 @@ class World:
 
     def runs(self) -> list:
         return RouteLedger(self.gate.root / validation_routing.ROUTES_DIR).entries()
+
+    def stopped(self) -> bool:
+        """Every request still in the ledger is a cancelled one, kept for its ingest."""
+        return all(e.cancel == "cancelled" for e in self.runs())
+
+    def collect(self) -> None:
+        selective_validation.predicted_runs(self.entry, self.cfg, BEAD, collect=True)
+
+    def red_recorded(self, tree: str) -> str:
+        return AttestedStore(self.gate.root).red_reported(tree, CMD_HASH, KEY)
 
     def refs(self) -> list[str]:
         return self.git("for-each-ref", "--format=%(refname)", "refs/bh/predict/").split()
@@ -268,7 +282,7 @@ def test_the_wait_is_bounded_and_stops_the_run(ahead, monkeypatch):
     waited = ahead.wait(cfg)
     assert waited == predispatch.Waited(100.0, True, True) and clock.now == 100.0
     assert ahead.remote.cancels == 1
-    assert ahead.runs() == [] and ahead.refs() == [] and ahead.remote.remote_refs == {}
+    assert ahead.stopped() and ahead.refs() == [] and ahead.remote.remote_refs == {}
 
 
 def test_main_moved_the_run_is_of_no_merge_and_is_stopped(ahead):
@@ -293,16 +307,18 @@ def test_a_resubmit_stops_the_old_run_before_sending_the_new_tree(ahead):
     ahead.git("checkout", "-q", "main")
     ahead.send()
     assert ahead.remote.cancels == 1 and len(ahead.remote.submitted) == 2
-    entries = ahead.runs()
-    assert {e.ref.tree for e in entries} == {ahead.remote.submitted[-1][0].tree}
-    assert set(ahead.remote.remote_refs) == {e.ref.ref for e in entries}
+    (entry,) = [e for e in ahead.runs() if e.cancel == "abandoned"]
+    assert entry.ref.tree == ahead.remote.submitted[-1][0].tree
+    assert list(ahead.remote.remote_refs) == [entry.ref.ref]
 
 
 def test_cancel_stops_the_run_and_leaves_no_ref(ahead):
     ahead.send()
     predispatch.cancel(work, ahead.cfg, ahead.entry, ahead.repo, BEAD, why="bounced")
     assert ahead.remote.cancels == 1
-    assert ahead.runs() == [] and ahead.refs() == [] and ahead.remote.remote_refs == {}
+    assert ahead.stopped() and ahead.refs() == [] and ahead.remote.remote_refs == {}
+    ahead.collect()
+    assert ahead.runs() == []
 
 
 def test_cancel_that_fails_leaves_a_request_the_orphan_pass_cancels(ahead, monkeypatch):
@@ -314,7 +330,7 @@ def test_cancel_that_fails_leaves_a_request_the_orphan_pass_cancels(ahead, monke
     monkeypatch.setattr(ahead.remote, "cancel", down)
     predispatch.cancel(work, ahead.cfg, ahead.entry, ahead.repo, BEAD, why="abandoned")
     states = {(e.predicted, e.cancel, e.state) for e in ahead.runs()}
-    assert states == {(False, "none", "released")}
+    assert states == {(True, "none", "released")}
     monkeypatch.undo()
     monkeypatch.setattr(validation_routing, "backend_for", lambda *_a, **_k: ahead.remote)
     monkeypatch.setattr(selective_validation, "_host_work", lambda: None)
@@ -355,3 +371,106 @@ def test_a_red_recorded_during_the_wait_of_the_merge_gate_runs_here(ahead, red):
     assert ahead.remote.submitted, out
     assert (UNIT in ran) is red, out
     assert ("local red" in out) is red, out
+
+
+# ---- what a stopped run had already finished red (rev/merlin) ---------------------------------
+
+
+@pytest.mark.parametrize("path", ["bounce", "abandon", "resubmit", "main moved"])
+def test_a_finished_red_is_recorded_whatever_stops_the_run(ahead, monkeypatch, path):
+    ahead.remote.red = True
+    ahead.remote.failing = frozenset({KEY})
+    ahead.send()
+    tree = ahead.remote.submitted[0][0].tree
+    ahead.remote.finish()
+    assert ahead.red_recorded(tree) == ""  # nobody has read the run yet
+
+    fetch = ahead.remote.fetch
+    if path in ("bounce", "abandon"):
+        # Neither verb fetches, so a slow or failing download holds up neither.
+        monkeypatch.setattr(ahead.remote, "fetch", lambda _ref: pytest.fail("fetched"))
+        predispatch.cancel(work, ahead.cfg, ahead.entry, ahead.repo, BEAD, why=path)
+        monkeypatch.setattr(ahead.remote, "fetch", fetch)
+        assert ahead.remote.remote_refs == {} and ahead.refs() == []
+        ahead.collect()
+    elif path == "resubmit":
+        ahead.git("checkout", "-q", BRANCH)
+        ahead.gate.commit({"unit/a.txt": "again"})
+        ahead.git("checkout", "-q", "main")
+        ahead.send()  # the new tree's run is still going; the old one is read
+    else:
+        ahead.gate.docs("moved")
+        ahead.wait()
+
+    assert "a remote red is recorded" in ahead.red_recorded(tree)
+
+
+def test_a_fetch_that_fails_keeps_the_stopped_run_for_a_later_pass(ahead, monkeypatch):
+    ahead.remote.red = True
+    ahead.remote.failing = frozenset({KEY})
+    ahead.send()
+    tree = ahead.remote.submitted[0][0].tree
+    ahead.remote.finish()
+    fetch = ahead.remote.fetch
+
+    def down(_ref):
+        raise RemoteBackendError("no network")
+
+    monkeypatch.setattr(ahead.remote, "fetch", down)
+    ahead.gate.docs("moved")
+    ahead.wait()  # the merge does not wait for a run of another tree
+    assert ahead.red_recorded(tree) == "" and len(ahead.runs()) == 1
+
+    monkeypatch.setattr(ahead.remote, "fetch", fetch)
+    ahead.collect()
+
+    assert "a remote red is recorded" in ahead.red_recorded(tree) and ahead.runs() == []
+
+
+def test_the_ahead_ingest_refuses_a_run_of_another_shard_count(ahead):
+    ahead.send()
+    path = ahead.gate.root / validation_routing.ROUTES_DIR
+    (entry,) = ahead.runs()
+    assert dict(entry.shards) == {KEY: 1}
+    ledger = RouteLedger(path)
+    ledger.hand_off(entry, {KEY: 2})
+    ahead.remote.finish()
+    ahead.gate.capsys.readouterr()
+
+    ahead.collect()
+
+    out = ahead.gate.capsys.readouterr()
+    assert "no whole result" in out.out + out.err
+    assert list(AttestedStore(ahead.gate.root).find(entry.ref.tree, CMD_HASH, KEY)) == []
+
+
+@pytest.mark.parametrize("outcome", ["ok", "nothing came back"])
+def test_the_ahead_ingest_tells_the_circuit_breaker(ahead, monkeypatch, outcome):
+    ahead.send()
+    seen: list = []
+    monkeypatch.setattr(RouteLedger, "record_outcome", lambda _s, name, what, _t: seen.append(what))
+    ahead.remote.finish()
+    if outcome != "ok":
+        monkeypatch.setattr(ahead.remote, "fetch", lambda _ref: [])
+
+    ahead.collect()
+
+    assert seen == ["ok" if outcome == "ok" else "unknown"]
+
+
+@pytest.mark.parametrize("routed_has_it", [False, True])
+def test_only_keys_routed_to_an_entry_with_predispatch_are_sent(ahead, routed_has_it):
+    """Two entries: that another one has ``predispatch`` sends nothing through this one."""
+    cfg = ahead.config(predispatch=routed_has_it)
+    other = dict(cfg["work"]["validation_trust"][BACKEND], predispatch=True)
+    cfg["work"]["validation_trust"]["gh-other"] = other
+    backends = cfg["work"]["validation_routing"]["backends"]
+    backends[0].update(max_parallel=4, ref_prefix="refs/heads/bh/validate/first/")
+    backends.insert(
+        1, dict(backends[0], name="gh-other", ref_prefix="refs/heads/bh/validate/other/")
+    )
+
+    out = ahead.send(cfg)
+
+    assert bool(ahead.remote.submitted) is routed_has_it, out
+    assert bool(ahead.runs()) is routed_has_it

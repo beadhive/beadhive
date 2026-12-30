@@ -54,22 +54,22 @@ class Waited:
     slept: bool = False
 
 
-def _rules(cfg) -> list[Mapping]:
+def _rules(cfg) -> dict[str, Mapping]:
     """The global trust entries that send ahead: ``predispatch`` on, ``mode: accept``, with
     ``finish`` in ``accept_at``."""
     work = cfg.get("work") if isinstance(cfg, Mapping) else None
     section = work.get("validation_trust") if isinstance(work, Mapping) else None
     if not isinstance(section, Mapping):
-        return []
-    return [
-        rule
-        for rule in section.values()
+        return {}
+    return {
+        name: rule
+        for name, rule in section.items()
         if isinstance(rule, Mapping)
         and rule.get("predispatch") is True
         and rule.get("mode") == "accept"
         and isinstance(rule.get("accept_at"), list)
         and "finish" in rule["accept_at"]
-    ]
+    }
 
 
 def configured(cfg) -> bool:
@@ -89,8 +89,14 @@ def _ref(bead: str) -> str:
     return f"{PREDICT_REF_PREFIX}{bead}"
 
 
+def _running(api, cfg, entry, bead: str) -> list:
+    """The bead's requests sent ahead whose runs were not stopped."""
+    found = api.selective_validation.predicted_runs(entry, cfg, bead)
+    return [run for run in found if run.cancel != "cancelled"]
+
+
 def _sweep(api, cfg, entry, main) -> None:
-    """Drop every predict ref whose bead has no request left in the ledger."""
+    """Drop every predict ref whose bead has no run left going."""
     listed = _git(
         api, main, "for-each-ref", "--format=%(refname) %(objectname)", PREDICT_REF_PREFIX
     )
@@ -99,13 +105,14 @@ def _sweep(api, cfg, entry, main) -> None:
     for line in (listed.stdout or "").splitlines():
         ref, _, sha = line.partition(" ")
         bead = ref.removeprefix(PREDICT_REF_PREFIX)
-        if bead and sha and not api.selective_validation.predicted_runs(entry, cfg, bead):
+        if bead and sha and not _running(api, cfg, entry, bead):
             _git(api, main, "update-ref", "-d", ref, sha)
 
 
 def cancel(api, cfg, entry, main, bead: str, *, keep_tree: str = "", why: str) -> None:
     """Cancel the bead's runs started ahead, but those of ``keep_tree``, and delete their refs.
-    A run that cannot be cancelled now is left to the ledger's orphan pass, which cancels it."""
+    Nothing is fetched: what a stopped run already ran, a red above all, is ingested by the
+    ledger's next orphan pass, which also cancels one that cannot be cancelled now."""
     if not configured(cfg):
         return
     try:
@@ -168,6 +175,7 @@ def _send(api, cfg, entry, main, *, bead, branch, base, eligible) -> None:
         key
         for run in api.selective_validation.predicted_runs(entry, cfg, bead)
         if run.ref.tree == built.tree
+        if run.cancel == "abandoned"  # still running for us; a stopped one is sent again
         for key in run.keys
     )
     ref = _ref(bead)
@@ -185,6 +193,7 @@ def _send(api, cfg, entry, main, *, bead, branch, base, eligible) -> None:
             repo_path=str(main),
             target_ref=base,
             bead=bead,
+            entries=frozenset(_rules(cfg)),
             in_flight=in_flight,
         )
     finally:
@@ -209,13 +218,15 @@ def wait(api, cfg, entry, main, *, bead: str, branch: str, base: str) -> Waited:
     try:
         if not api.selective_validation.predicted_runs(entry, cfg, bead):
             return Waited()
-        bound = min(int(rule.get("merge_wait_seconds") or 900) for rule in _rules(cfg))
+        bound = min(int(rule.get("merge_wait_seconds") or 900) for rule in _rules(cfg).values())
         delay, said = FIRST_DELAY, False
         while True:
             merged = _git(api, main, "merge-tree", "--write-tree", f"refs/heads/{base}", branch)
             tree = (merged.stdout or "").split("\n", 1)[0] if merged.returncode == 0 else ""
+            # Collect before stopping anything: what already finished is read now.
+            found = api.selective_validation.predicted_runs(entry, cfg, bead, collect=True)
             cancel(api, cfg, entry, main, bead, keep_tree=tree, why="not the tree of this merge")
-            runs = api.selective_validation.predicted_runs(entry, cfg, bead, collect=True)
+            runs = [r for r in found if r.ref.tree == tree and r.cancel == "abandoned"]
             if not runs:
                 break
             spent = CLOCK() - started

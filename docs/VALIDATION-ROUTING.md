@@ -143,13 +143,16 @@ takes a hand edit to remove, a fleet value an upgraded publisher or host.
 
 ### Sending the merged tree's runs at submit (`predispatch`)
 
-Off by default (step 2b). With `predispatch: true` beside `finish` in `accept_at`, a passing
+Off by default (step 2b). With `predispatch: true` beside `finish` in `accept_at` (per entry: only
+keys routed to an entry that has it are sent), a passing
 `bh work submit` of a leaf bead builds the merge of its tip onto the integration branch and sends
 the keys that tree has no proof of, without waiting. A conflict, no network or an entry at its job
 limit sends nothing, and submit still succeeds. `bh work merge` waits for a run of the tree it
 will write before it takes the merge slot, at most `merge_wait_seconds` in all. A run of another
 tree, a bounce, an abandon and a resubmit cancel the run. The prediction is never proof: only a
-verified result for the tree that lands counts.
+verified result for the tree that lands counts. A red a cancelled run had already finished is
+still recorded by the next ledger pass. To roll back, remove `predispatch`, or `predispatch` and
+`finish` together: `predispatch` without `finish` makes the whole trust section refuse.
 
 ## `bh doctor`
 

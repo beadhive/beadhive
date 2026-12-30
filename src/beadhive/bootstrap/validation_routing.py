@@ -72,11 +72,12 @@ from ..modules.work.application.validation_router import (
 from ..modules.work.application.validation_routing import (
     Durations,
     RecipeUnavailable,
+    aggregate_key,
     shard_problems,
     shardable_keys,
     sharded_keys,
 )
-from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
+from ..modules.work.contracts.remote_backend import KeyRequest, RemoteBackend, RemoteVerdict
 from ..modules.work.contracts.trust_seam import (
     COLUMNS,
     Accepted,
@@ -226,6 +227,7 @@ def _ingest(
     backends: Mapping[str, RemoteBackend],
     echo: Callable[[str], None],
     ledger: RouteLedger,
+    table: ValidationRoutingConfig,
 ) -> Callable[[LedgerEntry, list[RemoteVerdict]], None]:
     """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports, or the
     acceptance of a request sent ahead (Amendment PE.4)."""
@@ -240,7 +242,7 @@ def _ingest(
                 echo(f"  · {entry.name}: advisory verdict not stored: {type(exc).__name__}")
         reports = _shadow_reports(policy, store, catalog, backends, entry, verdicts, echo)
         if entry.predicted:
-            _attest_ahead(policy, ledger, catalog, backends, entry, verdicts, echo)
+            _attest_ahead(policy, ledger, table, catalog, backends, entry, verdicts, echo)
         echo(
             f"  · {entry.purpose} results of {', '.join(entry.keys)} from {entry.name} "
             f"(run {entry.ref.run_id}) ingested: {stored} advisory record(s), "
@@ -253,6 +255,7 @@ def _ingest(
 def _attest_ahead(
     policy: ConfiguredTrustPolicy,
     ledger: RouteLedger,
+    table: ValidationRoutingConfig,
     catalog: Mapping[str, str],
     backends: Mapping[str, RemoteBackend],
     entry: LedgerEntry,
@@ -261,7 +264,9 @@ def _attest_ahead(
 ) -> None:
     """A run nobody waited for, sent for a predicted merge tree: each key goes through the seam
     at ``finish`` as the merge's own gate would take it, so an accepted one is kept in the
-    attested store under the run's tree, and a red one as a report that bars it.  The run's
+    attested store under the run's tree, and a red one as a report that bars it.  As the
+    watched path, a key whose shards do not aggregate (another count than asked for) is not
+    offered to the seam, and the circuit breaker is told the run's worst outcome.  The run's
     validate ref is deleted."""
     routed = policy.routed.get(entry.name)
     port = backends.get(entry.name)
@@ -270,9 +275,16 @@ def _attest_ahead(
     lands = copy.copy(policy)
     lands.lands_one_bead = True
     fetch = getattr(port, "signed_material", None)
+    shards = dict(entry.shards)
+    outcomes: list[str] = []
     for key in entry.keys:
         command = catalog.get(key)
-        if command is None:
+        if command is None or key not in shards:
+            continue
+        aggregate = aggregate_key(entry.ref, KeyRequest(key, shards[key]), verdicts)
+        if aggregate.outcome == "unknown":
+            outcomes.append("unknown")
+            echo(f"  · {key} of a run sent ahead: no whole result ({aggregate.reasons[0]})"[:300])
             continue
         try:
             attestation, bundle = fetch(entry.ref, key) if callable(fetch) else (None, None)
@@ -296,8 +308,14 @@ def _attest_ahead(
         except Exception as exc:  # noqa: BLE001 -- unattested is the safe answer
             echo(f"  · {key} of a run sent ahead: not attested ({type(exc).__name__})"[:300])
             continue
-        verdict = "accepted" if isinstance(decision, Accepted) else "not accepted"
+        accepted = isinstance(decision, Accepted)
+        outcomes.append("red" if aggregate.outcome == "red" else "ok" if accepted else "advisory")
+        verdict = "accepted" if accepted else "not accepted"
         echo(f"  · {key} of a run sent ahead on {entry.name}: {verdict}")
+    worst = next((o for o in ("ok", "red", "advisory") if o in outcomes), "unknown")
+    # A run we cancelled says nothing about the backend unless it had already answered.
+    if worst != "unknown" or entry.cancel != "cancelled":
+        ledger.record_outcome(entry.name, worst, table)  # type: ignore[arg-type]
     delete = getattr(port, "delete", None)
     if callable(delete):
         with contextlib.suppress(Exception):  # the entry's prune removes it later
@@ -418,7 +436,7 @@ def reclaim_routes(
 def _reclaim(ledger, policy, settings, table, backends, store_advisory, catalog, echo):
     assert settings.validation_root is not None
     store = AttestedStore(settings.validation_root)
-    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo, ledger)
+    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo, ledger, table)
     return ledger.reclaim(backends, ingest, max_age_s=_max_age(table))
 
 

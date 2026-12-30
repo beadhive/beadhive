@@ -369,6 +369,9 @@ class ValidationRouter:
         self.durations = durations or Durations()
         #: Seconds of ``merge_wait_seconds`` already spent before the merge slot (PE.4).
         self.waited = 0.0
+        #: The remote entries a send-ahead may dispatch to (PE.4); ``None``: any.  A key routed
+        #: elsewhere is placed local, so it is not sent.
+        self.send_only_to: Collection[str] | None = None
         #: The catalog fact (bh-ep351k): the keys whose ``attest-<key>`` recipe the shard runner
         #: can shard (:func:`~.validation_routing.shardable_keys`), answered for every key an
         #: entry shards, not only this gate's.  ``None`` (no recipe source) falls back to each
@@ -606,7 +609,10 @@ class RoutedGate:
                 if decision.shadow is not None and name not in self.shadow_routes:
                     self.shadow_routes[name] = decision.shadow
                     self._charge(decision.shadow, name)
-                if not decision.backend.is_remote:
+                only = self.router.send_only_to
+                if not decision.backend.is_remote or (
+                    only is not None and decision.backend.name not in only
+                ):
                     self.local.append(name)
                     continue
                 by_backend.setdefault(decision.backend.name, []).append(name)
@@ -828,7 +834,7 @@ class RoutedGate:
         PE.4, sent ahead at submit); the keys they carry.  :meth:`close` then cancels none."""
         sent: list[str] = []
         for remote in list(self.remote):
-            self.router.ledger.hand_off(remote.entry)
+            self.router.ledger.hand_off(remote.entry, remote.keys)
             self.remote.remove(remote)
             sent.extend(remote.keys)
         return sent

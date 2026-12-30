@@ -2795,7 +2795,8 @@ class ValidationTrustConfig(_Section):
         le=900,
         description=(
             "With finish in accept_at: the longest the merge of one bead waits for this "
-            "entry's remote run, counted from the dispatch, before cancelling it and running "
+            "entry's remote run, counted from the dispatch (for a run sent ahead by "
+            "predispatch, from when the merge starts waiting), before cancelling it and running "
             "the keys locally. The merge slot is held while it waits. At most 900, to leave room "
             "under the 30 minutes after which another host treats the slot as stale; the local "
             "run and a release-lane wait have no bound, so it does not guarantee that. "

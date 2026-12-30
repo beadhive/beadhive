@@ -1155,6 +1155,7 @@ def send_ahead(
     repo_path: str,
     target_ref: str,
     bead: str,
+    entries: Collection[str],
     in_flight: Collection[str] = frozenset(),
 ) -> list[str]:
     """Send the remote keys ``head_rev``, the predicted merge of ``bead``, has no proof of, and
@@ -1164,7 +1165,8 @@ def send_ahead(
     which carries and reuses as any gate does, stopped before anything runs.  They go at
     ``finish`` with the one-bead mark, as gate jobs, on a ``main-with-input`` entry; no identity
     lock, no release-lane wait and no shadow.  Nothing is sent while the release lane is held,
-    nor where routing places a key locally (the entry at its job limit, unhealthy, refused)."""
+    nor where routing places a key locally (the entry at its job limit, unhealthy, refused).
+    Only a key routed to one of ``entries``, those with ``predispatch``, is sent."""
     sent: list[str] = []
     lane = release_lane_for()
     if lane is not None and lane.held() is not None:
@@ -1188,6 +1190,7 @@ def send_ahead(
         )
         if router is None or isinstance(router, int) or router.boundary != "finish":
             return
+        router.send_only_to = frozenset(entries)
         router.io = dataclasses.replace(
             router.io,
             hold_identity=lambda _tree, _hash: contextlib.nullcontext(),

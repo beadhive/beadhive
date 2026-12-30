@@ -42,7 +42,7 @@ class _Ahead:
         self.runs: list = []
         self.boom = False
         monkeypatch.setattr(predispatch, "configured", lambda _cfg: True)
-        monkeypatch.setattr(predispatch, "_rules", lambda _cfg: [{"merge_wait_seconds": 50}])
+        monkeypatch.setattr(predispatch, "_rules", lambda _cfg: {"gh": {"merge_wait_seconds": 50}})
         monkeypatch.setattr(selective_validation, "send_ahead", self.send_ahead)
         monkeypatch.setattr(selective_validation, "predicted_runs", self.predicted_runs)
         monkeypatch.setattr(selective_validation, "cancel_predicted", self.cancel_predicted)
@@ -166,7 +166,9 @@ def test_the_merge_waits_before_the_slot_and_the_gate_knows(hive, fakebd, monkey
     _w._take_to_approved(hive, fakebd, "pd-9")
     _fw._wire(monkeypatch, tmp_path)
     ahead = _Ahead(monkeypatch)
-    ahead.runs = [SimpleNamespace(ref=SimpleNamespace(tree="t"), keys=("unit",))]
+    ahead.runs = [
+        SimpleNamespace(ref=SimpleNamespace(tree="t"), keys=("unit",), cancel="abandoned")
+    ]
     monkeypatch.setattr(predispatch, "wait", _timed(ahead, predispatch.wait))
     real_slot = work_group.merge_slot
 
