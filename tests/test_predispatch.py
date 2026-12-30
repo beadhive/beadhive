@@ -418,7 +418,8 @@ def test_a_fetch_that_fails_keeps_the_stopped_run_for_a_later_pass(ahead, monkey
 
     monkeypatch.setattr(ahead.remote, "fetch", down)
     ahead.gate.docs("moved")
-    ahead.wait()  # the merge does not wait for a run of another tree
+    waited = ahead.wait()
+    assert waited.slept is False  # the merge does not wait for a run of another tree
     assert ahead.red_recorded(tree) == "" and len(ahead.runs()) == 1
 
     monkeypatch.setattr(ahead.remote, "fetch", fetch)
