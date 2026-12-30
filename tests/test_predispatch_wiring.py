@@ -28,7 +28,7 @@ import typer
 from tests import test_finish_column_wiring as _fw
 from tests import test_work as _w
 
-from beadhive import selective_validation, work, work_group
+from beadhive import selective_validation, work, work_group, work_lifecycle
 from beadhive.modules.work.application import predispatch
 
 hive = _w.hive
@@ -54,7 +54,7 @@ class _Ahead:
         self.calls.append(("send", kw["bead"], kw["target_ref"]))
         return ["unit"]
 
-    def predicted_runs(self, _entry, _cfg, bead, *, collect=False):
+    def predicted_runs(self, _entry, _cfg, bead, *, collect=False, errors=None):
         if collect:
             self.calls.append(("collect", bead))
             return []
@@ -237,3 +237,54 @@ def test_a_bounce_during_the_wait_refuses_the_merge(hive, fakebd, monkeypatch, t
         _fw._merge("pd-13")
 
     assert _w._git("rev-parse", "main", cwd=hive.main).stdout.strip() == before
+
+
+def test_a_commit_made_while_the_merge_waited_refuses_it(hive, fakebd, monkeypatch, tmp_path):
+    fakebd.seed("pd-14", title="t", issue_type="task")
+    _w._take_to_approved(hive, fakebd, "pd-14")
+    _Ahead(monkeypatch)
+    before = _w._git("rev-parse", "main", cwd=hive.main).stdout.strip()
+
+    def wait(*_a, **_k):
+        _w._commit(_w._wt_of(hive, "pd-14"), "feat: after the approval")
+        return predispatch.Waited(7.0, False, True)
+
+    monkeypatch.setattr(predispatch, "wait", wait)
+
+    with pytest.raises(typer.Exit):
+        _fw._merge("pd-14")
+
+    assert _w._git("rev-parse", "main", cwd=hive.main).stdout.strip() == before
+
+
+@pytest.mark.parametrize("how", ["override", "group"])
+def test_a_merge_that_takes_no_result_stops_the_runs(hive, fakebd, monkeypatch, tmp_path, how):
+    fakebd.seed("pd-15", title="t", issue_type="task")
+    _w._take_to_approved(hive, fakebd, "pd-15")
+    _fw._wire(monkeypatch, tmp_path)
+    ahead = _Ahead(monkeypatch)
+    if how == "group":
+        monkeypatch.setattr(work_group, "merge_group", lambda *_a: None)
+        work.merge(bead="", hive="myrepo", rm=False, molecule=False, group="pd-15,pd-16x")
+    else:
+        work.merge(
+            bead="pd-15",
+            hive="myrepo",
+            rm=False,
+            molecule=False,
+            override_validation="planted reason",
+            override_as="Alice Operator",
+        )
+
+    assert ("cancel", "pd-15", "") in ahead.calls
+    assert "collect" not in [call[0] for call in ahead.calls]
+
+
+def test_abandon_marks_the_release_before_it_stops_the_runs(hive, fakebd, monkeypatch, tmp_path):
+    _ready(hive, fakebd, "pd-17")
+    ahead = _Ahead(monkeypatch)
+    monkeypatch.setattr(work_lifecycle, "mark_released", lambda *_a: ahead.calls.append(("mark",)))
+
+    work.abandon(bead="pd-17", hive="myrepo", rm=False, discard=False)
+
+    assert [call[0] for call in ahead.calls] == ["mark", "cancel"]

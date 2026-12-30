@@ -1295,6 +1295,8 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
                 err=True,
             )
             raise api.typer.Exit(1)
+        members = [member.strip() for member in group.split(",") if member.strip()]
+        work_predispatch.cancel_members(api, cfg, hive, members, why="the bead merges in a group")
         api.work_group.merge_group(cfg, group, hive, rm)
         return
     if not bead:
@@ -2382,6 +2384,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         raise api.typer.Exit(1)
     # A run sent at submit for this tree is waited for before the slot, never inside it.
     waited = None
+    if override_reason:  # an override lands without it (the runs are of no use any more)
+        work_predispatch.cancel(api, cfg, entry, main, bead, why="the merge overrides validation")
     if (
         work_predispatch.configured(cfg)
         and on_main

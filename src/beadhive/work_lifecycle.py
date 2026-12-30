@@ -577,10 +577,10 @@ def abandon(bead: str, hive: str, rm: bool, discard: bool = False) -> None:
     actor = _actor(cfg, entry, os.environ.get("BH_DEV", ""))
     with _failing_closed(), commands(cfg, hive, main, entry, discard=discard) as lifecycle:
         lifecycle.abandon(bead, actor, remove=rm)
-    if predispatch.configured(cfg):  # runs sent ahead for the released claim are stopped (PE.4)
-        predispatch.cancel(work, cfg, entry, main, bead, why="the bead was abandoned")
     if not rm:
         mark_released(cfg, entry, Path(main), bead, actor)
+    if predispatch.configured(cfg):  # runs sent ahead for the released claim are stopped (PE.4)
+        predispatch.cancel(work, cfg, entry, main, bead, why="the bead was abandoned")
 
 
 def mark_released(cfg: Any, entry: Any, main: Path, bead: str, actor: str) -> None:

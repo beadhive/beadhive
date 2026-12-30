@@ -26,8 +26,11 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from .validation_router import Pacing
+
 __all__ = [
     "PREDICT_REF_PREFIX",
+    "SEND_BUDGET",
     "Waited",
     "cancel",
     "configured",
@@ -39,6 +42,12 @@ __all__ = [
 PREDICT_REF_PREFIX = "refs/bh/predict/"
 #: The pause between two looks at a run still going: first, growth, cap (seconds).
 FIRST_DELAY, FACTOR, MAX_DELAY = 10.0, 1.5, 60.0
+#: The most ``bh work submit`` spends on the network for a send, all ``git`` and ``gh`` calls
+#: together.  Not bounded by it: the scratch checkout (and its checkout hook) and the local
+#: reading of the keys.
+SEND_BUDGET = 30.0
+#: Failed reads in a row after which the wait gives a run up: the gate's own count.
+MAX_READ_ERRORS = Pacing().max_poll_errors
 #: The clock and the pause of :func:`wait` (tests replace both).
 CLOCK: Callable[[], float] = time.monotonic
 SLEEP: Callable[[float], None] = time.sleep
@@ -124,6 +133,19 @@ def cancel(api, cfg, entry, main, bead: str, *, keep_tree: str = "", why: str) -
         _note(api, f"the runs of {bead} could not be stopped ({type(exc).__name__})")
 
 
+def cancel_members(api, cfg, hive, beads, *, why: str) -> None:
+    """:func:`cancel` for each of ``beads``, for a merge that names them only."""
+    if not configured(cfg):
+        return
+    for bead in beads:
+        try:
+            entry, main, _target, _branch = api.worktree.locate(cfg, hive, bead)
+        except Exception as exc:  # noqa: BLE001 -- the merge says what is wrong with it
+            _note(api, f"the runs of {bead} were not looked for ({type(exc).__name__})")
+            continue
+        cancel(api, cfg, entry, main, bead, why=why)
+
+
 def send(
     api,
     cfg,
@@ -141,7 +163,13 @@ def send(
     if not configured(cfg):
         return
     try:
-        _send(api, cfg, entry, main, bead=bead, branch=branch, base=base, eligible=eligible)
+        started = CLOCK()
+        with api.selective_validation.send_budget(SEND_BUDGET, CLOCK):
+            _send(api, cfg, entry, main, bead=bead, branch=branch, base=base, eligible=eligible)
+        if CLOCK() - started >= SEND_BUDGET:
+            _note(api, f"stopped after {SEND_BUDGET:.0f}s; the merge runs what was not sent")
+    except KeyboardInterrupt:  # the submit is already accepted: no traceback over it
+        _note(api, "interrupted; the submit stands")
     except Exception as exc:  # noqa: BLE001 -- submit never fails because of a send
         _note(api, f"nothing sent ({type(exc).__name__}: {exc})"[:300])
 
@@ -163,8 +191,9 @@ def _send(api, cfg, entry, main, *, bead, branch, base, eligible) -> None:
         message=f"chore(merge): bead {bead}",
         name=profile["name"] or "" if agent else "",
         email=profile["email"] or "" if agent else "",
-        signing_key=profile["signing_key"] or "" if agent else "",
-        sign=profile["sign"] if agent else False,
+        signing_key="",
+        sign=False,
+        quiet=True,
     )
     if built.returncode != 0:
         cancel(api, cfg, entry, main, bead, why="the new tip conflicts with " + base)
@@ -188,7 +217,7 @@ def _send(api, cfg, entry, main, *, bead, branch, base, eligible) -> None:
             entry,
             cfg,
             base_rev=parent,
-            head_rev=ref,
+            head_rev=built.commit,  # not the ref: another verb's sweep may take it
             legacy_cmd=api.config.validate_cmd(cfg, entry, "merge", main_gate=True),
             repo_path=str(main),
             target_ref=base,
@@ -199,6 +228,8 @@ def _send(api, cfg, entry, main, *, bead, branch, base, eligible) -> None:
     finally:
         if not sent and not in_flight:
             _git(api, main, "update-ref", "-d", ref, built.commit)
+        else:  # a sweep during the send saw no request yet
+            _git(api, main, "update-ref", ref, built.commit)
     if sent:
         _note(
             api,
@@ -220,14 +251,23 @@ def wait(api, cfg, entry, main, *, bead: str, branch: str, base: str) -> Waited:
             return Waited()
         bound = min(int(rule.get("merge_wait_seconds") or 900) for rule in _rules(cfg).values())
         delay, said = FIRST_DELAY, False
+        failed: dict[str, int] = {}
         while True:
             merged = _git(api, main, "merge-tree", "--write-tree", f"refs/heads/{base}", branch)
             tree = (merged.stdout or "").split("\n", 1)[0] if merged.returncode == 0 else ""
             # Collect before stopping anything: what already finished is read now.
-            found = api.selective_validation.predicted_runs(entry, cfg, bead, collect=True)
+            errors: dict[str, str] = {}
+            found = api.selective_validation.predicted_runs(
+                entry, cfg, bead, collect=True, errors=errors
+            )
             cancel(api, cfg, entry, main, bead, keep_tree=tree, why="not the tree of this merge")
             runs = [r for r in found if r.ref.tree == tree and r.cancel == "abandoned"]
             if not runs:
+                break
+            failed = {r.job: failed.get(r.job, 0) + 1 for r in runs if r.job in errors}
+            if any(errors[job] == "fetch" or n >= MAX_READ_ERRORS for job, n in failed.items()):
+                # As the gate does: a run that cannot be read is not waited for.
+                cancel(api, cfg, entry, main, bead, why="its run cannot be read")
                 break
             spent = CLOCK() - started
             if spent >= bound:

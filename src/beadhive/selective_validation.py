@@ -1094,18 +1094,23 @@ def per_key(cfg, entry) -> bool:
     return configured(cfg, entry) and config.gate_model(cfg, entry) == "keys"
 
 
-def predicted_runs(entry, cfg, bead: str, *, collect: bool = False) -> list:
+def predicted_runs(
+    entry, cfg, bead: str, *, collect: bool = False, errors: dict[str, str] | None = None
+) -> list:
     """The requests sent ahead for ``bead`` still in the route ledger (Amendment PE.4);
-    ``collect`` first runs one orphan pass, which attests and drops those that are done."""
+    ``collect`` first runs one orphan pass, which attests and drops those that are done, and
+    puts each run it could not read in ``errors`` (job: ``poll`` or ``fetch``)."""
     from .bootstrap import validation_routing as routing
 
     if collect:
-        _reclaim_ahead(entry, cfg)
+        for done in _reclaim_ahead(entry, cfg):
+            if done.error and errors is not None:
+                errors[done.job] = done.error
     settings = hive_trust_settings(cfg, entry)
     return routing.predicted_runs(cfg, entry, settings, bead)
 
 
-def _reclaim_ahead(entry, cfg) -> None:
+def _reclaim_ahead(entry, cfg) -> list:
     from . import registry
     from .bootstrap import validation_routing as routing
 
@@ -1116,7 +1121,7 @@ def _reclaim_ahead(entry, cfg) -> None:
             hive, verdict, junit_paths, backend_name=backend_name
         )
 
-    routing.reclaim_routes(
+    return routing.reclaim_routes(
         cfg,
         entry,
         hive_trust_settings(cfg, entry, create=True),
@@ -1143,6 +1148,13 @@ def cancel_predicted(entry, cfg, bead: str, *, keep_tree: str = "") -> int:
 
 class _WouldRun(Exception):
     """A send-ahead reached a command of no key (catalog drift, no catalog): nothing to send."""
+
+
+def send_budget(seconds: float, clock: Callable[[], float]):
+    """The time a send-ahead's ``git`` and ``gh`` calls share (Amendment PE.4)."""
+    from .modules.work.application.remote_backend_routed import time_budget
+
+    return time_budget(seconds, clock)
 
 
 def send_ahead(

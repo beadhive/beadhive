@@ -381,6 +381,8 @@ class Reclaimed:
     action: Literal["ingested", "closed", "pending", "expired", "retired", "discarded", "skipped"]
     cancel: CancelState = "none"
     note: str = ""
+    #: Which read of a ``pending`` run failed: ``"poll"``, ``"fetch"`` or ``""``.
+    error: str = ""
 
 
 class HealthCache:
@@ -629,6 +631,12 @@ class RouteLedger:
                 if not mine:
                     continue  # being ingested now
                 backend = backends.get(found.name)
+                lookup = getattr(backend, "find_dispatched", None)
+                if not found.observed and found.corr is not None and callable(lookup):
+                    with contextlib.suppress(RemoteBackendError):
+                        seen = lookup(found.ref, corr=found.corr)
+                        if seen is not None:
+                            found = self.update_ref(found, seen)
                 state: CancelState = "none"
                 if backend is not None:
                     try:
@@ -642,13 +650,12 @@ class RouteLedger:
                     if fresh is None:
                         continue
                     self._write(path, replace(fresh, cancel=state).to_json())
-                if state != "cancelled":
-                    continue
+                # The ref goes either way: a run not yet visible then has nothing to check out.
                 delete = getattr(backend, "delete", None)
                 if callable(delete):
                     with contextlib.suppress(RemoteBackendError):
                         delete(found.ref)
-                stopped += 1
+                stopped += state == "cancelled"
         return stopped
 
     def restore(self, entry: LedgerEntry) -> LedgerEntry:
@@ -864,6 +871,7 @@ class RouteLedger:
                 entry = self.release(entry, entry.reason, "abandoned")
             except RemoteBackendError as exc:
                 note = f"cancel failed: {type(exc).__name__}"
+        reading = "poll"
         try:
             status = backend.poll(entry.ref)
             entry = self.update_ref(entry, status.run)
@@ -871,6 +879,7 @@ class RouteLedger:
                 if expired:
                     return self._drop(entry, "expired", "run never became terminal")
                 return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
+            reading = "fetch"
             verdicts = backend.fetch(status.run)
         except RemoteRunNotComplete:
             return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
@@ -878,7 +887,12 @@ class RouteLedger:
             if expired:
                 return self._drop(entry, "expired", f"{type(exc).__name__}")
             return Reclaimed(
-                entry.job, entry.name, "pending", entry.cancel, note or type(exc).__name__
+                entry.job,
+                entry.name,
+                "pending",
+                entry.cancel,
+                note or type(exc).__name__,
+                error=reading,
             )
         if verdicts or entry.predicted:  # a run sent ahead that returned nothing counts too
             ingest(entry, verdicts)
@@ -896,7 +910,9 @@ class RouteLedger:
         pass did instead: ``pending`` inside the dispatch window or on a failed lookup,
         ``retired`` when the one lookup finds no run (``expired`` past ``max_age_s``)."""
         window = getattr(backend, "dispatch_window_s", DISPATCH_WINDOW_S)
-        if self._now() - entry.opened_at <= window:
+        early = self._now() - entry.opened_at <= window
+        # A run sent ahead was never looked for (PE.4): look now, retire only after the window.
+        if early and not entry.predicted:
             return Reclaimed(
                 entry.job, entry.name, "pending", entry.cancel, "inside its dispatch window"
             )
@@ -906,7 +922,16 @@ class RouteLedger:
             if expired:
                 return self._drop(entry, "expired", type(exc).__name__)
             return Reclaimed(
-                entry.job, entry.name, "pending", entry.cancel, f"lookup: {type(exc).__name__}"
+                entry.job,
+                entry.name,
+                "pending",
+                entry.cancel,
+                f"lookup: {type(exc).__name__}",
+                error="poll",
+            )
+        if found is None and early:
+            return Reclaimed(
+                entry.job, entry.name, "pending", entry.cancel, "inside its dispatch window"
             )
         if found is None:
             return self._drop(

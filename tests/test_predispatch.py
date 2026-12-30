@@ -30,10 +30,10 @@ from tests import test_trust_policy as _tp
 from tests.test_shared_proof import REUSED, UNIT
 from tests.test_trust_policy import BACKEND, CMD_HASH, JUNIT, KEY
 
-from beadhive import selective_validation, work
+from beadhive import selective_validation, validation_admission_port, work
 from beadhive.bootstrap import validation_routing
 from beadhive.bootstrap.attested_validation import trust_policy_for_hive
-from beadhive.modules.work.application import predispatch
+from beadhive.modules.work.application import predispatch, remote_backend_routed
 from beadhive.modules.work.application.attested_store import AttestedStore
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.application.route_ledger import RouteLedger
@@ -66,6 +66,9 @@ class Signing(FakeRemoteBackend):
     #: Sign a failed outcome (with ``failing`` naming the shard).
     red: bool = False
     on_arrival: object = None
+    #: A send-ahead looks for no run (the run is found later, by correlation id).
+    lazy: bool = False
+    lookups: list = field(default_factory=list)
     submitted: list = field(default_factory=list)
     corrs: dict = field(default_factory=dict)
 
@@ -81,6 +84,18 @@ class Signing(FakeRemoteBackend):
         self.advance(ref)
         if self.at_once:
             self.complete(ref)
+        return self.poll(ref).run
+
+    def dispatch_only(self, ref, *, corr, **_kwargs):
+        if not self.lazy:
+            return self.dispatch(ref, corr=corr)
+        self.corrs[ref.ref] = corr
+        return ref
+
+    def find_dispatched(self, ref, *, corr):
+        self.lookups.append(corr)
+        if self.poll(ref).run.run_id is None:
+            self.advance(ref)
         return self.poll(ref).run
 
     def signed_material(self, ref, key):
@@ -475,3 +490,213 @@ def test_only_keys_routed_to_an_entry_with_predispatch_are_sent(ahead, routed_ha
 
     assert bool(ahead.remote.submitted) is routed_has_it, out
     assert bool(ahead.runs()) is routed_has_it
+
+
+# ---- the send is bounded, and stands alone (rev/osprey) ---------------------------------------
+
+
+def test_a_sweep_between_the_ref_and_the_send_does_not_stop_it(ahead, monkeypatch):
+    """Another verb's sweep sees no request yet and takes the ref; the send goes all the same."""
+    real = selective_validation.send_ahead
+
+    def swept(*a, **k):
+        predispatch._sweep(work, ahead.cfg, ahead.entry, ahead.repo)
+        assert ahead.refs() == []
+        return real(*a, **k)
+
+    monkeypatch.setattr(selective_validation, "send_ahead", swept)
+
+    out = ahead.send()
+
+    assert len(ahead.remote.submitted) == 1, out
+    assert ahead.refs() == [f"refs/bh/predict/{BEAD}"]
+
+
+def test_a_send_looks_for_no_run_and_the_later_pass_finds_it(ahead):
+    ahead.remote.lazy = True
+    ahead.send()
+    (entry,) = ahead.runs()
+    assert entry.predicted and not entry.observed and ahead.remote.lookups == []
+
+    ahead.collect()  # inside the dispatch window: looked for all the same
+    ahead.remote.finish()
+    ahead.collect()
+
+    assert ahead.remote.lookups and ahead.runs() == []
+    assert list(AttestedStore(ahead.gate.root).find(entry.ref.tree, CMD_HASH, KEY))
+
+
+def test_cancel_finds_a_run_it_never_looked_for(ahead):
+    ahead.remote.lazy = True
+    ahead.send()
+
+    predispatch.cancel(work, ahead.cfg, ahead.entry, ahead.repo, BEAD, why="bounced")
+
+    assert ahead.remote.cancels == 1 and ahead.stopped() and ahead.remote.remote_refs == {}
+
+
+def test_every_call_of_a_send_shares_one_budget(ahead, monkeypatch):
+    clock = Clock(monkeypatch)
+    seen: list = []
+
+    def submit(request):
+        seen.append(remote_backend_routed.budget_left())
+        clock.now += predispatch.SEND_BUDGET + 1
+        seen.append(remote_backend_routed.budget_left())
+        raise RemoteBackendError("slow")
+
+    monkeypatch.setattr(ahead.remote, "submit", submit)
+
+    out = ahead.send()
+
+    assert seen == [predispatch.SEND_BUDGET, 0.0]
+    assert "stopped after 30s" in out and ahead.runs() == [] and ahead.refs() == []
+    assert remote_backend_routed.budget_left() is None
+
+
+def test_a_spent_budget_starts_no_call_and_a_left_one_bounds_it():
+    now = [0.0]
+    asked: list = []
+    gh = remote_backend_routed.bounded_gh(120, lambda args, timeout: asked.append(timeout))
+
+    def make(git_timeout, push_timeout):
+        def run(args, **_kwargs):
+            asked.append((git_timeout, push_timeout))
+
+        return run
+
+    git = remote_backend_routed.bounded_git(60, 300, make)
+    gh([]), git(["push"])
+    assert asked == [120, (60, 300)]
+    asked.clear()
+    with remote_backend_routed.time_budget(30, lambda: now[0]):
+        now[0] = 20.0
+        gh([]), git(["push"])
+        assert asked == [10.0, (10.0, 10.0)]
+        now[0] = 31.0
+        spent = remote_backend_routed.NOT_STARTED
+        assert gh([]).returncode == spent and git(["push"]).returncode == spent
+        assert len(asked) == 2
+
+
+@pytest.mark.parametrize("code,sent", [(0, True), (124, True), (1, False), (125, False)])
+def test_a_send_dispatches_with_one_gh_call(tmp_path, monkeypatch, code, sent):
+    calls: list = []
+
+    def gh(args):
+        calls.append(list(args[:2]))
+        return remote_backend_routed.GhResult(code, "", "planted")
+
+    backend = SimpleNamespace(
+        dispatched=True,
+        name="gh",
+        integration_branch="main",
+        workflow_file="validate-dispatch.yml",
+        gh=gh,
+    )
+    monkeypatch.setattr(
+        remote_backend_routed, "dispatch_command", lambda ref, **_k: ["workflow", "run"]
+    )
+    only = remote_backend_routed.RoutedGhActionsBackend.dispatch_only
+
+    if sent:
+        assert only(backend, "ref", corr="c", sign=False) == "ref"
+    else:
+        with pytest.raises(RemoteBackendError):
+            only(backend, "ref", corr="c", sign=False)
+    assert calls == [["workflow", "run"]]
+
+
+def test_a_send_takes_no_identity_lock(ahead, monkeypatch):
+    def locked(*_a, **_k):
+        pytest.fail("identity lock taken")
+
+    monkeypatch.setattr(validation_admission_port, "remote_placement", locked)
+
+    out = ahead.send()
+
+    assert len(ahead.remote.submitted) == 1, out
+
+
+def test_a_send_runs_no_merge_hook(ahead):
+    hook = ahead.repo / ".git" / "hooks" / "commit-msg"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+    out = ahead.send()
+
+    assert len(ahead.remote.submitted) == 1, out
+
+
+@pytest.mark.parametrize("at", ["submit", "dispatch"])
+def test_ctrl_c_during_a_send_is_not_a_traceback(ahead, monkeypatch, at):
+    def interrupted(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ahead.remote, "submit" if at == "submit" else "dispatch", interrupted)
+
+    out = ahead.send()
+
+    assert "interrupted; the submit stands" in out
+    assert all(e.cancel == "cancelled" or not e.predicted for e in ahead.runs())
+
+
+def test_a_send_that_fails_does_not_count_against_the_entry(ahead, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(RouteLedger, "record_outcome", lambda _s, name, what, _t: seen.append(what))
+    ahead.remote.broken = True
+
+    ahead.send()
+
+    assert seen == []
+
+
+@pytest.mark.parametrize("read", ["poll", "fetch"])
+def test_a_run_that_cannot_be_read_is_not_waited_for(ahead, monkeypatch, read):
+    ahead.send()
+    ahead.remote.finish()
+
+    def down(_ref):
+        raise RemoteBackendError("no network")
+
+    monkeypatch.setattr(ahead.remote, read, down)
+    clock = Clock(monkeypatch)
+
+    waited = ahead.wait()
+
+    looks = 1 if read == "fetch" else predispatch.MAX_READ_ERRORS
+    assert len(clock.slept) == looks - 1 and waited.exhausted is False
+    assert ahead.stopped()
+
+
+def test_a_conflict_on_resubmit_stops_the_old_run(ahead):
+    ahead.send()
+    ahead.gate.commit({"unit/a.txt": "main's own"})
+
+    ahead.send()
+
+    assert ahead.remote.cancels == 1 and ahead.refs() == []
+
+
+def test_the_wait_stops_a_run_of_another_tree(ahead):
+    ahead.send()
+    ahead.gate.docs("moved")
+
+    waited = ahead.wait()
+
+    assert ahead.remote.cancels == 1 and not waited.slept
+
+
+@pytest.mark.parametrize("failing", ["cancel_predicted", "predicted_runs"])
+def test_cancel_and_wait_never_raise(ahead, monkeypatch, failing):
+    ahead.send()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(selective_validation, failing, boom)
+
+    predispatch.cancel(work, ahead.cfg, ahead.entry, ahead.repo, BEAD, why="bounced")
+    predispatch.wait(
+        work, ahead.cfg, ahead.entry, ahead.repo, bead=BEAD, branch=BRANCH, base="main"
+    )

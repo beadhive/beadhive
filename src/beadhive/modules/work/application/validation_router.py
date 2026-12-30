@@ -713,6 +713,8 @@ class RoutedGate:
             )
             if corr is not None:
                 dispatch = getattr(port, "dispatch", None)
+                if self.router.send_only_to is not None:  # a send-ahead looks for no run
+                    dispatch = getattr(port, "dispatch_only", dispatch)
                 if not callable(dispatch):
                     raise RemoteBackendError(
                         f"{backend.name} cannot dispatch a main-with-input run"
@@ -774,6 +776,13 @@ class RoutedGate:
         why = f"the gate stopped while sending this request ({type(exc).__name__})"
         self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
 
+    def _charge_failure(self, name: str) -> None:
+        """Count a request that did not get out against ``name``'s breaker -- but not one of a
+        send-ahead (PE.4): it runs on a short time budget at submit, and its failures must not
+        close the entry to the gates that wait."""
+        if self.router.send_only_to is None:
+            self.router.ledger.record_outcome(name, "unknown", self.table)
+
     def _dispatch_gate(
         self, backend: RoutingEntry, names: list[str], evidence: Sequence[str] = ()
     ) -> tuple[list[str], bool]:
@@ -785,14 +794,14 @@ class RoutedGate:
         try:
             entry, why = self._submit(backend, names, "gate", evidence)
         except RemoteRunUnobserved as exc:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: post-execution exit 75 on {backend.name} ({exc}); "
                 "running locally"
             )
             return names, True
         if entry is None:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: pre-execution exit 75 on {backend.name} ({why}); "
                 "routing again"
