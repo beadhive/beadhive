@@ -1,0 +1,18 @@
+{
+  "bead": "bh-u2wlpn",
+  "commit": "d87d3bbd82ff76907f5b33a5bd08d9bd1cf94500",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "44db4926bb644a4a48f9738540bfcd4d52ae82b6"
+}
