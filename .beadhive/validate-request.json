@@ -1,0 +1,18 @@
+{
+  "bead": "bh-xjfajt",
+  "commit": "e6c129e8ec5e203a3475453f9ae967311fbf0bf3",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "fce14c1bb5cfb0315a5a6d8848d03967f9eaa059"
+}
