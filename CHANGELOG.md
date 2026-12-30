@@ -13,6 +13,42 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.24 (2026-12-30)
+
+### Feat
+
+- **config**: keep the effective-config entry young from the host daemon (bh-73lptm)
+- **validation**: send the predicted merge tree at submit (bh-l7z0dv)
+- **release**: run chosen attest keys on the release commit before the push (bh-wzlj6i)
+- **validation**: run the keys a bead merge falls back on side by side (bh-op1a3u)
+- **validation**: the merge of one bead onto main may accept GitHub results (bh-op1a3u)
+- **validation**: share verified remote results before the integration branch (bh-fy971z)
+- **validation**: report local and GitHub result pairs for the step 2 bar
+
+### Fix
+
+- **config**: refresh writes once under the publish marker and a failed mark still drops entries
+- **config**: keep the refresh's eligibility check in config_store (bh-73lptm)
+- **config**: name the refresh marker without a leading dot (bh-73lptm)
+- **config**: read the refresh's host config through the consumer port (bh-73lptm)
+- **validation**: keep a sent-ahead run's id and close nothing on a send budget or a failed download
+- **validation**: bound the send at submit, and give up a run that cannot be read (bh-l7z0dv)
+- **validation**: keep what a stopped send-ahead had already run, and honour predispatch per entry (bh-l7z0dv)
+- **validation**: check approval again after a paused wait, and keep config reads behind the port (bh-l7z0dv)
+- **release**: harden the local confirm after review (bh-wzlj6i)
+- **validation**: mark only the merge of a leaf bead at finish, and test the wiring (bh-op1a3u)
+- **validation**: floor the trust share key at readers 0.54.24 (bh-fy971z)
+- **validation**: every known remote red and unreadable history bar sharing (bh-fy971z)
+- **validation**: never report the step 2 bar met without the evidence
+
+### Refactor
+
+- **validation**: drop a redundant source guard (bh-fy971z)
+
+### Perf
+
+- **validation**: list run directories with scandir for the local-red read (bh-fy971z)
+
 ## v0.54.23 (2026-12-29)
 
 ### Feat
