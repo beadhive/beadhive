@@ -3448,35 +3448,45 @@ integration branch. A host setting may require a local run of the remote keys on
 - **Which bead.** Only one whose merge would carry the one-bead mark: a leaf bead, landing onto
   the integration branch, `work.landing: local`, not shared, validated per key. Not an epic, a
   batch or a child of an epic.
-- **The tree.** After submit's gate and review gate, the merge of the bead tip onto the
-  integration branch is built in a scratch checkout with the land's own merge command. Its commit
-  is kept at `refs/bh/predict/<bead>`. A conflict sends nothing.
+- **The tree.** After submit's gate and review gate, the merge of the bead tip onto the integration
+  branch is built in a scratch checkout with the land's own merge command. Its commit is kept at
+  `refs/bh/predict/<bead>`. It runs no merge hook and signs nothing. A conflict sends nothing.
 - **What is sent.** Only keys routed to an entry that itself has `predispatch`. The keys the merge's
   own gate would find pending for that commit, carried and proven keys left out, as `gate` jobs at
   `finish` on a `main-with-input` entry. No identity lock, no release-lane wait (a held lane sends
   nothing), no shadow. A key routing would place locally (the job limit, an unhealthy or refusing
-  entry) is not sent. The workflow is unchanged.
+  entry) is not sent. The workflow is unchanged. A send looks for no run: it makes one `gh workflow
+  run` per request, and a later ledger pass finds the run by its correlation id (looked up at once,
+  retired only after the dispatch window).
 - **The ledger.** The request is kept `released`, `abandoned` and `predicted`: no orphan pass
   cancels it, and the pass that finds it finished puts each key through the seam at `finish`. An
   accepted result is kept in the attested store under the predicted tree, a red one as a report,
   and the validate ref is deleted. A key whose shards do not aggregate at the requested count is
   not offered to the seam. The circuit breaker is told the run's worst outcome.
 - **Proof.** Only by tree. The merge's gate reads a record when the tree it wrote is that tree.
-- **The wait.** Before the merge slot, `bh work merge` waits for a run of the tree
-  `git merge-tree` says it will write, at most `merge_wait_seconds`, counted for a run sent ahead
-  from when the merge starts waiting, not from its dispatch. What it spent counts against
-  the same bound for anything the gate then sends; a wait that used all of it sends nothing and
-  runs the keys locally. A run of another tree is cancelled. An interrupt of the wait merges
-  nothing and leaves the run to the next `bh work merge`. After a wait that paused, the merge
-  checks the bead's gates and approved head again before it takes the slot.
+- **The wait.** Before the merge slot, `bh work merge` waits for a run of the tree `git merge-tree`
+  says it will write, at most `merge_wait_seconds`, counted for a run sent ahead from when the merge
+  starts waiting, not from its dispatch. What it spent counts against the same bound for anything
+  the gate then sends; a wait that used all of it sends nothing and runs the keys locally. A run of
+  another tree is cancelled. An interrupt of the wait merges nothing and leaves the run to the next
+  `bh work merge`. After a wait that paused, the merge checks the bead's gates and approved head
+  again before it takes the slot. As the gate does, it gives a run up after three failed polls in a
+  row, or one failed fetch of a finished run. A merge with a validation override, and a group merge,
+  stop the bead's runs instead.
 - **Cancelling.** A resubmit with another tree, a bounce, an abandon and a merge whose tree is
   another cancel the run and delete its refs. Nothing is fetched there and the request is not
-  forgotten: a run may already have finished red, so the next orphan pass ingests what it ran,
-  and cancels a run whose cancel failed. Turning `predispatch` off stops nothing already sent: a
-  finished run is still attested.
+  forgotten: a run may already have finished red, so the next orphan pass ingests what it ran, and
+  cancels a run whose cancel failed. Turning `predispatch` off stops nothing already sent: a
+  finished run is still attested. A run not visible yet cannot be cancelled: its validate ref is
+  deleted, and the next pass cancels it.
 - **Rollback.** Remove `predispatch`. To drop `finish` as well, remove both together:
   `predispatch` without `finish` in `accept_at` makes the whole trust section refuse.
-- **Submit** neither waits for a run nor fails because of a send.
+- **Submit** neither waits for a run nor fails because of a send. The `git` and `gh` calls of a send
+  share 30 seconds; none starts once they are spent, and what was not sent runs at the merge. Ctrl-C
+  during a send leaves the accepted submit standing. A send that fails is not counted by the circuit
+  breaker: its short budget and the submitter's network are not the entry's health, and the gates
+  that wait would lose the entry. Not bounded by the 30 seconds: the scratch checkout (with any
+  checkout hook), the local reading of the keys, and the submit gate's own ledger pass.
 
 ### Who reads proof (`bh-cm0sa6`)
 

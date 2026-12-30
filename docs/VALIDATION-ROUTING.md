@@ -150,7 +150,8 @@ the keys that tree has no proof of, without waiting. A conflict, no network or a
 limit sends nothing, and submit still succeeds. `bh work merge` waits for a run of the tree it
 will write before it takes the merge slot, at most `merge_wait_seconds` in all. A run of another
 tree, a bounce, an abandon and a resubmit cancel the run. The prediction is never proof: only a
-verified result for the tree that lands counts. A red a cancelled run had already finished is
+verified result for the tree that lands counts. The network calls of a send share 30 seconds of
+the submit. A red a cancelled run had already finished is
 still recorded by the next ledger pass. To roll back, remove `predispatch`, or `predispatch` and
 `finish` together: `predispatch` without `finish` makes the whole trust section refuse.
 
