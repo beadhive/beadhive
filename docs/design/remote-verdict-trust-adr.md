@@ -3451,10 +3451,11 @@ integration branch. A host setting may require a local run of the remote keys on
 - **The tree.** After submit's gate and review gate, the merge of the bead tip onto the
   integration branch is built in a scratch checkout with the land's own merge command. Its commit
   is kept at `refs/bh/predict/<bead>`. A conflict sends nothing.
-- **What is sent.** Only keys routed to an entry that itself has `predispatch`. The keys the merge's own gate would find pending for that commit, carried and
-  proven keys left out, as `gate` jobs at `finish` on a `main-with-input` entry. No identity lock,
-  no release-lane wait (a held lane sends nothing), no shadow. A key routing would place locally
-  (the job limit, an unhealthy or refusing entry) is not sent. The workflow is unchanged.
+- **What is sent.** Only keys routed to an entry that itself has `predispatch`. The keys the merge's
+  own gate would find pending for that commit, carried and proven keys left out, as `gate` jobs at
+  `finish` on a `main-with-input` entry. No identity lock, no release-lane wait (a held lane sends
+  nothing), no shadow. A key routing would place locally (the job limit, an unhealthy or refusing
+  entry) is not sent. The workflow is unchanged.
 - **The ledger.** The request is kept `released`, `abandoned` and `predicted`: no orphan pass
   cancels it, and the pass that finds it finished puts each key through the seam at `finish`. An
   accepted result is kept in the attested store under the predicted tree, a red one as a report,
