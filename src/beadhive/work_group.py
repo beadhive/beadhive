@@ -677,7 +677,7 @@ def _reconcile_landed_group(
     )
 
 
-def merge_group(cfg, group_arg, hive, rm):
+def merge_group(cfg, group_arg, hive, rm, before_land=lambda _members: None):
     """Land a work-group as ONE `--no-ff` bubble. Mirrors the single-bead merge guards per member
     (no changes-requested, no open gate), then — under the hive merge slot, held once — validates
     the shared `wt/batch/<group>` branch from a clean checkout, merges it `--no-ff` into the
@@ -820,6 +820,7 @@ def merge_group(cfg, group_arg, hive, rm):
             )
             raise typer.Exit(1)
 
+    before_land(members)  # the merge's own guards passed
     started = time.perf_counter()
     with merge_slot(main, cfg=cfg, entry=entry):
         # Landing-boundary reuse on exact tree match (ADR Decision 4, bh-ku9n9.17): the ledger is

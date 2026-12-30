@@ -152,7 +152,8 @@ will write before it takes the merge slot, at most `merge_wait_seconds` in all. 
 tree, a bounce, an abandon and a resubmit cancel the run. The prediction is never proof: only a
 verified result for the tree that lands counts. The network calls of a send share 30 seconds of
 the submit. A red a cancelled run had already finished is
-still recorded by the next ledger pass. To roll back, remove `predispatch`, or `predispatch` and
+still recorded by the next ledger pass, and a finished run that cannot be downloaded is kept for a
+later one. To roll back, remove `predispatch`, or `predispatch` and
 `finish` together: `predispatch` without `finish` makes the whole trust section refuse.
 
 ## `bh doctor`

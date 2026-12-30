@@ -1295,9 +1295,15 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
                 err=True,
             )
             raise api.typer.Exit(1)
-        members = [member.strip() for member in group.split(",") if member.strip()]
-        work_predispatch.cancel_members(api, cfg, hive, members, why="the bead merges in a group")
-        api.work_group.merge_group(cfg, group, hive, rm)
+        api.work_group.merge_group(
+            cfg,
+            group,
+            hive,
+            rm,
+            lambda landing: work_predispatch.cancel_members(
+                api, cfg, hive, landing, why="the bead merges in a group"
+            ),
+        )
         return
     if not bead:
         api.typer.echo("✗ pass a bead <id> (or --group <ids> / --molecule <epic>)", err=True)

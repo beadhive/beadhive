@@ -126,6 +126,11 @@ _MAIN_WITH_INPUT = "main-with-input"
 # --- owners ------------------------------------------------------------------------------
 
 
+class IngestDeferred(Exception):
+    """:meth:`RouteLedger.reclaim`'s ``ingest`` could not read what it needs of a finished run:
+    the entry is kept for a later pass, until ``max_age_s``."""
+
+
 @dataclass(frozen=True)
 class Owner:
     """The requesting ``bh``: its pid and a start token that survives pid reuse."""
@@ -271,10 +276,12 @@ class LedgerEntry:
         while its run can still be running: the run was observed (it has a run id) and no cancel
         was sent for it -- a released shadow keeps running until reclaim sees it terminal.  A
         released request whose run was never observed holds nothing the ledger can account for:
-        counting it would fill the entry until the ``max_age_s`` prune."""
+        counting it would fill the entry until the ``max_age_s`` prune.  One sent ahead does
+        hold its jobs without a run id: its dispatch timed out and may have been accepted, and
+        reclaim retires it after its dispatch window."""
         if self.state == "open":
             return True
-        return self.observed and self.cancel != "cancelled"
+        return (self.observed or self.predicted) and self.cancel != "cancelled"
 
     @property
     def facts(self) -> LedgerFacts:
@@ -895,7 +902,14 @@ class RouteLedger:
                 error=reading,
             )
         if verdicts or entry.predicted:  # a run sent ahead that returned nothing counts too
-            ingest(entry, verdicts)
+            try:
+                ingest(entry, verdicts)
+            except IngestDeferred as exc:
+                if expired:
+                    return self._drop(entry, "expired", f"not ingested: {exc}")
+                return Reclaimed(
+                    entry.job, entry.name, "pending", entry.cancel, str(exc)[:300], error="fetch"
+                )
         self.close(entry)
         return Reclaimed(entry.job, entry.name, "ingested" if verdicts else "closed", entry.cancel)
 

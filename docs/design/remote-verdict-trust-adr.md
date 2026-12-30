@@ -3456,13 +3456,18 @@ integration branch. A host setting may require a local run of the remote keys on
   `finish` on a `main-with-input` entry. No identity lock, no release-lane wait (a held lane sends
   nothing), no shadow. A key routing would place locally (the job limit, an unhealthy or refusing
   entry) is not sent. The workflow is unchanged. A send looks for no run: it makes one `gh workflow
-  run` per request, and a later ledger pass finds the run by its correlation id (looked up at once,
-  retired only after the dispatch window).
+  run` per request and records the run whose URL that prints, queued or not. Only a dispatch that
+  timed out (or printed no URL) is recorded without a run id: a later ledger pass looks for it by
+  its correlation id (at once, retired only after the dispatch window), and until then its jobs
+  count toward `max_parallel`.
 - **The ledger.** The request is kept `released`, `abandoned` and `predicted`: no orphan pass
   cancels it, and the pass that finds it finished puts each key through the seam at `finish`. An
   accepted result is kept in the attested store under the predicted tree, a red one as a report,
   and the validate ref is deleted. A key whose shards do not aggregate at the requested count is
-  not offered to the seam. The circuit breaker is told the run's worst outcome.
+  not offered to the seam. The circuit breaker is told the run's worst outcome. A finished run
+  whose results or signed material cannot be downloaded is kept, with its ref, for a later pass,
+  until the ledger's max age. A send runs no orphan pass and prunes no refs: its short budget is
+  for the send, so a finished run holds its jobs until a gate that waits collects it.
 - **Proof.** Only by tree. The merge's gate reads a record when the tree it wrote is that tree.
 - **The wait.** Before the merge slot, `bh work merge` waits for a run of the tree `git merge-tree`
   says it will write, at most `merge_wait_seconds`, counted for a run sent ahead from when the merge
@@ -3471,14 +3476,15 @@ integration branch. A host setting may require a local run of the remote keys on
   another tree is cancelled. An interrupt of the wait merges nothing and leaves the run to the next
   `bh work merge`. After a wait that paused, the merge checks the bead's gates and approved head
   again before it takes the slot. As the gate does, it gives a run up after three failed polls in a
-  row, or one failed fetch of a finished run. A merge with a validation override, and a group merge,
-  stop the bead's runs instead.
+  row, or one failed fetch of a finished run. A merge with a validation override stops the bead's
+  runs instead, and so does a group merge for its members, once its own guards passed.
 - **Cancelling.** A resubmit with another tree, a bounce, an abandon and a merge whose tree is
   another cancel the run and delete its refs. Nothing is fetched there and the request is not
   forgotten: a run may already have finished red, so the next orphan pass ingests what it ran, and
   cancels a run whose cancel failed. Turning `predispatch` off stops nothing already sent: a
-  finished run is still attested. A run not visible yet cannot be cancelled: its validate ref is
-  deleted, and the next pass cancels it.
+  finished run is still attested. A queued run is cancelled by its recorded id. A run of a
+  timed-out dispatch that no lookup finds yet cannot be cancelled: its validate ref is deleted,
+  and a later pass cancels it once found.
 - **Rollback.** Remove `predispatch`. To drop `finish` as well, remove both together:
   `predispatch` without `finish` in `accept_at` makes the whole trust section refuse.
 - **Submit** neither waits for a run nor fails because of a send. The `git` and `gh` calls of a send

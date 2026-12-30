@@ -264,7 +264,8 @@ def test_a_merge_that_takes_no_result_stops_the_runs(hive, fakebd, monkeypatch, 
     _fw._wire(monkeypatch, tmp_path)
     ahead = _Ahead(monkeypatch)
     if how == "group":
-        monkeypatch.setattr(work_group, "merge_group", lambda *_a: None)
+        # The guards of a group merge are its own: the stand-in passes them.
+        monkeypatch.setattr(work_group, "merge_group", lambda *a: a[-1](["pd-15", "pd-16x"]))
         work.merge(bead="", hive="myrepo", rm=False, molecule=False, group="pd-15,pd-16x")
     else:
         work.merge(
@@ -280,6 +281,16 @@ def test_a_merge_that_takes_no_result_stops_the_runs(hive, fakebd, monkeypatch, 
     assert "collect" not in [call[0] for call in ahead.calls]
 
 
+def test_a_refused_group_merge_stops_no_run(hive, fakebd, monkeypatch, tmp_path):
+    _ready(hive, fakebd, "pd-18")  # claimed alone: a group merge of it is refused
+    ahead = _Ahead(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        work.merge(bead="", hive="myrepo", rm=False, molecule=False, group="pd-18")
+
+    assert ahead.calls == []
+
+
 def test_abandon_marks_the_release_before_it_stops_the_runs(hive, fakebd, monkeypatch, tmp_path):
     _ready(hive, fakebd, "pd-17")
     ahead = _Ahead(monkeypatch)
@@ -288,3 +299,15 @@ def test_abandon_marks_the_release_before_it_stops_the_runs(hive, fakebd, monkey
     work.abandon(bead="pd-17", hive="myrepo", rm=False, discard=False)
 
     assert [call[0] for call in ahead.calls] == ["mark", "cancel"]
+
+
+def test_a_group_merge_stops_its_members_runs_once_its_guards_passed(hive, fakebd, monkeypatch):
+    _w._submit_and_approve_batch(hive, fakebd)
+    ahead = _Ahead(monkeypatch)
+
+    work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo")
+
+    assert [call for call in ahead.calls if call[0] == "cancel"] == [
+        ("cancel", "mr-1.1", ""),
+        ("cancel", "mr-1.2", ""),
+    ]

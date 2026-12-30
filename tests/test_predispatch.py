@@ -33,7 +33,7 @@ from tests.test_trust_policy import BACKEND, CMD_HASH, JUNIT, KEY
 from beadhive import selective_validation, validation_admission_port, work
 from beadhive.bootstrap import validation_routing
 from beadhive.bootstrap.attested_validation import trust_policy_for_hive
-from beadhive.modules.work.application import predispatch, remote_backend_routed
+from beadhive.modules.work.application import predispatch, remote_backend_routed, route_ledger
 from beadhive.modules.work.application.attested_store import AttestedStore
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.application.route_ledger import RouteLedger
@@ -97,6 +97,11 @@ class Signing(FakeRemoteBackend):
         if self.poll(ref).run.run_id is None:
             self.advance(ref)
         return self.poll(ref).run
+
+    def cancel(self, ref):
+        if ref.run_id is None:  # as GitHub: a run is cancelled by its id
+            raise RemoteBackendError("no run id to cancel")
+        super().cancel(ref)
 
     def signed_material(self, ref, key):
         if key != KEY:
@@ -412,7 +417,8 @@ def test_a_finished_red_is_recorded_whatever_stops_the_run(ahead, monkeypatch, p
         ahead.git("checkout", "-q", BRANCH)
         ahead.gate.commit({"unit/a.txt": "again"})
         ahead.git("checkout", "-q", "main")
-        ahead.send()  # the new tree's run is still going; the old one is read
+        ahead.send()  # reads nothing: the next pass reads the old run
+        ahead.collect()
     else:
         ahead.gate.docs("moved")
         ahead.wait()
@@ -579,13 +585,25 @@ def test_a_spent_budget_starts_no_call_and_a_left_one_bounds_it():
         assert len(asked) == 2
 
 
-@pytest.mark.parametrize("code,sent", [(0, True), (124, True), (1, False), (125, False)])
-def test_a_send_dispatches_with_one_gh_call(tmp_path, monkeypatch, code, sent):
+RUN_URL = "https://github.com/planted/repo/actions/runs/77\n"
+
+
+@pytest.mark.parametrize(
+    "code,said,run_id",
+    [
+        (0, RUN_URL, 77),  # the printed run, queued or not
+        (0, "planted", None),
+        (124, "planted", None),  # timed out: maybe accepted, looked for later
+        (1, "planted", RemoteBackendError),
+        (125, "planted", RemoteBackendError),
+    ],
+)
+def test_a_send_dispatches_with_one_gh_call(monkeypatch, code, said, run_id):
     calls: list = []
 
     def gh(args):
         calls.append(list(args[:2]))
-        return remote_backend_routed.GhResult(code, "", "planted")
+        return remote_backend_routed.GhResult(code, said, "")
 
     backend = SimpleNamespace(
         dispatched=True,
@@ -598,13 +616,106 @@ def test_a_send_dispatches_with_one_gh_call(tmp_path, monkeypatch, code, sent):
         remote_backend_routed, "dispatch_command", lambda ref, **_k: ["workflow", "run"]
     )
     only = remote_backend_routed.RoutedGhActionsBackend.dispatch_only
+    ref = SimpleNamespace(repository="planted/repo", with_run=lambda n, attempt: (n, attempt))
 
-    if sent:
-        assert only(backend, "ref", corr="c", sign=False) == "ref"
+    if run_id is RemoteBackendError:
+        with pytest.raises(RemoteBackendError):
+            only(backend, ref, corr="c", sign=False)
+    else:
+        got = only(backend, ref, corr="c", sign=False)
+        assert got == ((run_id, 1) if run_id else ref)
+    assert calls == [["workflow", "run"]]
+
+
+@pytest.mark.parametrize(
+    "said", ["no artifact matches any of the names or patterns provided", "HTTP 502"]
+)
+def test_signed_material_tells_no_artifact_from_a_failed_download(tmp_path, said):
+    backend = SimpleNamespace(
+        workdir=tmp_path, gh=lambda _args: remote_backend_routed.GhResult(1, "", said)
+    )
+    ref = SimpleNamespace(run_id=7, run_attempt=1, repository="planted/repo")
+    read = remote_backend_routed.RoutedGhActionsBackend.signed_material
+
+    if said.startswith("no artifact"):
+        assert read(backend, ref, KEY) == (None, None)
     else:
         with pytest.raises(RemoteBackendError):
-            only(backend, "ref", corr="c", sign=False)
-    assert calls == [["workflow", "run"]]
+            read(backend, ref, KEY)
+
+
+# ---- what a send or a failed read must not close (rev/osprey, round 3) ------------------------
+
+
+def test_a_run_sent_without_a_run_id_holds_its_job(ahead):
+    ahead.remote.lazy = True
+    ahead.send()
+    ledger = RouteLedger(ahead.gate.root / validation_routing.ROUTES_DIR)
+    assert not ahead.runs()[0].observed and ledger.in_flight() == {BACKEND: 1}
+
+
+def test_a_send_reads_and_closes_no_earlier_run(ahead, monkeypatch):
+    ahead.remote.red = True
+    ahead.remote.failing = frozenset({KEY})
+    ahead.send()
+    tree = ahead.remote.submitted[0][0].tree
+    ahead.remote.finish()
+    ahead.git("checkout", "-q", BRANCH)
+    ahead.gate.commit({"unit/a.txt": "again"})
+    ahead.git("checkout", "-q", "main")
+    fetch = ahead.remote.fetch
+    monkeypatch.setattr(ahead.remote, "fetch", lambda _ref: pytest.fail("fetched in a send"))
+
+    ahead.send()
+
+    assert len(ahead.remote.submitted) == 2 and len(ahead.runs()) == 2
+    monkeypatch.setattr(ahead.remote, "fetch", fetch)
+    ahead.collect()
+    assert "a remote red is recorded" in ahead.red_recorded(tree)
+
+
+def test_a_failed_signature_download_keeps_the_run_for_a_later_pass(ahead, monkeypatch):
+    ahead.remote.red = True
+    ahead.remote.failing = frozenset({KEY})
+    ahead.send()
+    tree = ahead.remote.submitted[0][0].tree
+    ahead.remote.finish()
+    seen: list = []
+    monkeypatch.setattr(RouteLedger, "record_outcome", lambda _s, _n, what, _t: seen.append(what))
+    material = ahead.remote.signed_material
+
+    def down(_ref, _key):
+        raise RemoteBackendError("HTTP 502")
+
+    monkeypatch.setattr(ahead.remote, "signed_material", down)
+    errors: dict = {}
+    selective_validation.predicted_runs(ahead.entry, ahead.cfg, BEAD, collect=True, errors=errors)
+    assert list(errors.values()) == ["fetch"] and len(ahead.runs()) == 1
+    assert ahead.remote.remote_refs != {} and ahead.red_recorded(tree) == "" and seen == []
+
+    monkeypatch.setattr(ahead.remote, "signed_material", material)
+    ahead.collect()
+
+    assert "a remote red is recorded" in ahead.red_recorded(tree)
+    assert ahead.runs() == [] and ahead.remote.remote_refs == {} and len(seen) == 1
+
+
+def test_a_run_that_never_ingests_is_dropped_at_max_age(ahead):
+    ahead.send()
+    ahead.remote.finish()
+    root = ahead.gate.root / validation_routing.ROUTES_DIR
+    (entry,) = ahead.runs()
+
+    def deferred(*_a):
+        raise route_ledger.IngestDeferred("planted")
+
+    young = RouteLedger(root, now=lambda: entry.opened_at + 10)
+    (kept,) = young.reclaim({BACKEND: ahead.remote}, deferred, max_age_s=60)
+    assert kept.action == "pending" and len(ahead.runs()) == 1
+
+    old = RouteLedger(root, now=lambda: entry.opened_at + 61)
+    (gone,) = old.reclaim({BACKEND: ahead.remote}, deferred, max_age_s=60)
+    assert gone.action == "expired" and ahead.runs() == []
 
 
 def test_a_send_takes_no_identity_lock(ahead, monkeypatch):

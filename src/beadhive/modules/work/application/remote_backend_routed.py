@@ -74,6 +74,7 @@ from ..contracts.remote_backend import (
 from ..domain.remote_validation import RemoteRequest
 from . import remote_push
 from .remote_backend_gh import (
+    _NOTHING_TO_DOWNLOAD,
     DISPATCH_RUN_FIELDS,
     DISPATCH_RUN_NAME,
     DISPATCH_WORKFLOW,
@@ -82,6 +83,7 @@ from .remote_backend_gh import (
     GhActionsBackend,
     GhResult,
     SeedPins,
+    _printed_run_id,
     dispatch_command,
     dispatch_main_with_input,
     find_dispatched_run,
@@ -341,9 +343,11 @@ class RoutedGhActionsBackend(GhActionsBackend):
         seed: SeedPins | None = None,
     ) -> RunRef:
         """:meth:`dispatch` without looking for the run: ONE ``gh workflow run``, and ``ref``
-        back with no run id, which a later pass finds by ``corr`` (:meth:`find_dispatched`).
-        A call that timed out may have been accepted, so it counts as sent: the ledger keeps
-        the request, and one GitHub never took is retired after its dispatch window."""
+        with the run whose URL it printed, queued or not (a queued run does not show its title
+        yet, so no lookup by ``corr`` finds it, bh-1ny163).  A call that timed out may have
+        been accepted, so it counts as sent: ``ref`` comes back with no run id, a later pass
+        looks for it by ``corr`` (:meth:`find_dispatched`), and one GitHub never took is
+        retired after its dispatch window."""
         if not self.dispatched:
             raise RemoteBackendError(f"{self.name} is not a main-with-input entry")
         args = dispatch_command(
@@ -362,7 +366,8 @@ class RoutedGhActionsBackend(GhActionsBackend):
                 f"gh workflow run failed ({result.returncode}): "
                 f"{redact((result.stderr or result.stdout).strip())[:500]}"
             )
-        return ref
+        run_id = _printed_run_id(result.stdout + "\n" + result.stderr, ref.repository)
+        return ref if run_id is None else ref.with_run(run_id, 1)
 
     def expect_dispatched(self, run_id: int, corr: str) -> None:
         """Prove run ``run_id``'s title (``bh-validate <corr>``) at each :meth:`poll` until it
@@ -489,6 +494,9 @@ class RoutedGhActionsBackend(GhActionsBackend):
             ]
         )
         if result.returncode != 0:
+            said = (result.stderr + result.stdout).lower()
+            if any(text in said for text in _NOTHING_TO_DOWNLOAD):
+                return None, None
             detail = redact((result.stderr or result.stdout).strip())[:200]
             raise RemoteBackendError(f"gh run download attestation failed: {detail}")
         try:

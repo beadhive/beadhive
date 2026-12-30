@@ -52,8 +52,13 @@ from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutin
 from ..modules.work.application.advisory_lane import prune_if_due
 from ..modules.work.application.attested_store import AttestedStore
 from ..modules.work.application.remote_backend_gh import SeedPins
-from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
+from ..modules.work.application.remote_backend_routed import (
+    EntryPushConfig,
+    budget_left,
+    routed_gh_backend,
+)
 from ..modules.work.application.route_ledger import (
+    IngestDeferred,
     LedgerEntry,
     Reclaimed,
     RouteLedger,
@@ -267,7 +272,9 @@ def _attest_ahead(
     attested store under the run's tree, and a red one as a report that bars it.  As the
     watched path, a key whose shards do not aggregate (another count than asked for) is not
     offered to the seam, and the circuit breaker is told the run's worst outcome.  The run's
-    validate ref is deleted."""
+    validate ref is deleted.  A key whose signed material cannot be read now (a failed
+    download) raises :class:`IngestDeferred` once every key was tried: nothing is closed,
+    counted or deleted until a later pass reads them all."""
     routed = policy.routed.get(entry.name)
     port = backends.get(entry.name)
     if routed is None or port is None or entry.boundary != "finish":
@@ -277,6 +284,7 @@ def _attest_ahead(
     fetch = getattr(port, "signed_material", None)
     shards = dict(entry.shards)
     outcomes: list[str] = []
+    unread: list[str] = []
     for key in entry.keys:
         command = catalog.get(key)
         if command is None or key not in shards:
@@ -306,12 +314,15 @@ def _attest_ahead(
                 result,
             )
         except Exception as exc:  # noqa: BLE001 -- unattested is the safe answer
-            echo(f"  · {key} of a run sent ahead: not attested ({type(exc).__name__})"[:300])
+            unread.append(f"{key}: {type(exc).__name__}")
+            echo(f"  · {key} of a run sent ahead: not attested yet ({type(exc).__name__})"[:300])
             continue
         accepted = isinstance(decision, Accepted)
         outcomes.append("red" if aggregate.outcome == "red" else "ok" if accepted else "advisory")
         verdict = "accepted" if accepted else "not accepted"
         echo(f"  · {key} of a run sent ahead on {entry.name}: {verdict}")
+    if unread:
+        raise IngestDeferred(", ".join(unread))
     worst = next((o for o in ("ok", "red", "advisory") if o in outcomes), "unknown")
     # A run we cancelled says nothing about the backend unless it had already answered.
     if worst != "unknown" or entry.cancel != "cancelled":
@@ -568,8 +579,11 @@ def gate_router(
     refused = router.static_problems(phase, keys, integration_branch=hive.integration_branch)
     if refused:
         return RoutingRefused(tuple(refused))
-    _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
-    _prune_entries(table, backends, hive.validation_root, echo, warn)
+    # A send-ahead's short time budget is for its send: a pass cut off by it would close
+    # entries and delete refs on a call that never ran, so a gate that waits does them.
+    if budget_left() is None:
+        _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
+        _prune_entries(table, backends, hive.validation_root, echo, warn)
     return router
 
 
