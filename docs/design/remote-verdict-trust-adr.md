@@ -3364,9 +3364,10 @@ integration branch. A host setting may require a local run of the remote keys on
   runs that execute on this host; see `docs/RELEASE-BUMP.md`, "The local confirm before the
   push".
 - **Not built yet.** Runs sent at `submit` for the predicted merge tree (PE.4): built by
-  `bh-l7z0dv`. The report of the
-  PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`, `finish-exact` and
-  `release-exact` read as before, and so does every gate at `finish` but the merge of one bead.
+  `bh-l7z0dv`.
+  The report of the PE.5 pairs: built by `bh-5la01g`. `union`, `postland`, `molecule`,
+  `finish-exact` and `release-exact` read as before, and so does every gate at `finish` but the
+  merge of one bead.
 - **The other readers** (`bh-cm0sa6`) are listed below. None was changed.
 
 ### Step 1 as built

@@ -2196,6 +2196,9 @@ recover path, and why trust rules R1 and R2 still hold are in
 Set it in this host's own config document: `bh config set release.local_confirm_keys
 '["stateful", "root-composition", "rust"]' --json --scope host`. `--scope fleet` is refused.
 
+An older `bh` does not know the key and may reject the host document. Set it only when every
+installed `bh` on this host and every open worktree knows it, and remove it before a rollback.
+
 ### `release.lane` — the release lane (host) {#release-lane}
 
 | Key | Default | Effect |

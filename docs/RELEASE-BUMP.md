@@ -216,9 +216,12 @@ listed keys on the release commit B before the push:
   takes the local-only release keys, which `prepare` then reuses.
 - **When.** After the bump gate has been awaited and before `_release-origin` and `prepare`, so
   B's `release-exact` run on GitHub goes on meanwhile.
+- **`main` must not move.** The tag must still name `main`'s tip after the runs, and again on
+  the push line (read only), or the release stops.
 - **Refusal.** Red, unfinished, quiet host (`bh host quiesce`) or an unknown key: the release
   stops with nothing pushed, the failing key is named, and B's release lane is ended. An
-  interrupt stops the whole process group of the runs.
+  interrupt stops the whole process group of the runs; killing the recipe signals them too.
+  `just release` again reuses the keys already green on B.
 - **The `rust` run after the push** finds this green and does not run `rust` again.
 - **The validation bypass** skips it, as it skips every gate.
 

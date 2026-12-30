@@ -1419,6 +1419,59 @@ def bump_tree_gate(
 # ---- the local confirm before the push (bh-wzlj6i) -----------------------------------------
 
 
+def _local_confirm_refused(why: str) -> int:
+    typer.echo(f"✗ release local confirm: {why} — NOTHING WAS PUSHED", err=True)
+    return REFUSED
+
+
+def _local_confirm_tip(cfg, entry, main: Path, tag: str) -> tuple[str, str]:
+    """``(B, "")`` when ``tag`` names the integration branch's tip B, else ``("", why)``: the
+    push takes the branch's tip, so the keys must have run on exactly that."""
+    branch, tip = _integration_tip(cfg, entry, main)
+    sha = _commit_of(main, f"refs/tags/{tag}")
+    if not sha:
+        return "", f"tag {tag!r} does not name a commit"
+    if sha != tip:
+        return "", (
+            f"tag {tag} ({sha[:12]}) is not the tip of {branch or 'the integration branch'} "
+            f"({tip[:12]}): the keys would not be proven on what is pushed"
+        )
+    return sha, ""
+
+
+def release_local_confirm_recheck(tag: str, hive: str = "") -> int:
+    """The confirm's read on the push line (bh-wzlj6i): ``tag`` still names the integration
+    branch's tip and every listed key is still green on it.  Runs no key; 0 with nothing
+    printed when it holds, or when ``release.local_confirm_keys`` is unset."""
+    names = config.release_local_confirm_keys()
+    if not names:
+        return 0
+
+    from . import config_work_settings, validation_bypass
+    from .bootstrap.impact import attest_keys
+
+    entry, _gate, refusal = _resolve(hive, "")
+    if refusal:
+        return _local_confirm_refused(refusal)
+    cfg = config.load()
+    if validation_bypass.enabled(cfg, entry):
+        return 0
+    sha, why = _local_confirm_tip(cfg, entry, registry.hive_dir(entry), tag)
+    if why:
+        return _local_confirm_refused(why)
+    keys = attest_keys(config_work_settings.attest_config(cfg, entry))
+    catalog = {key.name: key.cmd for key in keys if not key.is_disabled()}
+    missing = [
+        name
+        for name in names
+        if name not in catalog
+        or validation_ledger.green_verdict(entry, sha, catalog[name], cfg=cfg) is None
+    ]
+    if missing:
+        return _local_confirm_refused(f"B {sha[:12]} has no local green for {', '.join(missing)}")
+    return 0
+
+
 def release_local_confirm(tag: str, hive: str = "") -> int:
     """``just release``'s optional confirm (trust ADR Amendment PE, PE.6), before the push,
     through ``scripts/release_local_confirm.py``: the host's ``release.local_confirm_keys``
@@ -1440,21 +1493,18 @@ def release_local_confirm(tag: str, hive: str = "") -> int:
     from .modules.work.domain.landing_boundary import release_label
     from .validation_key_runner import CheckoutKeyRunner
 
-    def refused(why: str) -> int:
-        typer.echo(f"✗ release local confirm: {why} — NOTHING WAS PUSHED", err=True)
-        return REFUSED
-
+    refused = _local_confirm_refused
     entry, _gate, refusal = _resolve(hive, "")
     if refusal:
         return refused(refusal)
     cfg = config.load()
     main = registry.hive_dir(entry)
-    sha = _commit_of(main, f"refs/tags/{tag}")
-    if not sha:
-        return refused(f"tag {tag!r} does not name a commit")
     if validation_bypass.enabled(cfg, entry):
         typer.echo("· release local confirm: the validation bypass is on; nothing is run")
         return 0
+    sha, why = _local_confirm_tip(cfg, entry, main, tag)
+    if why:
+        return refused(why)
     if not (
         config.gate_model(cfg, entry) == "keys" and selective_validation.configured(cfg, entry)
     ):
@@ -1522,6 +1572,8 @@ def release_local_confirm(tag: str, hive: str = "") -> int:
             for name in missing
         )
         return refused(f"B {sha[:12]} is not green on this host: {said}")
+    if (why := _local_confirm_tip(cfg, entry, main, tag)[1]) != "":  # moved during the runs
+        return refused(why)
     typer.echo(f"✓ release local confirm: {', '.join(wanted)} green on {sha[:12]}")
     return 0
 

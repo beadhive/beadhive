@@ -32,10 +32,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "release_local_confirm.py"
 TAG = "v0.0.2"
 CONFIRM = ["stateful", "root-composition", "rust"]
-# Note the commit, then end as the test planted for this key.
-KEY_SH = """echo "$1 $(git rev-parse HEAD)" >> "$RUNS"
+# Note the commit, then end as the test planted for this key.  The path is written into the
+# script: the side-by-side engine's environment allow-list would drop a variable.
+KEY_SH = """echo "$1 $(git rev-parse HEAD)" >> "__RUNS__"
 eval "rc=\\${RC_$2:-0}"
 [ "$rc" = kill ] && kill -KILL $$
+if [ "$rc" = move ]; then git -C "$REPO" commit -q --allow-empty -m moved; exit 0; fi
+[ "$rc" = stubborn ] && { trap '' TERM; rc=hang; }
 if [ "$rc" = hang ]; then sleep 600 > "$FIFO" & echo up > "$FIFO"; echo go > "$READY"; wait; fi
 exit "$rc"
 """
@@ -68,7 +71,7 @@ class Hive:
         monkeypatch.chdir(tmp_path)
         self.runs_file = tmp_path / "runs"
         monkeypatch.setenv("GIT_WORKSPACE", str(tmp_path / "ws"))
-        monkeypatch.setenv("RUNS", str(self.runs_file))
+        monkeypatch.setenv("REPO", str(self.repo))
         self.entry = {
             "provider": "github",
             "org": "org",
@@ -94,7 +97,9 @@ class Hive:
             ("tag.gpgsign", "false"),
         ):
             self.git("config", name, value)
-        self.parent = self.commit({"key.sh": KEY_SH, "Cargo.toml": "1\n"}, "R")
+        self.parent = self.commit(
+            {"key.sh": KEY_SH.replace("__RUNS__", str(self.runs_file)), "Cargo.toml": "1\n"}, "R"
+        )
         self.release = self.commit({"Cargo.toml": "2\n"}, "bump")
         self.git("tag", "-a", TAG, "-m", TAG)
         self.setting(CONFIRM)
@@ -340,6 +345,7 @@ def test_an_interrupted_confirm_leaves_nothing_of_its_group(tmp_path, sig):
     assert seen == ["up\n", ""]
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_interrupting_the_real_script_stops_the_key_and_records_no_green(
     hive, tmp_path, monkeypatch
 ):
@@ -375,12 +381,119 @@ def test_interrupting_the_real_script_stops_the_key_and_records_no_green(
     assert "verify-" not in hive.git("worktree", "list")
 
 
+@pytest.mark.reads_repo(paths=["scripts/isolation-profiles.toml"])
 def test_the_real_local_engine_runs_the_group(hive, capfd):
+    (hive.repo / "scripts").mkdir()
+    profiles = (ROOT / "scripts" / "isolation-profiles.toml").read_text()
+    hive.release = hive.commit({"scripts/isolation-profiles.toml": profiles}, "profiles")
+    hive.git("tag", "-f", "-a", TAG, "-m", TAG)
     hive.cfg["work"]["validation_broker"] = {"engine": "local", "setup": []}
     hive.write_config()
     assert _confirm() == 0
     assert hive.ran() == sorted((name, hive.release) for name in CONFIRM)
-    assert "side by side" in capfd.readouterr().out
+    said = capfd.readouterr()
+    assert "side by side" in said.out
+    assert "fall back" not in said.err  # it did run as one group
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_killing_the_recipes_group_takes_the_keys_down(hive, tmp_path, monkeypatch):
+    hive.setting(["stateful"])
+    fifo = tmp_path / "fifo"
+    thread, seen = _fifo_reader(fifo)
+    ready = tmp_path / "ready"
+    os.mkfifo(ready)
+    monkeypatch.setenv("FIFO", str(fifo))
+    monkeypatch.setenv("READY", str(ready))
+    monkeypatch.setenv("RC_stateful", "stubborn")  # ignores SIGTERM
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), TAG, "--hive", "rp"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        ready.read_text()
+        os.killpg(proc.pid, signal.SIGKILL)
+    finally:
+        proc.wait(timeout=60)
+    thread.join(timeout=120)
+    assert not thread.is_alive()
+    assert seen == ["up\n", ""]
+
+
+def test_a_stop_while_the_child_is_starting_does_not_lose_it(tmp_path, monkeypatch):
+    fifo = tmp_path / "fifo"
+    thread, seen = _fifo_reader(fifo)
+    ready = tmp_path / "ready"
+    os.mkfifo(ready)
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        child = real(*args, **kwargs)
+        ready.read_text()  # the grandchild is up
+        signal.raise_signal(signal.SIGTERM)  # before the caller holds the child
+        return child
+
+    monkeypatch.setattr(script.subprocess, "Popen", popen)
+    body = 'sleep 600 > "$1" & echo up > "$1"; echo go > "$2"; wait'
+    argv = ["sh", "-c", body, "sh", str(fifo), str(ready)]
+    assert script.supervise(argv) == 128 + signal.SIGTERM
+    thread.join(timeout=60)
+    assert not thread.is_alive()
+    assert seen == ["up\n", ""]
+
+
+def test_main_moving_during_the_runs_refuses(hive, monkeypatch, capfd):
+    hive.setting(["rust"])
+    monkeypatch.setenv("RC_rust", "move")
+    assert _confirm() == release.REFUSED
+    assert "is not the tip of main" in capfd.readouterr().err
+
+
+def test_the_recheck_refuses_a_moved_main_and_runs_nothing(hive, capfd):
+    assert _confirm() == 0
+    ran = hive.ran()
+    capfd.readouterr()
+    assert script.main([TAG, "--hive", "rp", "--recheck"]) == 0
+    assert capfd.readouterr() == ("", "")
+    hive.commit({"Cargo.toml": "3\n"}, "a later landing")
+    assert script.main([TAG, "--hive", "rp", "--recheck"]) == release.REFUSED
+    assert "NOTHING WAS PUSHED" in capfd.readouterr().err
+    assert hive.ran() == ran
+    hive.setting(None)
+    assert script.main([TAG, "--hive", "rp", "--recheck"]) == 0
+
+
+def test_the_recheck_refuses_a_key_without_a_green(hive, capfd):
+    assert release.release_local_confirm_recheck(TAG, "rp") == release.REFUSED
+    assert "no local green for stateful" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(("error", "code"), [(KeyboardInterrupt, 130), (ValueError, 1)])
+def test_an_early_stop_or_unreadable_config_refuses_and_ends_the_lane(
+    hive, monkeypatch, capfd, error, code
+):
+    def broken(*_args, **_kwargs):
+        raise error("broken")
+
+    ended = []
+    monkeypatch.setattr(release, "lane_end", lambda sha, **_k: ended.append(sha))
+    monkeypatch.setattr(config_release, "release_local_confirm_keys", broken)
+    assert script.main([TAG, "--hive", "rp"]) == code
+    err = capfd.readouterr().err
+    assert "NOTHING WAS PUSHED" in err
+    assert "reuses the keys already green" in err
+    assert "Traceback" not in err
+    assert ended == [hive.release]
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_the_push_line_rechecks_just_before_the_push():
+    lines, _confirm_at = _confirm_line()
+    push = next(line for line in lines if "push-main.sh" in line)
+    before = push.split("./scripts/push-main.sh")[0]
+    assert before.rstrip().endswith("--recheck &&")
 
 
 # ---- the recipe ---------------------------------------------------------------------------
