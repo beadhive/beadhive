@@ -199,6 +199,37 @@ line ends the lane whether the push succeeds or fails, a refused step 2 ends it,
 lane's keeper process is gone the lane is stale and is cleared, with a message, by whichever
 dispatch reads it next. `scripts/release_lane.py status` shows who holds it.
 
+## The local confirm before the push (bh-wzlj6i) {#local-confirm}
+
+With `finish` accepted from remote results (trust ADR Amendment PE), a key may run on this host
+for no tree on its way to `main`. The host key `release.local_confirm_keys` (default empty;
+[CONFIGURATION.md](CONFIGURATION.md#release-local-confirm-keys)) makes `just release` run the
+listed keys on the release commit B before the push:
+
+- **What is proven.** B itself, the tree that is pushed and tagged. Not its parent R: the version
+  bump changes `pyproject.toml`, `Cargo.toml`, the lock files and the changelog, so R's results
+  are of another tree. Not proven: the remote environment, or any commit between releases (a
+  defect that came and went is not seen).
+- **What runs.** A local green of B's tree and the key's command is reused. Everything else
+  executes on this host: no carried result, no remote result. The keys run as one gate (side by
+  side under `work.validation_broker.engine: local`). Under release-exact step 2 the same gate
+  takes the local-only release keys, which `prepare` then reuses.
+- **When.** After the bump gate has been awaited and before `_release-origin` and `prepare`, so
+  B's `release-exact` run on GitHub goes on meanwhile.
+- **`main` must not move.** The tag must still name `main`'s tip after the runs, and again on
+  the push line (read only), or the release stops.
+- **Refusal.** Red, unfinished, quiet host (`bh host quiesce`) or an unknown key: the release
+  stops with nothing pushed, the failing key is named, and B's release lane is ended. An
+  interrupt stops the whole process group of the runs; killing the recipe signals them too.
+  `just release` again reuses the keys already green on B.
+- **The `rust` run after the push** finds this green and does not run `rust` again.
+- **The validation bypass** skips it, as it skips every gate.
+
+It is one more local gate per release. Added wall time is estimated, not measured: from this
+host's recent runs `stateful` and `rust` take about 12 minutes each (15 slow) and
+`root-composition` 6. Run side by side the confirm takes about 12 to 15 minutes, and without
+step 2 that is what it adds. Under step 2 the local-only keys share the gate, so it adds less.
+
 ## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
 
 Under step 2, `just release` already proves every release key of B, the exact tree it publishes,

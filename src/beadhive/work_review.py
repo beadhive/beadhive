@@ -22,6 +22,7 @@ import typer
 
 from . import bd_cli, beads_routing, host_beads, identity, log, otel, worktree, write_policy
 from .config_consumer_ports import work_settings as config
+from .modules.work.application import predispatch
 from .work_logic import opt_str
 
 _CORE_MODULE = "beadhive_core"
@@ -149,7 +150,7 @@ def _render(notices: Any) -> None:
         typer.echo(notice.text, err=notice.error)
 
 
-def _dispatch(bead: str, as_: str, hive: str, command: Callable[[Any, str], Any]) -> None:
+def _dispatch(bead: str, as_: str, hive: str, command: Callable[[Any, str], Any]) -> tuple:
     otel.set_bead(bead)
     cfg = config.load()
     entry, main, _target, _branch = worktree.locate(cfg, hive, bead)
@@ -160,6 +161,7 @@ def _dispatch(bead: str, as_: str, hive: str, command: Callable[[Any, str], Any]
         _render(failure.notices)
         raise typer.Exit(failure.exit_code) from failure
     _render(outcome.notices)
+    return cfg, entry, main
 
 
 @host_beads.command_sessions()
@@ -170,4 +172,9 @@ def approve(bead: str, as_: str, hive: str) -> None:
 @host_beads.command_sessions()
 def bounce(bead: str, message: str, as_: str, hive: str) -> None:
     reason = opt_str(message).strip()
-    _dispatch(bead, as_, hive, lambda commands, actor: commands.bounce(bead, actor, reason))
+    cfg, entry, main = _dispatch(
+        bead, as_, hive, lambda commands, actor: commands.bounce(bead, actor, reason)
+    )
+    if predispatch.configured(cfg):  # runs sent ahead for the bounced tip are stopped (PE.4)
+        work = importlib.import_module("beadhive.work")
+        predispatch.cancel(work, cfg, entry, main, bead, why="the bead was bounced")

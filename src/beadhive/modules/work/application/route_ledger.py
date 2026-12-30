@@ -126,6 +126,11 @@ _MAIN_WITH_INPUT = "main-with-input"
 # --- owners ------------------------------------------------------------------------------
 
 
+class IngestDeferred(Exception):
+    """:meth:`RouteLedger.reclaim`'s ``ingest`` could not read what it needs of a finished run:
+    the entry is kept for a later pass, until ``max_age_s``."""
+
+
 @dataclass(frozen=True)
 class Owner:
     """The requesting ``bh``: its pid and a start token that survives pid reuse."""
@@ -240,6 +245,13 @@ class LedgerEntry:
     merge: str | None = None
     parent: str | None = None
     container: str | None = None
+    #: A request sent at submit for a predicted merge tree (trust ADR Amendment PE.4): released
+    #: and ``abandoned`` at once, and attested when an orphan pass ingests it.  Serialised only
+    #: when set.
+    predicted: bool = False
+    #: The shard count each key was asked for, as ``(key, count)``: what the ingest of a
+    #: predicted request checks the fetched shards against.  Serialised with ``predicted``.
+    shards: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         parts = (self.merge, self.parent, self.container)
@@ -264,10 +276,12 @@ class LedgerEntry:
         while its run can still be running: the run was observed (it has a run id) and no cancel
         was sent for it -- a released shadow keeps running until reclaim sees it terminal.  A
         released request whose run was never observed holds nothing the ledger can account for:
-        counting it would fill the entry until the ``max_age_s`` prune."""
+        counting it would fill the entry until the ``max_age_s`` prune.  One sent ahead does
+        hold its jobs without a run id: its dispatch timed out and may have been accepted, and
+        reclaim retires it after its dispatch window."""
         if self.state == "open":
             return True
-        return self.observed and self.cancel != "cancelled"
+        return (self.observed or self.predicted) and self.cancel != "cancelled"
 
     @property
     def facts(self) -> LedgerFacts:
@@ -289,6 +303,9 @@ class LedgerEntry:
                 "parent": self.parent,
                 "container": self.container,
             }
+        if self.predicted:
+            data["predicted"] = True
+            data["shards"] = dict(self.shards)
         return data
 
     def _base_json(self) -> dict:
@@ -345,6 +362,12 @@ class LedgerEntry:
             merge=merge,
             parent=parent,
             container=container,
+            predicted=data.get("predicted") is True,
+            shards=tuple(
+                (key, count)
+                for key, count in (data.get("shards") or {}).items()
+                if isinstance(count, int) and not isinstance(count, bool)
+            ),
         )
 
 
@@ -365,6 +388,8 @@ class Reclaimed:
     action: Literal["ingested", "closed", "pending", "expired", "retired", "discarded", "skipped"]
     cancel: CancelState = "none"
     note: str = ""
+    #: Which read of a ``pending`` run failed: ``"poll"``, ``"fetch"`` or ``""``.
+    error: str = ""
 
 
 class HealthCache:
@@ -575,6 +600,70 @@ class RouteLedger:
             )
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
+
+    def hand_off(self, entry: LedgerEntry, shards: Mapping[str, int]) -> LedgerEntry:
+        """Release a request sent ahead of its gate (Amendment PE.4): nobody waits on it, no
+        orphan pass cancels it, and the pass that sees it terminal attests it."""
+        with self._locked():
+            fresh = self._fresh(entry) or entry
+            updated = replace(
+                fresh,
+                state="released",
+                reason="sent ahead for a predicted merge tree",
+                cancel="abandoned",
+                predicted=True,
+                shards=tuple(sorted(shards.items())),
+            )
+            self._write(self._path(entry.name, entry.job), updated.to_json())
+        return updated
+
+    def predicted(self, bead: str) -> list[LedgerEntry]:
+        """The requests sent ahead for ``bead`` still in the ledger."""
+        return [e for e in self.entries() if e.predicted and e.ref.bead == bead]
+
+    def drop_predicted(
+        self, bead: str, backends: Mapping[str, RemoteBackend], *, keep_tree: str = ""
+    ) -> int:
+        """Cancel ``bead``'s requests sent ahead, but those of ``keep_tree``, and delete their
+        validate refs; how many were stopped.  **No request is forgotten here and nothing is
+        fetched:** a run may already have finished red, so each stays for the orphan pass,
+        which ingests what it ran and then removes it.  A cancel that fails leaves ``cancel``
+        ``none``, and that pass cancels it."""
+        stopped = 0
+        for found in self.predicted(bead):
+            if found.cancel == "cancelled" or (keep_tree and found.ref.tree == keep_tree):
+                continue
+            path = self._path(found.name, found.job)
+            with self._entry_lock(path) as mine:
+                if not mine:
+                    continue  # being ingested now
+                backend = backends.get(found.name)
+                lookup = getattr(backend, "find_dispatched", None)
+                if not found.observed and found.corr is not None and callable(lookup):
+                    with contextlib.suppress(RemoteBackendError):
+                        seen = lookup(found.ref, corr=found.corr)
+                        if seen is not None:
+                            found = self.update_ref(found, seen)
+                state: CancelState = "none"
+                if backend is not None:
+                    try:
+                        with contextlib.suppress(RemoteCancelUnsupported):
+                            backend.cancel(found.ref)
+                        state = "cancelled"
+                    except RemoteBackendError:
+                        state = "none"
+                with self._locked():
+                    fresh = self._fresh(found)
+                    if fresh is None:
+                        continue
+                    self._write(path, replace(fresh, cancel=state).to_json())
+                # The ref goes either way: a run not yet visible then has nothing to check out.
+                delete = getattr(backend, "delete", None)
+                if callable(delete):
+                    with contextlib.suppress(RemoteBackendError):
+                        delete(found.ref)
+                stopped += state == "cancelled"
+        return stopped
 
     def restore(self, entry: LedgerEntry) -> LedgerEntry:
         """Write ``entry`` back as this process's ``open`` request (bh-1ny163): a run an earlier
@@ -789,6 +878,7 @@ class RouteLedger:
                 entry = self.release(entry, entry.reason, "abandoned")
             except RemoteBackendError as exc:
                 note = f"cancel failed: {type(exc).__name__}"
+        reading = "poll"
         try:
             status = backend.poll(entry.ref)
             entry = self.update_ref(entry, status.run)
@@ -796,6 +886,7 @@ class RouteLedger:
                 if expired:
                     return self._drop(entry, "expired", "run never became terminal")
                 return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
+            reading = "fetch"
             verdicts = backend.fetch(status.run)
         except RemoteRunNotComplete:
             return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
@@ -803,10 +894,22 @@ class RouteLedger:
             if expired:
                 return self._drop(entry, "expired", f"{type(exc).__name__}")
             return Reclaimed(
-                entry.job, entry.name, "pending", entry.cancel, note or type(exc).__name__
+                entry.job,
+                entry.name,
+                "pending",
+                entry.cancel,
+                note or type(exc).__name__,
+                error=reading,
             )
-        if verdicts:
-            ingest(entry, verdicts)
+        if verdicts or entry.predicted:  # a run sent ahead that returned nothing counts too
+            try:
+                ingest(entry, verdicts)
+            except IngestDeferred as exc:
+                if expired:
+                    return self._drop(entry, "expired", f"not ingested: {exc}")
+                return Reclaimed(
+                    entry.job, entry.name, "pending", entry.cancel, str(exc)[:300], error="fetch"
+                )
         self.close(entry)
         return Reclaimed(entry.job, entry.name, "ingested" if verdicts else "closed", entry.cancel)
 
@@ -821,7 +924,9 @@ class RouteLedger:
         pass did instead: ``pending`` inside the dispatch window or on a failed lookup,
         ``retired`` when the one lookup finds no run (``expired`` past ``max_age_s``)."""
         window = getattr(backend, "dispatch_window_s", DISPATCH_WINDOW_S)
-        if self._now() - entry.opened_at <= window:
+        early = self._now() - entry.opened_at <= window
+        # A run sent ahead was never looked for (PE.4): look now, retire only after the window.
+        if early and not entry.predicted:
             return Reclaimed(
                 entry.job, entry.name, "pending", entry.cancel, "inside its dispatch window"
             )
@@ -831,7 +936,16 @@ class RouteLedger:
             if expired:
                 return self._drop(entry, "expired", type(exc).__name__)
             return Reclaimed(
-                entry.job, entry.name, "pending", entry.cancel, f"lookup: {type(exc).__name__}"
+                entry.job,
+                entry.name,
+                "pending",
+                entry.cancel,
+                f"lookup: {type(exc).__name__}",
+                error="poll",
+            )
+        if found is None and early:
+            return Reclaimed(
+                entry.job, entry.name, "pending", entry.cancel, "inside its dispatch window"
             )
         if found is None:
             return self._drop(

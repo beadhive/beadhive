@@ -775,8 +775,10 @@ def test_the_push_line_ends_the_lane_however_the_push_ends(tmp_path, code):
 
     assert res.returncode == code  # the push's own exit, unchanged
     calls = log.read_text().splitlines()
-    assert calls[0] == "push origin main v0.1.1"
-    assert calls[1].startswith("uv run --locked python scripts/release_lane.py end --rev v0.1.1")
+    # the local confirm's read-only recheck runs first, on the push line (bh-wzlj6i)
+    assert calls[0] == "uv run --locked python scripts/release_local_confirm.py v0.1.1 --recheck"
+    assert calls[1] == "push origin main v0.1.1"
+    assert calls[2].startswith("uv run --locked python scripts/release_lane.py end --rev v0.1.1")
 
 
 @pytest.mark.reads_repo(paths=["scripts/release_lane.py"])

@@ -143,6 +143,7 @@ __all__ = [
 #: Exit 75: UNKNOWN (blocks a required key, tolerated for an optional one).
 UNKNOWN = 75
 MAIN_WITH_INPUT = "main-with-input"
+_FINISH: Column = "finish"
 _FINISH_EXACT: Column = "finish-exact"
 _RELEASE_EXACT: Column = "release-exact"
 
@@ -285,6 +286,9 @@ class _Remote:
     running_since: float | None = None
     #: Whether the gate said once that the run waits in the queue.
     announced: bool = False
+    #: Amendment PE.4, a ``finish`` gate only: when the gate stops waiting, on the router's
+    #: clock, counted from before the dispatch.  ``None``: no such bound.
+    wait_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -363,6 +367,11 @@ class ValidationRouter:
         self.io = io
         self.boundary = boundary
         self.durations = durations or Durations()
+        #: Seconds of ``merge_wait_seconds`` already spent before the merge slot (PE.4).
+        self.waited = 0.0
+        #: The remote entries a send-ahead may dispatch to (PE.4); ``None``: any.  A key routed
+        #: elsewhere is placed local, so it is not sent.
+        self.send_only_to: Collection[str] | None = None
         #: The catalog fact (bh-ep351k): the keys whose ``attest-<key>`` recipe the shard runner
         #: can shard (:func:`~.validation_routing.shardable_keys`), answered for every key an
         #: entry shards, not only this gate's.  ``None`` (no recipe source) falls back to each
@@ -394,7 +403,9 @@ class ValidationRouter:
         health = {name: reason for name, reason in self.io.health.items() if reason is not None}
         return self.ledger.observation(self.table, health=health, local_queued=self.io.local_queued)
 
-    def start(self, keys: Sequence[GateKey], candidate: Candidate) -> RoutedGate:
+    def start(
+        self, keys: Sequence[GateKey], candidate: Candidate, *, shadows: bool = True
+    ) -> RoutedGate:
         """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`.
 
         Anything raised part-way (a backend bug, ``KeyboardInterrupt``) closes the gate before
@@ -403,7 +414,8 @@ class ValidationRouter:
         gate = RoutedGate(self, keys, candidate)
         try:
             gate._place_all()
-            gate._send_shadows()
+            if shadows:
+                gate._send_shadows()
         except BaseException:
             with contextlib.suppress(Exception):  # the original error is the one to report
                 gate.close()
@@ -597,7 +609,10 @@ class RoutedGate:
                 if decision.shadow is not None and name not in self.shadow_routes:
                     self.shadow_routes[name] = decision.shadow
                     self._charge(decision.shadow, name)
-                if not decision.backend.is_remote:
+                only = self.router.send_only_to
+                if not decision.backend.is_remote or (
+                    only is not None and decision.backend.name not in only
+                ):
                     self.local.append(name)
                     continue
                 by_backend.setdefault(decision.backend.name, []).append(name)
@@ -698,6 +713,8 @@ class RoutedGate:
             )
             if corr is not None:
                 dispatch = getattr(port, "dispatch", None)
+                if self.router.send_only_to is not None:  # a send-ahead looks for no run
+                    dispatch = getattr(port, "dispatch_only", dispatch)
                 if not callable(dispatch):
                     raise RemoteBackendError(
                         f"{backend.name} cannot dispatch a main-with-input run"
@@ -759,6 +776,13 @@ class RoutedGate:
         why = f"the gate stopped while sending this request ({type(exc).__name__})"
         self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
 
+    def _charge_failure(self, name: str) -> None:
+        """Count a request that did not get out against ``name``'s breaker -- but not one of a
+        send-ahead (PE.4): it runs on a short time budget at submit, and its failures must not
+        close the entry to the gates that wait."""
+        if self.router.send_only_to is None:
+            self.router.ledger.record_outcome(name, "unknown", self.table)
+
     def _dispatch_gate(
         self, backend: RoutingEntry, names: list[str], evidence: Sequence[str] = ()
     ) -> tuple[list[str], bool]:
@@ -766,17 +790,18 @@ class RoutedGate:
         pre-execution 75 routes them again (``retry_unknown``); an accepted but unobserved
         dispatch is a post-execution 75: every remote excluded.  ``evidence`` keys ride in the
         request but are never part of the returned (re-routable) gate keys."""
+        wait_until = self._wait_until(backend)
         try:
             entry, why = self._submit(backend, names, "gate", evidence)
         except RemoteRunUnobserved as exc:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: post-execution exit 75 on {backend.name} ({exc}); "
                 "running locally"
             )
             return names, True
         if entry is None:
-            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self._charge_failure(backend.name)
             self.io.warn(
                 f"  ? {', '.join(names)}: pre-execution exit 75 on {backend.name} ({why}); "
                 "routing again"
@@ -785,12 +810,43 @@ class RoutedGate:
         shards = {name: backend.shard_count(name) for name in names}  # type: ignore[union-attr]
         extra = {name: backend.shard_count(name) for name in evidence}  # type: ignore[union-attr]
         self.evidence_keys.update(evidence)
-        self.remote.append(_Remote(backend, entry, shards, self.io.clock(), evidence=extra))
+        self.remote.append(
+            _Remote(
+                backend,
+                entry,
+                shards,
+                self.io.clock(),
+                evidence=extra,
+                wait_until=wait_until,
+            )
+        )
         self.io.echo(
             f"  → {', '.join(names)}: routed to {backend.name} ({entry.ref.ref} @ "
             f"{entry.ref.head_sha[:12]}); the gate waits for its result"
         )
         return [], False
+
+    def _wait_until(self, backend: RoutingEntry) -> float | None:
+        """At ``finish`` (the merge of one bead, which waits holding the merge slot): the
+        entry's ``merge_wait_seconds`` from now (Amendment PE.4); ``None`` elsewhere."""
+        if self.router.boundary != _FINISH:
+            return None
+        ask = getattr(self.router.trust, "merge_wait_seconds", None)
+        seconds = ask(backend.name) if callable(ask) else None
+        if seconds is None:
+            return None
+        # What the merge already waited before its slot (PE.4) counts against the same bound.
+        return self.io.clock() + max(0.0, seconds - self.router.waited)
+
+    def hand_off(self) -> list[str]:
+        """Leave every remote gate request running for a later orphan pass to attest (Amendment
+        PE.4, sent ahead at submit); the keys they carry.  :meth:`close` then cancels none."""
+        sent: list[str] = []
+        for remote in list(self.remote):
+            self.router.ledger.hand_off(remote.entry, remote.keys)
+            self.remote.remove(remote)
+            sent.extend(remote.keys)
+        return sent
 
     # ---- shadows (step 4) ----------------------------------------------------------------
 
@@ -866,6 +922,7 @@ class RoutedGate:
         *,
         stopped: Callable[[], bool] = lambda: False,
         on_red: Callable[[str, int], None] | None = None,
+        run_group: Callable[[list[str]], Mapping[str, int | None]] | None = None,
     ) -> dict[str, int | None]:
         """Wait for every remote gate request, re-routing to a local entry what does not end
         green-and-accepted.  Returns every remote or re-routed key's result (``None``: not run,
@@ -874,7 +931,11 @@ class RoutedGate:
         ``on_red(name, rc)`` is called, inside the wait, for each red decided under
         ``on_remote_red: fail`` (Amendment RR.2): the caller sets its fail-fast there, so
         ``stopped`` answers at once and no key re-routed to a local entry runs after the gate is
-        known red.  Under ``local`` it is never called."""
+        known red.  Under ``local`` it is never called.
+
+        ``run_group(names)``, when given and more than one key was re-routed, runs keys side by
+        side on a local entry and returns the results of those it took (``None``: not run,
+        fail-fast); ``run_local`` runs the rest afterwards, one at a time."""
         if on_red is not None:
             self.on_red = on_red
         out: dict[str, int | None] = {}
@@ -898,13 +959,30 @@ class RoutedGate:
                         out[name] = rc
             self.remote = still
             if self.remote and not stopped():  # a red decided under fail stops at once
-                self.io.sleep(delay)
+                bounds = [r.wait_until for r in self.remote if r.wait_until is not None]
+                left = min(bounds) - self.io.clock() if bounds else delay
+                self.io.sleep(max(0.0, min(delay, left)))
                 delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
+        grouped: Mapping[str, int | None] = {}
+        decisions: dict[str, Route | NoRoute] = {}
+        if run_group is not None and len(self.rerouted) > 1 and not stopped():
+            decisions = {name: self._route(name, every_remote=True) for name in self.rerouted}
+            placed = [n for n, decision in decisions.items() if not isinstance(decision, NoRoute)]
+            if len(placed) > 1:
+                grouped = run_group(placed)
         for name in self.rerouted:
+            if name in grouped:
+                rc = grouped[name]
+                out[name] = (
+                    rc if rc is None else self.retry_local(name, rc, lambda n=name: run_local(n))
+                )
+                continue
             if stopped():
                 out[name] = None
                 continue
-            decision = self._route(name, every_remote=True)
+            decision = decisions.get(name)
+            if decision is None:
+                decision = self._route(name, every_remote=True)
             if isinstance(decision, NoRoute):
                 self._no_route(name, decision)
                 out[name] = UNKNOWN
@@ -941,6 +1019,10 @@ class RoutedGate:
         remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
         if status.completed:
             return self._completed(remote, port)
+        if remote.wait_until is not None and now >= remote.wait_until:
+            # Not the remote's failure: the breaker is left alone.
+            why = "the merge stopped waiting (merge_wait_seconds)"
+            return self._give_up(remote, why, None)
         if status.run.run_id is None:
             if elapsed >= self.io.pacing.find_within:
                 return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
@@ -992,14 +1074,15 @@ class RoutedGate:
         return self._give_up(remote, f"run refused: {why}"[:300], "unknown", cancel="none")
 
     def _give_up(
-        self, remote: _Remote, why: str, outcome: str, *, cancel: CancelState | None = None
+        self, remote: _Remote, why: str, outcome: str | None, *, cancel: CancelState | None = None
     ) -> dict[str, int | None]:
         """A post-execution 75: cancel where possible (``cancel`` given: that record instead,
-        no cancel sent), keep the ref for a later ingest."""
+        no cancel sent), keep the ref for a later ingest.  ``outcome`` ``None`` records none."""
         if cancel is None:
             cancel = self._cancel_one(remote)
         self.router.ledger.release(remote.entry, why, cancel)
-        self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
+        if outcome is not None:
+            self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
         names = ", ".join(remote.keys)
         self.io.warn(
             f"  ? {names}: post-execution exit 75 on {remote.backend.name} ({why}); running locally"
@@ -1025,6 +1108,7 @@ class RoutedGate:
         out: dict[str, int | None] = {}
         outcomes: list[str] = []
         self._record_evidence(remote, port, verdicts)
+        self._keep_reds(remote, verdicts)
         for name, shards in remote.keys.items():
             aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
             if aggregate.outcome == "red":
@@ -1081,8 +1165,9 @@ class RoutedGate:
 
     def _red_policy(self, remote: _Remote, name: str) -> str:
         """The resolved remote-red policy for (entry, key); ``local`` at ``release-exact``
-        (RR.4: never consulted there) and for a seam that cannot say."""
-        if self.router.boundary == _RELEASE_EXACT:
+        (RR.4: never consulted there), at ``finish`` (PE.4: the local run decides) and for a
+        seam that cannot say."""
+        if self.router.boundary in (_RELEASE_EXACT, _FINISH):
             return "local"
         policy = getattr(self.router.trust, "remote_red_policy", None)
         if not callable(policy):
@@ -1207,6 +1292,28 @@ class RoutedGate:
             self.io.warn(
                 f"  · {name}: the decided red's record was not written ({type(exc).__name__})"
             )
+
+    def _keep_reds(self, remote: _Remote, verdicts: tuple) -> None:
+        """Where the entry shares results (trust ADR Amendment PE), keep the shard records of
+        every key of this run with a shard that did not pass, under either ``on_remote_red``:
+        a shared result is refused beside them.  Gate and evidence keys alike.  An entry that
+        does not share stores nothing here."""
+        shares = getattr(self.router.trust, "shares", None)
+        entry = entry_for(remote.backend)
+        if not callable(shares) or not any(shares(entry, column) for column in ("submit", "merge")):
+            return
+        red = {
+            verdict.shard.key
+            for verdict in verdicts
+            if verdict.problems or verdict.verdict.get("outcome") != "pass"
+        }
+        red.update(
+            name
+            for name, shards in remote.keys.items()
+            if aggregate_key(remote.entry.ref, KeyRequest(name, shards), verdicts).outcome == "red"
+        )
+        if red:
+            self.io.store_shards(remote.backend.name, [v for v in verdicts if v.shard.key in red])
 
     def _record_evidence(self, remote: _Remote, port: RemoteBackend, verdicts: tuple) -> None:
         """Record the evidence keys of a returned run through the seam's shadow evaluation

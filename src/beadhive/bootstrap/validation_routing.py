@@ -34,6 +34,8 @@ hive's trust settings, the advisory store, the catalog, the duration history).
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import os
 import shutil
 import subprocess
@@ -50,11 +52,17 @@ from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutin
 from ..modules.work.application.advisory_lane import prune_if_due
 from ..modules.work.application.attested_store import AttestedStore
 from ..modules.work.application.remote_backend_gh import SeedPins
-from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
+from ..modules.work.application.remote_backend_routed import (
+    EntryPushConfig,
+    budget_left,
+    routed_gh_backend,
+)
 from ..modules.work.application.route_ledger import (
+    IngestDeferred,
     LedgerEntry,
     Reclaimed,
     RouteLedger,
+    attest_checked,
     producer_problem,
 )
 from ..modules.work.application.trust_policy import EXACT_COLUMNS, ConfiguredTrustPolicy
@@ -69,12 +77,18 @@ from ..modules.work.application.validation_router import (
 from ..modules.work.application.validation_routing import (
     Durations,
     RecipeUnavailable,
+    aggregate_key,
     shard_problems,
     shardable_keys,
     sharded_keys,
 )
-from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
-from ..modules.work.contracts.trust_seam import COLUMNS, FinishCandidate, RemoteResult
+from ..modules.work.contracts.remote_backend import KeyRequest, RemoteBackend, RemoteVerdict
+from ..modules.work.contracts.trust_seam import (
+    COLUMNS,
+    Accepted,
+    FinishCandidate,
+    RemoteResult,
+)
 from ..modules.work.domain.landing_boundary import landing_boundary
 from ..modules.work.domain.remote_attestation import command_hash
 from .attested_validation import HiveTrustSettings, trust_policy_for_hive
@@ -85,10 +99,12 @@ __all__ = [
     "GateKey",
     "RoutingRefused",
     "backend_for",
+    "cancel_predicted",
     "configured_shard_problems",
     "finish_in_flight",
     "gate_router",
     "nested_request",
+    "predicted_runs",
     "recipe_shardability",
     "reclaim_routes",
     "routing_table",
@@ -215,8 +231,11 @@ def _ingest(
     catalog: Mapping[str, str],
     backends: Mapping[str, RemoteBackend],
     echo: Callable[[str], None],
+    ledger: RouteLedger,
+    table: ValidationRoutingConfig,
 ) -> Callable[[LedgerEntry, list[RemoteVerdict]], None]:
-    """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports."""
+    """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports, or the
+    acceptance of a request sent ahead (Amendment PE.4)."""
 
     def ingest(entry: LedgerEntry, verdicts: list[RemoteVerdict]) -> None:
         stored = 0
@@ -227,6 +246,8 @@ def _ingest(
             except Exception as exc:  # noqa: BLE001 -- one bad verdict never hides the rest
                 echo(f"  · {entry.name}: advisory verdict not stored: {type(exc).__name__}")
         reports = _shadow_reports(policy, store, catalog, backends, entry, verdicts, echo)
+        if entry.predicted:
+            _attest_ahead(policy, ledger, table, catalog, backends, entry, verdicts, echo)
         echo(
             f"  · {entry.purpose} results of {', '.join(entry.keys)} from {entry.name} "
             f"(run {entry.ref.run_id}) ingested: {stored} advisory record(s), "
@@ -234,6 +255,82 @@ def _ingest(
         )
 
     return ingest
+
+
+def _attest_ahead(
+    policy: ConfiguredTrustPolicy,
+    ledger: RouteLedger,
+    table: ValidationRoutingConfig,
+    catalog: Mapping[str, str],
+    backends: Mapping[str, RemoteBackend],
+    entry: LedgerEntry,
+    verdicts: list[RemoteVerdict],
+    echo: Callable[[str], None],
+) -> None:
+    """A run nobody waited for, sent for a predicted merge tree: each key goes through the seam
+    at ``finish`` as the merge's own gate would take it, so an accepted one is kept in the
+    attested store under the run's tree, and a red one as a report that bars it.  As the
+    watched path, a key whose shards do not aggregate (another count than asked for) is not
+    offered to the seam, and the circuit breaker is told the run's worst outcome.  The run's
+    validate ref is deleted.  A key whose signed material cannot be read now (a failed
+    download) raises :class:`IngestDeferred` once every key was tried: nothing is closed,
+    counted or deleted until a later pass reads them all."""
+    routed = policy.routed.get(entry.name)
+    port = backends.get(entry.name)
+    if routed is None or port is None or entry.boundary != "finish":
+        return
+    lands = copy.copy(policy)
+    lands.lands_one_bead = True
+    fetch = getattr(port, "signed_material", None)
+    shards = dict(entry.shards)
+    outcomes: list[str] = []
+    unread: list[str] = []
+    for key in entry.keys:
+        command = catalog.get(key)
+        if command is None or key not in shards:
+            continue
+        aggregate = aggregate_key(entry.ref, KeyRequest(key, shards[key]), verdicts)
+        if aggregate.outcome == "unknown":
+            outcomes.append("unknown")
+            echo(f"  · {key} of a run sent ahead: no whole result ({aggregate.reasons[0]})"[:300])
+            continue
+        try:
+            attestation, bundle = fetch(entry.ref, key) if callable(fetch) else (None, None)
+            result = RemoteResult(
+                ref=entry.ref,
+                verdicts=tuple(verdicts),
+                attestation=attestation,
+                bundle=bundle if attestation is not None else None,
+                corr=entry.corr,
+            )
+            decision = attest_checked(
+                ledger,
+                lands,
+                routed,
+                key,
+                "finish",
+                entry.ref.tree,
+                command_hash(command),
+                result,
+            )
+        except Exception as exc:  # noqa: BLE001 -- unattested is the safe answer
+            unread.append(f"{key}: {type(exc).__name__}")
+            echo(f"  · {key} of a run sent ahead: not attested yet ({type(exc).__name__})"[:300])
+            continue
+        accepted = isinstance(decision, Accepted)
+        outcomes.append("red" if aggregate.outcome == "red" else "ok" if accepted else "advisory")
+        verdict = "accepted" if accepted else "not accepted"
+        echo(f"  · {key} of a run sent ahead on {entry.name}: {verdict}")
+    if unread:
+        raise IngestDeferred(", ".join(unread))
+    worst = next((o for o in ("ok", "red", "advisory") if o in outcomes), "unknown")
+    # A run we cancelled says nothing about the backend unless it had already answered.
+    if worst != "unknown" or entry.cancel != "cancelled":
+        ledger.record_outcome(entry.name, worst, table)  # type: ignore[arg-type]
+    delete = getattr(port, "delete", None)
+    if callable(delete):
+        with contextlib.suppress(Exception):  # the entry's prune removes it later
+            delete(entry.ref)
 
 
 def _store_shards(
@@ -314,11 +411,12 @@ def _ledger_parts(
     table: ValidationRoutingConfig,
     *,
     now: Callable[[], float] | None = None,
+    lands_bead: bool = False,
 ):
     root = settings.validation_root
     assert root is not None
     ledger = RouteLedger(root / ROUTES_DIR, **({"now": now} if now is not None else {}))
-    policy = trust_policy_for_hive(cfg, entry, settings)
+    policy = trust_policy_for_hive(cfg, entry, settings, lands_bead=lands_bead)
     backends, health = _backends(table, settings, root)
     return ledger, policy, backends, health
 
@@ -349,8 +447,31 @@ def reclaim_routes(
 def _reclaim(ledger, policy, settings, table, backends, store_advisory, catalog, echo):
     assert settings.validation_root is not None
     store = AttestedStore(settings.validation_root)
-    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo)
+    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo, ledger, table)
     return ledger.reclaim(backends, ingest, max_age_s=_max_age(table))
+
+
+def predicted_runs(cfg, entry, settings: HiveTrustSettings, bead: str, *, host_work=None) -> list:
+    """The requests sent ahead for ``bead`` still in the hive's route ledger."""
+    root = settings.validation_root
+    return [] if root is None else RouteLedger(root / ROUTES_DIR).predicted(bead)
+
+
+def cancel_predicted(
+    cfg,
+    entry,
+    settings: HiveTrustSettings,
+    bead: str,
+    *,
+    keep_tree: str = "",
+    host_work: Mapping | None = None,
+) -> int:
+    """Cancel ``bead``'s requests sent ahead (but those of ``keep_tree``); how many stopped."""
+    if not predicted_runs(cfg, entry, settings, bead):
+        return 0
+    table = routing_table(cfg, entry, host_work=host_work)
+    ledger, _policy, backends, _health = _ledger_parts(cfg, entry, settings, table)
+    return ledger.drop_predicted(bead, backends, keep_tree=keep_tree)
 
 
 def gate_router(
@@ -376,6 +497,7 @@ def gate_router(
     recipe_shardability: Callable[[Collection[str]], frozenset[str]] | None = None,
     release_commit: str | None = None,
     admit_release: Callable[[str | None], object] | None = None,
+    lands_bead: bool = False,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
@@ -391,7 +513,9 @@ def gate_router(
     candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
     shardable, so a ``shards`` entry above 1 is refused (fail closed).
     ``admit_release(commit)`` is this frame's release-lane admission (bh-7yqvzp), passed by
-    ``selective_validation``; ``None`` admits every dispatch at once."""
+    ``selective_validation``; ``None`` admits every dispatch at once.
+    ``lands_bead`` marks the merge of one bead (trust ADR Amendment PE.4), the only gate whose
+    keys may go remote at ``finish``."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -417,7 +541,9 @@ def gate_router(
     if hive.validation_root is None:
         warn("  ! validation routing: this hive has no git-private directory; running unrouted")
         return None
-    ledger, policy, backends, health = _ledger_parts(cfg, entry, hive, table, now=ledger_now)
+    ledger, policy, backends, health = _ledger_parts(
+        cfg, entry, hive, table, now=ledger_now, lands_bead=lands_bead
+    )
     io = RouterIO(
         backends=backends,
         clock=clock or monotonic_clock,
@@ -453,8 +579,11 @@ def gate_router(
     refused = router.static_problems(phase, keys, integration_branch=hive.integration_branch)
     if refused:
         return RoutingRefused(tuple(refused))
-    _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
-    _prune_entries(table, backends, hive.validation_root, echo, warn)
+    # A send-ahead's short time budget is for its send: a pass cut off by it would close
+    # entries and delete refs on a call that never ran, so a gate that waits does them.
+    if budget_left() is None:
+        _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
+        _prune_entries(table, backends, hive.validation_root, echo, warn)
     return router
 
 

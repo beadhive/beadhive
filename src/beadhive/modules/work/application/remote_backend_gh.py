@@ -1126,6 +1126,32 @@ def read_dispatched_run(
     return view
 
 
+def dispatch_command(
+    ref: RunRef,
+    *,
+    corr: str,
+    backend: str,
+    sign: bool,
+    purpose: str,
+    seed: SeedPins | None,
+    branch: str,
+    workflow: str,
+) -> list[str]:
+    """The ``gh workflow run`` that dispatches ``ref``'s pushed wrapper on ``branch``."""
+    if not isinstance(ref, RunRef) or ref.run_id is not None:
+        raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
+    try:
+        inputs = dispatch_inputs(
+            ref, corr=corr, backend=backend, sign=sign, purpose=purpose, seed=seed
+        )
+    except ValueError as exc:
+        raise RemoteBackendError(str(exc)) from None
+    args = ["workflow", "run", Path(workflow).name, "-R", ref.repository, "--ref", branch]
+    for name, value in inputs.items():
+        args += ["-f", f"{name}={value}"]
+    return args
+
+
 def dispatch_main_with_input(
     ref: RunRef,
     *,
@@ -1156,17 +1182,16 @@ def dispatch_main_with_input(
     Raises :class:`RemoteBackendError` (redacted) when the dispatch is refused, the run is not
     found in time, or the run found is not that run.
     """
-    if not isinstance(ref, RunRef) or ref.run_id is not None:
-        raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
-    try:
-        inputs = dispatch_inputs(
-            ref, corr=corr, backend=backend, sign=sign, purpose=purpose, seed=seed
-        )
-    except ValueError as exc:
-        raise RemoteBackendError(str(exc)) from None
-    args = ["workflow", "run", Path(workflow).name, "-R", ref.repository, "--ref", branch]
-    for name, value in inputs.items():
-        args += ["-f", f"{name}={value}"]
+    args = dispatch_command(
+        ref,
+        corr=corr,
+        backend=backend,
+        sign=sign,
+        purpose=purpose,
+        seed=seed,
+        branch=branch,
+        workflow=workflow,
+    )
     result = gh(args)
     if result.returncode != 0:
         raise RemoteBackendError(

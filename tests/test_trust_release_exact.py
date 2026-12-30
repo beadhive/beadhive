@@ -468,7 +468,7 @@ def test_the_release_exact_column_is_a_valid_column_and_the_lists_stay_disjoint(
     assert accept.accept_at == ["submit", EXACT] and accept.accepts_at(EXACT) is False  # mode off
     assert ValidationTrustConfig(type="gh-actions", shadow_at=[EXACT]).shadow_at == [EXACT]
     with pytest.raises(ValueError):
-        ValidationTrustConfig(type="gh-actions", accept_at=["finish"])
+        ValidationTrustConfig(type="gh-actions", accept_at=["molecule"])
 
 
 # ---- R3: the same pins, the same allow-list ------------------------------------------------

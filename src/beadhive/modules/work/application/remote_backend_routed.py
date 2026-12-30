@@ -48,11 +48,13 @@ driven by a ``work.validation_routing`` entry instead of the ``work.validation_r
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -72,13 +74,17 @@ from ..contracts.remote_backend import (
 from ..domain.remote_validation import RemoteRequest
 from . import remote_push
 from .remote_backend_gh import (
+    _NOTHING_TO_DOWNLOAD,
     DISPATCH_RUN_FIELDS,
     DISPATCH_RUN_NAME,
     DISPATCH_WORKFLOW,
     DISPATCH_WORKFLOW_NAME,
     DispatchLookup,
     GhActionsBackend,
+    GhResult,
     SeedPins,
+    _printed_run_id,
+    dispatch_command,
     dispatch_main_with_input,
     find_dispatched_run,
     is_dispatched_run,
@@ -90,6 +96,7 @@ from .remote_backend_gh import (
 from .remote_push import (
     PHASE2_WRAPPER_SUBJECT,
     WRAPPER_SUBJECT,
+    GitResult,
     RemotePushError,
     bounded_git_runner,
     redact,
@@ -326,6 +333,42 @@ class RoutedGhActionsBackend(GhActionsBackend):
             self.expect_dispatched(found.run.run_id, corr)
         return found.run
 
+    def dispatch_only(
+        self,
+        ref: RunRef,
+        *,
+        corr: str,
+        sign: bool,
+        purpose: str = "gate",
+        seed: SeedPins | None = None,
+    ) -> RunRef:
+        """:meth:`dispatch` without looking for the run: ONE ``gh workflow run``, and ``ref``
+        with the run whose URL it printed, queued or not (a queued run does not show its title
+        yet, so no lookup by ``corr`` finds it, bh-1ny163).  A call that timed out may have
+        been accepted, so it counts as sent: ``ref`` comes back with no run id, a later pass
+        looks for it by ``corr`` (:meth:`find_dispatched`), and one GitHub never took is
+        retired after its dispatch window."""
+        if not self.dispatched:
+            raise RemoteBackendError(f"{self.name} is not a main-with-input entry")
+        args = dispatch_command(
+            ref,
+            corr=corr,
+            backend=self.name,
+            sign=sign,
+            purpose=purpose,
+            seed=seed,
+            branch=self.integration_branch,
+            workflow=self.workflow_file,
+        )
+        result = self.gh(args)
+        if result.returncode not in (0, 124):
+            raise RemoteBackendError(
+                f"gh workflow run failed ({result.returncode}): "
+                f"{redact((result.stderr or result.stdout).strip())[:500]}"
+            )
+        run_id = _printed_run_id(result.stdout + "\n" + result.stderr, ref.repository)
+        return ref if run_id is None else ref.with_run(run_id, 1)
+
     def expect_dispatched(self, run_id: int, corr: str) -> None:
         """Prove run ``run_id``'s title (``bh-validate <corr>``) at each :meth:`poll` until it
         shows it (bh-1ny163): a run found still queued, or one a later process re-observes."""
@@ -451,6 +494,9 @@ class RoutedGhActionsBackend(GhActionsBackend):
             ]
         )
         if result.returncode != 0:
+            said = (result.stderr + result.stdout).lower()
+            if any(text in said for text in _NOTHING_TO_DOWNLOAD):
+                return None, None
             detail = redact((result.stderr or result.stdout).strip())[:200]
             raise RemoteBackendError(f"gh run download attestation failed: {detail}")
         try:
@@ -473,6 +519,58 @@ class RoutedGhActionsBackend(GhActionsBackend):
         return None
 
 
+#: The one deadline every ``git`` and ``gh`` call of a send-ahead shares (trust ADR Amendment
+#: PE.4): ``(deadline, clock)``; ``None`` outside one, where each call has its entry's bound.
+_DEADLINE: ContextVar[tuple[float, Callable[[], float]] | None] = ContextVar(
+    "bh_remote_deadline", default=None
+)
+#: The exit of a call never started because the deadline had passed.
+NOT_STARTED = 125
+
+
+@contextlib.contextmanager
+def time_budget(seconds: float, clock: Callable[[], float] = time.monotonic) -> Iterator[None]:
+    """The routed backends' ``git`` and ``gh`` calls inside share ``seconds``: each is bounded
+    by what is left, and none starts once it is spent."""
+    token = _DEADLINE.set((clock() + seconds, clock))
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def budget_left() -> float | None:
+    """Seconds left of the enclosing :func:`time_budget`; ``None`` outside one."""
+    found = _DEADLINE.get()
+    return None if found is None else max(found[0] - found[1](), 0.0)
+
+
+def bounded_gh(timeout: float, run: Callable[..., GhResult] = run_gh):
+    def gh(args):
+        left = budget_left()
+        if left is None:
+            return run(args, timeout=timeout)
+        if left <= 0:
+            return GhResult(NOT_STARTED, "", "not started: the send's time is spent")
+        return run(args, timeout=min(timeout, left))
+
+    return gh
+
+
+def bounded_git(git_timeout: float, push_timeout: float, make=bounded_git_runner):
+    usual = make(git_timeout, push_timeout)
+
+    def git(args, **kwargs):
+        left = budget_left()
+        if left is None:
+            return usual(args, **kwargs)
+        if left <= 0:
+            return GitResult(NOT_STARTED, "", "not started: the send's time is spent")
+        return make(min(git_timeout, left), min(push_timeout, left))(args, **kwargs)
+
+    return git
+
+
 def routed_gh_backend(
     entry: GhActionsRoutingBackend,
     *,
@@ -491,8 +589,8 @@ def routed_gh_backend(
         config=EntryPushConfig(entry),
         repo=repo,
         workdir=workdir,
-        git=bounded_git_runner(float(entry.git_timeout_seconds), float(entry.push_timeout_seconds)),
-        gh=lambda args: run_gh(args, timeout=gh_timeout),
+        git=bounded_git(float(entry.git_timeout_seconds), float(entry.push_timeout_seconds)),
+        gh=bounded_gh(gh_timeout),
         integration_branch=integration_branch,
         lookup=DispatchLookup(
             attempts=entry.dispatch_lookup_attempts, delay=entry.dispatch_lookup_delay_seconds

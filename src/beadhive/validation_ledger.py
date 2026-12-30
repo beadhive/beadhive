@@ -1218,6 +1218,10 @@ def _root_commit(entry, sha: object, tree: str) -> str | None:
     return commit if tree_of(entry, commit) == tree else None
 
 
+# Public seam for a carry root that no local run holds (trust ADR Amendment PE.2).
+root_commit = _root_commit
+
+
 def _carry_root(
     entry,
     key: AttestKey,

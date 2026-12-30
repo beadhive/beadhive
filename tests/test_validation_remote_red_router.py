@@ -258,6 +258,30 @@ def test_absent_and_local_are_todays_path(tmp_path):
     assert results[0] == results[1] == results[2]
 
 
+class Sharing(Trust):
+    """A seam whose entry shares results (trust ADR Amendment PE)."""
+
+    def __init__(self, policy, *, shares: bool = True) -> None:
+        super().__init__(policy)
+        self._shares = shares
+
+    def shares(self, entry, boundary) -> bool:
+        return self._shares and boundary in ("submit", "merge")
+
+
+@pytest.mark.parametrize("policy", ["local", "fail"])
+def test_a_sharing_entry_keeps_an_undecided_gate_reds_shard_records(tmp_path, policy):
+    out, runs, seen, _backend = _run(tmp_path, Sharing({"*": policy}), unsigned=True)
+    assert out == {"stateful": 0} and runs.ran == ["stateful"]  # the gate is unchanged
+    ((entry, verdicts),) = seen.shards
+    assert entry == "gh" and len(verdicts) == 6
+
+
+def test_an_entry_that_does_not_share_keeps_nothing_new(tmp_path):
+    _out, _runs, seen, _backend = _run(tmp_path, Sharing({"*": "local"}, shares=False))
+    assert seen.shards == [] and seen.reports == []
+
+
 # ---- fail and a decided red ----------------------------------------------------------------------
 
 

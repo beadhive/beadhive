@@ -64,8 +64,9 @@ work:
     gh-actions:
       type: gh-actions
       mode: off                 # off | shadow | accept
-      accept_at: []             # subset of [submit, merge]
+      accept_at: []             # subset of [submit, merge, finish]
       accept_keys: []           # keys whose verdicts may count
+      share: false              # a result recorded at any gate counts at submit and merge
       validator_digests: []     # empty refuses accept mode
       pins: {identity: "", source_ref: "", trusted_root_sha256: "", repository_id: null}
       # every pin above is required to verify
@@ -85,7 +86,7 @@ locally. A local entry counts at every column.
 1. The routing entry is `gh-actions` with `dispatch: main-with-input`. A `candidate-ref` entry is
    advisory at every column.
 2. The entry has a trust entry of the same name and type with `mode: accept`, the gate's column
-   in `accept_at` (`submit` or `merge`) and the key in `accept_keys`.
+   in `accept_at` (`submit`, `merge` or `finish`) and the key in `accept_keys`.
 3. The hive lands locally (`work.landing: local`) and is not `work.validation: loose`.
 4. The run was signed, and the bundle verifies offline under the pins (certificate identity,
    trusted root, source ref, repository), including a validator digest that is in
@@ -96,6 +97,64 @@ locally. A local entry counts at every column.
 
 An accepted key leaves no local `runs/`, `verdicts/` or `carried/` record; its record is in the
 attested store, `<git-private>/validation/attested/`, and is re-verified at every use.
+
+### Shared results (`share: true`)
+
+Off by default (trust ADR [Amendment PE](design/remote-verdict-trust-adr.md), step 1). With
+`share: true` on a trust entry, `check`, `submit` and a merge into an epic branch take that
+entry's results whatever gate recorded them, `finish-exact` and `release-exact` included. They
+also carry one to later code when the impact receipt lists the key as unaffected: from the base
+tree, or (with `work.gate.carry.high_water`) from at most `work.gate.carry.max_roots` of the
+newest attested trees for the same command. Every check above runs again at each read and nothing
+is written.
+
+A red for the same tree and command wins: any retained local run that ended red (exit 75 is not
+red), or a remote run this host recorded as not passing (trust reports and advisory records), at
+the head, the base or the source. The gate then runs the key and says why. The merge onto the
+integration branch is unchanged unless `accept_at` also names `finish` (below).
+
+History that cannot be read shares nothing, and the line names the file. A broken trust report or
+advisory record affects its own tree and key; delete or repair it to share again. A broken run
+manifest affects every key of the hive until it is older than `work.ledger_ttl`.
+
+The key needs readers on 0.54.24 or newer, because an older `bh` refuses the unknown key.
+`bh config set --scope fleet` refuses to publish it while a reader it can see runs an older
+release; it cannot see the version of every host, so upgrade them all first (see
+[CONFIGURATION.md](CONFIGURATION.md), live-reader preflight).
+
+### The merge of one bead onto the integration branch (`finish`)
+
+Off by default (Amendment PE, step 2a). With `finish` in an entry's `accept_at`, `bh work merge`
+of one bead takes results for the merged tree, or sends the keys and waits at most
+`merge_wait_seconds` (900, the most allowed) before it runs them locally. The merge slot is held
+while it waits, and another merge of the hive exits 1 at once with "could not acquire merge slot".
+An interrupt during the wait leaves the merge on the integration branch, not validated, until
+`bh work merge` is run again. A commit that does not take the slot during the wait is tested by the
+local fallback and stops a red from rolling the merge back. A
+red recorded for the tree, a GitHub red, a failed send or a late run all end in a local run,
+which decides. Keys that fall back run side by side where the local broker engine is selected
+(`work.validation_broker.engine: local`), and one at a time under `slots`. Epic finishes, batch
+merges, unions, the push hook and the release runs take nothing at this column.
+
+Do not add `finish` until the Amendment PE.5 bar is met. To roll back, remove it: the next read
+has the effect. It needs readers on 0.54.24 or newer: an older `bh` that reads `finish` stops
+with a `ConfigError` on almost every command, `bh config set` included: a value in a host config
+takes a hand edit to remove, a fleet value an upgraded publisher or host.
+
+### Sending the merged tree's runs at submit (`predispatch`)
+
+Off by default (step 2b). With `predispatch: true` beside `finish` in `accept_at` (per entry: only
+keys routed to an entry that has it are sent), a passing
+`bh work submit` of a leaf bead builds the merge of its tip onto the integration branch and sends
+the keys that tree has no proof of, without waiting. A conflict, no network or an entry at its job
+limit sends nothing, and submit still succeeds. `bh work merge` waits for a run of the tree it
+will write before it takes the merge slot, at most `merge_wait_seconds` in all. A run of another
+tree, a bounce, an abandon and a resubmit cancel the run. The prediction is never proof: only a
+verified result for the tree that lands counts. The network calls of a send share 30 seconds of
+the submit. A red a cancelled run had already finished is
+still recorded by the next ledger pass, and a finished run that cannot be downloaded is kept for a
+later one. To roll back, remove `predispatch`, or `predispatch` and
+`finish` together: `predispatch` without `finish` makes the whole trust section refuse.
 
 ## `bh doctor`
 

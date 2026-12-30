@@ -45,6 +45,7 @@ import typer
 
 from . import bd_cli, beads_routing, host_beads, log, otel
 from .config_consumer_ports import work_settings as config
+from .modules.work.application import predispatch
 from .modules.work.domain import agent_admission
 
 _CORE_MODULE = "beadhive_core"
@@ -578,6 +579,8 @@ def abandon(bead: str, hive: str, rm: bool, discard: bool = False) -> None:
         lifecycle.abandon(bead, actor, remove=rm)
     if not rm:
         mark_released(cfg, entry, Path(main), bead, actor)
+    if predispatch.configured(cfg):  # runs sent ahead for the released claim are stopped (PE.4)
+        predispatch.cancel(work, cfg, entry, main, bead, why="the bead was abandoned")
 
 
 def mark_released(cfg: Any, entry: Any, main: Path, bead: str, actor: str) -> None:
